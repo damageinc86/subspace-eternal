@@ -6,6 +6,7 @@ use super::wire::{self, kind, Teller};
 use super::witness::{Keeps, Known, Witness};
 use crate::chat::{Chat, Kind, Sent};
 use crate::game::Game;
+use accounts::results::{Game as Over, Signed};
 use bots::lineup::Lineup;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
@@ -99,6 +100,9 @@ pub struct Session {
     pub records: Vec<(Option<u32>, String)>,
     /// Our own eye on the arena's record; `None`: we have no key.
     pub witness: Option<Witness>,
+    /// Matches of ours that are over, and whether the zone says what our
+    /// game saw.
+    pub results: Vec<(Signed<Over>, bool)>,
     /// The whole record we asked for: as far as it has come, and once it is
     /// all here.
     coming: Vec<u8>,
@@ -157,6 +161,7 @@ impl Session {
             others: Vec::new(),
             teller: Teller::default(),
             witness: None,
+            results: Vec::new(),
             coming: Vec::new(),
             check_at: None,
             checks: false,
@@ -459,6 +464,22 @@ impl Session {
                 }
             }
             ToClient::Arenas(n) => game.arena_counts = n,
+            // (Its place in the record was heard before.)
+            ToClient::Result(b) => {
+                let Some(g) = Signed::<Over>::decode(&b) else {
+                    return;
+                };
+                let saw = self.witness.as_ref().and_then(|w| w.saw(&g.it));
+                let here = self.zone_id().is_none_or(|z| z == g.zone());
+                if let Some(yes) = saw.filter(|_| here) {
+                    crate::freeze_log::event(format_args!(
+                        "online: match {} is {} what we saw",
+                        g.it.number,
+                        if yes { "just" } else { "NOT" }
+                    ));
+                    self.results.push((g, yes));
+                }
+            }
             ToClient::Squads(all) => {
                 for (id, name) in all {
                     let Some(here) = self.anyone(id, game) else {
@@ -1116,6 +1137,8 @@ mod tests {
         place: [u8; 16],
         host: Shared,
         pilots: Vec<Pilot>,
+        /// Matches the zone told, each to one of them.
+        told: usize,
         now: u32,
     }
 
@@ -1180,6 +1203,7 @@ mod tests {
                 owners: Default::default(),
                 most: 128,
                 roll: None,
+                hand: Some(net::cert::Identity::make().unwrap().into()),
             };
             let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
@@ -1194,6 +1218,7 @@ mod tests {
                 checks: false,
                 host,
                 pilots: Vec::new(),
+                told: 0,
                 now: 0,
             }
         }
@@ -1277,6 +1302,11 @@ mod tests {
                 assert_eq!(p.session.poll(&mut p.game, &mut p.chat, now), None);
                 p.game.run_tick(keys.get(i).copied().unwrap_or(Input::NONE));
                 p.session.after_ticks(&mut p.game, now);
+                for (g, yes) in std::mem::take(&mut p.session.results) {
+                    assert!(yes || self.cheated, "{g:?}");
+                    assert!(g.is_real() && g.it.entrants.iter().any(|e| e.pilot.is_some()));
+                    self.told += 1;
+                }
                 if !self.checks {
                     continue;
                 }
@@ -2620,6 +2650,7 @@ mod tests {
         assert_eq!(m.head.kind, "Flag game");
         assert_eq!(m.head.result, format!("Freq {freq} won 500 points"));
         assert_eq!((m.head.people, m.head.version.as_str()), (2, "test"));
+        assert_eq!(l.told, 2);
         assert_eq!(m.entrants.iter().filter(|e| e.bot).count(), 1);
         assert!(
             m.entrants.iter().all(|e| e.key.is_none()),
@@ -3400,6 +3431,7 @@ mod tests {
         let m = l.a_match(0, v.matches[0].number);
         assert_eq!(m.head.kind, "Base Duel");
         assert_eq!(m.head.result, "Freq 0 won 5 - 0");
+        assert_eq!(l.told, l.pilots.len(), "everybody's game saw it so");
         assert_eq!((v.matches.len(), m.entrants.len()), (1, 4));
         assert_eq!(m.entrants[0].name, "Ann");
         let host = l.host.0.borrow();

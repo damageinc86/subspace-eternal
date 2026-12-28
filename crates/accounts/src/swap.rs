@@ -76,6 +76,8 @@ pub enum Say {
     },
     /// [`crate::far::Far`]: who is where, and what is said.
     Far(Vec<u8>),
+    /// [`crate::results::Exchange`]: what zones say of matches and pilots.
+    Results(Vec<u8>),
     /// What passwords of a group are proven with, in the hand of whoever
     /// began it.
     Lodge {
@@ -103,6 +105,7 @@ impl Say {
                 w.list(all, |w, (id, p)| p.write(w.raw(id))).0
             }
             Say::Far(b) => W(vec![8]).raw(b).0,
+            Say::Results(b) => W(vec![12]).raw(b).0,
             Say::Lodge { mark, lodge, sig } => W(vec![7]).raw(mark).bytes(lodge).raw(sig).0,
             Say::Part { id, last, data } => (W(vec![4]).raw(id).u8(u8::from(*last))).bytes(data).0,
         }
@@ -142,6 +145,7 @@ impl Say {
                 all: r.list(|r| Some((r.take()?, Played::read(r)?)))?,
             },
             8 => Say::Far(std::mem::take(&mut r.0).to_vec()),
+            12 => Say::Results(std::mem::take(&mut r.0).to_vec()),
             7 => Say::Lodge {
                 mark: r.take()?,
                 lodge: r.bytes(1024)?,
@@ -180,6 +184,7 @@ pub struct Mate {
     pub answers: Vec<(u32, Vec<u8>)>,
     pub lodges: Vec<(Id, Vec<u8>, Proof)>,
     pub far: Vec<Vec<u8>>,
+    pub results: Vec<Vec<u8>>,
     /// Other directories, as he told last.
     pub places: Option<Vec<String>>,
     /// The same of ours, as we told him.
@@ -227,6 +232,7 @@ impl Mate {
             answers: Vec::new(),
             lodges: Vec::new(),
             far: Vec::new(),
+            results: Vec::new(),
             places: None,
             told_places: Vec::new(),
             same: None,
@@ -472,6 +478,11 @@ impl Mate {
                 self.all_played |= last;
             }
             Say::Far(b) => self.far.push(b),
+            Say::Results(b) => {
+                if self.results.len() < 1000 {
+                    self.results.push(b);
+                }
+            }
             Say::Places(all) => self.places = Some(all),
             Say::Lodge { mark, lodge, sig } => {
                 if self.lodges.len() < crate::say::MOST_MARKS {

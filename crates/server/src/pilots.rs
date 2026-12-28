@@ -2,6 +2,7 @@
 //! It is fetched here, checked, and asked at the door ([`Roll`]).
 
 use crate::arena::House;
+use crate::book::Book;
 use crate::played::Played;
 use accounts::board::zone_line;
 use accounts::book::{Deed, WAIT};
@@ -9,7 +10,7 @@ use accounts::people::{Parcel, People, Word};
 use accounts::pilot::{unix, Pass};
 use accounts::say::{proven_directory, Say, Tell};
 use accounts::swap::Mate;
-use accounts::talk::{Down, Up};
+use accounts::talk::{Down, Up, MOST_OFFERED};
 use net::cert::Identity;
 use net::directory::PORT;
 use net::link::{Link, LinkEvent};
@@ -17,6 +18,7 @@ use net::msg::W;
 use net::player::Id;
 use net::quic::{connect_to, is_home, Reach, Target};
 use net::veil::{self, Lock};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -35,6 +37,13 @@ const STORY: usize = 15_000;
 
 /// How often the zone is looked at for who is in it.
 const LOOK: u32 = 100;
+/// Records are looked through for news so often (seconds); of who is here
+/// they are told no sooner than after so long; and so many each second.
+const OFFER: u64 = 5;
+const HERE: u64 = 300;
+const SHEETS: usize = 20;
+/// All of them again: a pilot may have said only now that he was here.
+const ALL: u64 = 6 * 3600;
 /// Lines of time played sent at once.
 const AT_ONCE: usize = accounts::board::SESSIONS;
 
@@ -386,6 +395,12 @@ pub struct Clerk {
     has: Option<u64>,
     /// The most any directory had.
     counted: u64,
+    /// The zone's records; whose the directory was offered, and when; and
+    /// which it wants.
+    pub book: Option<std::sync::Arc<Book>>,
+    offered: HashMap<(Id, usize), (u64, u64)>,
+    wanted: VecDeque<(Id, usize)>,
+    looked: u64,
     /// Why stays can't be written.
     unkept: Option<String>,
     pub log: Vec<String>,
@@ -416,6 +431,10 @@ impl Clerk {
                 .and_then(|t| t.trim().parse().ok())
                 .unwrap_or(0),
             unkept: None,
+            book: None,
+            offered: HashMap::new(),
+            wanted: VecDeque::new(),
+            looked: 0,
             known: known.lines().map(str::to_owned).collect(),
             roll,
             link: None,
@@ -541,6 +560,48 @@ impl Clerk {
             });
         }
         self.send_played();
+        self.offer();
+    }
+
+    /// Records that changed: those of somebody who is here only now and then,
+    /// the others at once. They go when the directory wants them.
+    fn offer(&mut self) {
+        let Some(book) = self.book.clone() else {
+            return;
+        };
+        let now = unix();
+        for _ in 0..SHEETS {
+            let Some((who, place)) = self.wanted.pop_front() else {
+                break;
+            };
+            if let Some(s) = book.sheet(&who, place, (&self.id, &self.name)) {
+                self.say(&Up::Sheet(Box::new(s)));
+            }
+        }
+        if (self.looked..self.looked + OFFER).contains(&now) || !self.wanted.is_empty() {
+            return;
+        }
+        self.looked = now;
+        let here = self.house.keys();
+        let mut all = Vec::new();
+        for (who, place, time) in book.known() {
+            let old = self.offered.get(&(who, place));
+            let due = old.is_none_or(|(at, was)| {
+                let new = *was != time && (!here.contains(&who) || now >= at + HERE);
+                new || !(*at..at + ALL).contains(&now)
+            });
+            if !due || self.roll.since(&who) == 0 {
+                continue;
+            }
+            let Some(arena) = book.head(place).map(|h| h.0) else {
+                continue;
+            };
+            self.offered.insert((who, place), (now, time));
+            all.push((who, arena, time));
+        }
+        for some in all.chunks(MOST_OFFERED) {
+            self.say(&Up::Offer(some.to_vec()));
+        }
     }
 
     fn send_played(&mut self) {
@@ -676,11 +737,25 @@ impl Clerk {
                 Some(Down::Welcome) => {
                     let here = self.played.as_ref().map(Played::all);
                     self.welcome = true;
+                    // (Perhaps another directory than before.)
+                    self.offered.clear();
+                    self.wanted.clear();
+                    self.looked = 0;
                     self.say(&Up::People {
                         all: true,
                         here: here.unwrap_or_default(),
                         gone: Vec::new(),
                     });
+                }
+                Some(Down::Wants(all)) => {
+                    if let Some(b) = &self.book {
+                        let at: HashMap<Id, usize> = (0..b.arenas())
+                            .filter_map(|i| Some((b.head(i)?.0, i)))
+                            .collect();
+                        let all = all.iter().filter_map(|(w, a)| Some((*w, *at.get(a)?)));
+                        self.wanted.extend(all);
+                        self.wanted.truncate(100_000);
+                    }
                 }
                 Some(Down::GotSessions(n)) => {
                     // (What one directory counted another must not count

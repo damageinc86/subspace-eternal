@@ -476,6 +476,8 @@ pub enum ToClient {
     },
     /// How many are in each arena.
     Arenas(Vec<u16>),
+    /// A match that is over ([`accounts::results`]): is that what your game saw?
+    Result(Vec<u8>),
     /// The squads of players here; empty: he is in none now.
     Squads(Vec<(u16, String)>),
     /// You're in: your id, your name here, the zone and your team.
@@ -1328,6 +1330,7 @@ impl ToClient {
                 w.u8(u8::from(*last)).bytes(data)
             }
             ToClient::Arenas(n) => W::new(27).list(n, |w, n| w.u16(*n)),
+            ToClient::Result(b) => W::new(40).bytes(b),
             ToClient::Squads(all) => W::new(39).list(all, |w, (i, s)| w.u16(*i).text(s)),
             ToClient::Welcome {
                 id,
@@ -1500,6 +1503,7 @@ impl ToClient {
                 data: r.bytes(PIECE)?,
             },
             27 => ToClient::Arenas(r.list(R::u16)?),
+            40 => ToClient::Result(r.bytes(usize::from(u16::MAX))?),
             39 => ToClient::Squads(r.list(|r| Some((r.u16()?, r.text(MAX_NAME)?)))?),
             2 => ToClient::Entered {
                 id: r.u16()?,
@@ -1882,6 +1886,7 @@ mod tests {
                 data: vec![1, 2, 3],
             },
             ToClient::Arenas(vec![4, 0]),
+            ToClient::Result(vec![5; 900]),
             ToClient::Squads(vec![(3, "The Aces".into()), (4, String::new())]),
             ToClient::Book {
                 id: [1; 32],

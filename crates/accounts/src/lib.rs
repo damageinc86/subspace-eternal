@@ -15,6 +15,7 @@ pub mod mail;
 pub mod old;
 pub mod people;
 pub mod pilot;
+pub mod results;
 pub mod say;
 pub mod squads;
 pub mod story;

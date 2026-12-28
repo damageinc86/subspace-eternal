@@ -440,7 +440,7 @@ impl Board {
     }
 
     /// Too often within 10 seconds?
-    fn over(&mut self, who: Id, what: u8, most: u32, now: u64) -> bool {
+    pub(crate) fn over(&mut self, who: Id, what: u8, most: u32, now: u64) -> bool {
         if self.rates.len() > 20_000 {
             self.rates.retain(|_, r| now < r.0 + 10);
         }
@@ -450,6 +450,14 @@ impl Board {
         }
         r.1 += 1;
         r.1 > most
+    }
+
+    /// Who that is: a pilot's game, or a zone (`true`).
+    pub(crate) fn who(&self, l: LineId) -> Option<(Id, bool)> {
+        Some(match self.lines.get(&l)? {
+            Line::Game(g) => (g.pilot, false),
+            Line::Zone(z) => (z.print, true),
+        })
     }
 
     /// To every game.

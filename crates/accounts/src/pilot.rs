@@ -7,6 +7,7 @@ use crate::desk::effort_for;
 use crate::lock::{key_of_words, make_code, new_seed, read_code, stretch_with, weak, work, Seed};
 use crate::login::{keep, Proving, Setting};
 use crate::people::{Parcel, People, Sealed, Word};
+use crate::results;
 use crate::say::{
     prove_computer, proven_directory, Computer, Mark, Named, Say, Secret, Tell, PAGE,
 };
@@ -148,21 +149,42 @@ impl Talk {
         }
     }
 
-    /// What it knows of him.
-    pub fn story(&mut self, id: &Id) -> Result<Option<Parcel>, String> {
+    fn pages(&mut self, ask: &dyn Fn(u32) -> Say) -> Result<Vec<u8>, String> {
         let mut all = Vec::new();
         loop {
-            let Tell::Story { data, last } = self.ask(&Say::Story(*id, all.len() as u32))? else {
+            let Tell::Story { data, last } = self.ask(&ask(all.len() as u32))? else {
                 return Err(ODD.into());
             };
             all.extend(data);
             if last {
-                break;
+                return Ok(all);
             }
             if all.len() > 4 << 20 {
                 return Err(ODD.into());
             }
         }
+    }
+
+    /// What all zones say of him.
+    pub fn records(&mut self, id: &Id) -> Result<results::Told, String> {
+        let b = self.pages(&|n| Say::Records(*id, n))?;
+        results::Told::read(&b).ok_or_else(|| ODD.into())
+    }
+
+    /// One of those games. `None`: it isn't kept there any more.
+    pub fn game(&mut self, key: &Id) -> Result<Option<results::Played>, String> {
+        let b = self.pages(&|n| Say::Game(*key, n))?;
+        if b.is_empty() {
+            return Ok(None);
+        }
+        let g = results::Played::read(&mut net::msg::R(&b));
+        let g = g.filter(|g| g.game.key() == *key && g.game.is_real());
+        g.map(Some).ok_or_else(|| ODD.into())
+    }
+
+    /// What it knows of him.
+    pub fn story(&mut self, id: &Id) -> Result<Option<Parcel>, String> {
+        let all = self.pages(&|n| Say::Story(*id, n))?;
         if all.is_empty() {
             return Ok(None);
         }

@@ -6,6 +6,7 @@
 //! the writer's. So neither the database nor a zone can read, change or
 //! invent one.
 
+use crate::results::{Been, Played, Sheet, Signed};
 use crate::story::Told;
 use net::cert::{fingerprint_of, sha256, signed_by, Fingerprint, Identity};
 use net::msg::{cut, R, W};
@@ -17,6 +18,8 @@ use x25519_dalek::{PublicKey, StaticSecret};
 pub const MOST_TEXT: usize = 250;
 /// Channels of one pilot, and their longest name (SSCB).
 pub const MOST_CHANNELS: usize = 20;
+/// Records and games in one message.
+pub const MOST_OFFERED: usize = 500;
 pub const LONGEST_CHANNEL: usize = 23;
 /// Chats whose people's whereabouts one game is told.
 pub const MOST_WATCHED: usize = 200;
@@ -425,6 +428,14 @@ pub enum Up {
     Fates(Vec<(LetterId, Id)>),
     /// Who is in my channels?
     Members,
+    /// His computer says that he was in a zone.
+    Been(Box<Been>),
+    /// Games he has with him ([`crate::results`]); which are lacking there?
+    Have(Vec<Id>),
+    Game(Box<Played>),
+    /// From a zone: records it has, whose, in which arena, how new.
+    Offer(Vec<(Id, Id, u64)>),
+    Sheet(Box<Signed<Sheet>>),
     /// To a squad. No name: his own.
     Squad {
         name: String,
@@ -494,6 +505,10 @@ pub enum Down {
         from: String,
         text: String,
     },
+    /// To [`Up::Have`].
+    Lacks(Vec<Id>),
+    /// To [`Up::Offer`]: these.
+    Wants(Vec<(Id, Id)>),
     /// His squad, and how many of it are online.
     MySquad(Option<(String, u16)>),
 }
@@ -556,6 +571,11 @@ impl Up {
             Up::People { all, here, gone } => ids(ids(W::new(14).u8(u8::from(*all)), here), gone),
             Up::Sessions(all) => W::new(15).list(all, |w, s| s.write(w)),
             Up::Members => W::new(17),
+            Up::Been(b) => b.write(W::new(20)),
+            Up::Have(all) => W::new(21).list(all, |w, k| w.raw(k)),
+            Up::Game(g) => g.write(W::new(22)),
+            Up::Offer(all) => W::new(23).list(all, |w, (p, a, t)| w.raw(p).raw(a).u64(*t)),
+            Up::Sheet(s) => s.write(W::new(24)),
             Up::Squad { name, text } => W::new(19).text(name).text(cut(text, MOST_TEXT)),
             Up::Fates(all) => W::new(16).list(all, |w, (l, to)| w.raw(l).raw(to)),
         }
@@ -629,6 +649,14 @@ impl Up {
             ),
             17 => Up::Members,
             18 => Up::There(There::read(&mut r)?),
+            20 => Up::Been(Been::read(&mut r)?.into()),
+            21 => Up::Have(r.list(|r| r.take()).filter(|a| a.len() <= MOST_OFFERED)?),
+            22 => Up::Game(Played::read(&mut r)?.into()),
+            23 => Up::Offer(
+                r.list(|r| Some((r.take()?, r.take()?, r.u64()?)))
+                    .filter(|a| a.len() <= MOST_OFFERED)?,
+            ),
+            24 => Up::Sheet(Box::new(Signed::read(&mut r)?)),
             19 => Up::Squad {
                 name: r.text(64)?,
                 text: plain(&r.text(MOST_TEXT)?),
@@ -683,6 +711,8 @@ impl Down {
             Down::Squad { name, from, text } => {
                 (W::new(12).text(name).text(from)).text(cut(text, MOST_TEXT))
             }
+            Down::Lacks(all) => W::new(15).list(all, |w, k| w.raw(k)),
+            Down::Wants(all) => W::new(16).list(all, |w, (p, a)| w.raw(p).raw(a)),
             Down::MySquad(None) => W::new(13),
             Down::MySquad(Some((name, n))) => W::new(14).text(name).u16(*n),
         }
@@ -738,6 +768,8 @@ impl Down {
                 from: plain(&r.text(64)?),
                 text: plain(&r.text(MOST_TEXT)?),
             },
+            15 => Down::Lacks(r.list(|r| r.take())?),
+            16 => Down::Wants(r.list(|r| Some((r.take()?, r.take()?)))?),
             13 => Down::MySquad(None),
             14 => Down::MySquad(Some((plain(&r.text(64)?), r.u16()?))),
             _ => return None,

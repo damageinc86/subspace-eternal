@@ -5,7 +5,10 @@
 
 use crate::lan::witness::Checked;
 use crate::ui::{self, BitmapFont, TextColour};
+use crate::world_records;
+use accounts::results::{Played, Told};
 use macroquad::prelude::*;
+use net::player::Id;
 use server::records::{Entrant, Head, Mark, Match, Number, Pilot, Record, View};
 use sim::settings::ShipKind;
 
@@ -24,6 +27,9 @@ pub enum Page {
     Match(u32),
     /// What our own check of it all said.
     Check,
+    /// This pilot in all zones, and one match of his there.
+    World(String),
+    WorldGame(Id),
 }
 
 /// What a click does.
@@ -46,6 +52,8 @@ pub enum Ask {
     Zone(usize),
     Match(u32),
     Check,
+    World(String),
+    WorldGame(Id),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +63,7 @@ pub struct Line {
     pub hit: Option<Hit>,
 }
 
-fn line(text: String) -> Line {
+pub fn line(text: String) -> Line {
     Line {
         text,
         colour: TextColour::Green,
@@ -63,7 +71,7 @@ fn line(text: String) -> Line {
     }
 }
 
-fn heading(text: &str) -> Line {
+pub fn heading(text: &str) -> Line {
     Line {
         colour: TextColour::Pink,
         ..line(text.to_owned())
@@ -80,6 +88,13 @@ pub struct RecordsWindow {
     arena: Option<usize>,
     scroll: usize,
     zones: Vec<String>,
+    /// In the hangar: our own pilots.
+    pub pilots: Vec<String>,
+    /// This zone knows pilots, and their directories other zones.
+    pub online: bool,
+    world: Option<Result<Told, String>>,
+    whose: String,
+    world_game: Option<Result<Option<Played>, String>>,
     view: Option<View>,
     a_match: Option<Match>,
     checked: Option<Checked>,
@@ -100,6 +115,11 @@ impl Default for RecordsWindow {
             arena: None,
             scroll: 0,
             zones: Vec::new(),
+            pilots: Vec::new(),
+            online: false,
+            world: None,
+            whose: String::new(),
+            world_game: None,
             view: None,
             a_match: None,
             checked: None,
@@ -110,7 +130,7 @@ impl Default for RecordsWindow {
 }
 
 /// "3:07:45", "7:45": hours, minutes, seconds.
-fn clock(seconds: u64) -> String {
+pub fn clock(seconds: u64) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
@@ -120,7 +140,7 @@ fn clock(seconds: u64) -> String {
 }
 
 /// "12h 05m", for long times.
-fn hours(ticks: u64) -> String {
+pub fn hours(ticks: u64) -> String {
     let m = ticks / 6000;
     format!("{}h {:02}m", m / 60, m % 60)
 }
@@ -141,12 +161,12 @@ pub fn date(seconds: u64) -> String {
 }
 
 /// `text` at most `n` letters long.
-fn cut(text: &str, n: usize) -> String {
+pub fn cut(text: &str, n: usize) -> String {
     text.chars().take(n).collect()
 }
 
 /// "K / D" to two places, deaths counted as one at least.
-fn ratio(kills: u64, deaths: u64) -> String {
+pub fn ratio(kills: u64, deaths: u64) -> String {
     format!("{:.2}", kills as f64 / deaths.max(1) as f64)
 }
 
@@ -388,7 +408,7 @@ fn match_lines(m: &Match) -> Vec<Line> {
     out
 }
 
-fn entrant_row(e: &Entrant) -> Line {
+pub fn entrant_row(e: &Entrant) -> Line {
     let n = |x| e.stats.get(x);
     let name = if e.bot {
         format!("{} (b)", cut(&e.name, 16))
@@ -508,6 +528,8 @@ impl RecordsWindow {
             Page::Pilot(n) => format!("{zone}: {n}"),
             Page::Match(n) => format!("{zone}: match {}", n % 10_000_000),
             Page::Check => format!("{zone}: checked by your computer"),
+            Page::World(n) => format!("{n} in all zones"),
+            Page::WorldGame(_) => "A match, as its zone told it".into(),
             _ => format!("{zone}: records"),
         }
     }
@@ -523,12 +545,18 @@ impl RecordsWindow {
             add("Matches", Hit::Go(Page::Matches), !pilots);
         }
         match &self.page {
+            Page::World(_) | Page::WorldGame(_) => add("Back", Hit::Go(self.behind()), false),
             Page::Pilot(_) => add("Back", Hit::Go(Page::Pilots), false),
             Page::Match(_) | Page::Check => add("Back", Hit::Go(Page::Matches), false),
             _ if lists && self.hangar => add("Zones", Hit::Go(Page::Zones), false),
             _ => {}
         }
-        if matches!(self.page, Page::Pilots | Page::Pilot(_)) {
+        if let Page::Pilot(n) = &self.page {
+            if self.online && !n.starts_with('^') {
+                add("All zones", Hit::Go(Page::World(n.clone())), false);
+            }
+        }
+        if matches!(self.page, Page::Pilots | Page::Pilot(_) | Page::World(_)) {
             add("This season", Hit::Season(true), self.season);
             add("All time", Hit::Season(false), !self.season);
         }
@@ -551,26 +579,52 @@ impl RecordsWindow {
         if let Some(p) = &self.problem {
             return vec![line(p.clone())];
         }
+        match (&self.page, &self.world, &self.world_game) {
+            (Page::World(_), Some(Ok(t)), _) => return world_records::pilot_lines(t, self.season),
+            (Page::WorldGame(_), _, Some(Ok(Some(g)))) => return world_records::game_lines(g),
+            (Page::WorldGame(_), _, Some(Ok(None))) => {
+                return vec![line(
+                    "The directory doesn't keep that match any more.".into(),
+                )]
+            }
+            (Page::World(_), Some(Err(e)), _) | (Page::WorldGame(_), _, Some(Err(e))) => {
+                let all = ui::wrap_text(e, COLUMNS);
+                return all.into_iter().map(line).collect();
+            }
+            (Page::World(_) | Page::WorldGame(_), ..) => {
+                return vec![line("Asking your directory...".into())]
+            }
+            _ => {}
+        }
         if self.page == Page::Zones {
+            let own = self.pilots.iter().map(|n| Line {
+                hit: Some(Hit::Go(Page::World(n.clone()))),
+                ..line(format!("{n} in all zones"))
+            });
+            let mut own: Vec<Line> = own.collect();
+            if !own.is_empty() {
+                own.insert(0, heading("Your pilots, online"));
+                own.push(line(String::new()));
+                own.push(heading("Zones hosted here, and copies"));
+            }
             if self.zones.is_empty() {
-                return vec![
+                own.extend(vec![
                     line("Nobody has a record yet.".into()),
                     line("Deploy a LAN beacon, and play in it with your friends.".into()),
-                ];
+                ]);
             }
-            return (self.zones.iter().enumerate())
-                .map(|(i, z)| Line {
-                    hit: Some(Hit::Zone(i)),
-                    ..line(z.clone())
-                })
-                .collect();
+            own.extend((self.zones.iter().enumerate()).map(|(i, z)| Line {
+                hit: Some(Hit::Zone(i)),
+                ..line(z.clone())
+            }));
+            return own;
         }
         let Some(v) = &self.view else {
             return vec![line("Waiting for the records...".into())];
         };
         let nothing = || vec![line("Nothing here yet.".into())];
         match &self.page {
-            Page::Zones => Vec::new(),
+            Page::Zones | Page::World(_) | Page::WorldGame(_) => Vec::new(),
             Page::Pilots => {
                 let all = self.pilots(v);
                 if all.is_empty() {
@@ -694,17 +748,48 @@ impl RecordsWindow {
                 return Some(Ask::Check);
             }
             Hit::Go(page) => {
-                self.page = page;
+                let from = std::mem::replace(&mut self.page, page);
                 self.a_match = None;
+                match &self.page {
+                    // (Back from one of his matches: it is there still.)
+                    Page::World(_) if matches!(from, Page::WorldGame(_)) => return None,
+                    Page::World(n) => {
+                        (self.world, self.whose) = (None, n.clone());
+                        return Some(Ask::World(n.clone()));
+                    }
+                    Page::WorldGame(k) => {
+                        self.world_game = None;
+                        return Some(Ask::WorldGame(*k));
+                    }
+                    _ => {}
+                }
                 return self.wants_match().map(Ask::Match);
             }
         }
         None
     }
 
+    /// Where [Back] leads from the pages about all zones.
+    fn behind(&self) -> Page {
+        match &self.page {
+            Page::WorldGame(_) => Page::World(self.whose.clone()),
+            _ if self.hangar && self.view.is_none() => Page::Zones,
+            _ => Page::Pilot(self.whose.clone()),
+        }
+    }
+
+    pub fn show_world(&mut self, t: Result<Told, String>) {
+        self.world = Some(t);
+    }
+
+    pub fn show_world_game(&mut self, g: Result<Option<Played>, String>) {
+        self.world_game = Some(g);
+    }
+
     /// Esc: a step back, then closed.
     pub fn back(&mut self) {
         let to = match self.page {
+            Page::World(_) | Page::WorldGame(_) => Some(self.behind()),
             Page::Pilot(_) => Some(Page::Pilots),
             Page::Match(_) | Page::Check => Some(Page::Matches),
             Page::Pilots | Page::Matches if self.hangar => Some(Page::Zones),

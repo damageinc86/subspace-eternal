@@ -12,6 +12,7 @@ use crate::freeze_log::event;
 use crate::lan::pilots;
 use accounts::line::{Event, Line};
 use accounts::pilot::unix;
+use accounts::results::{Game, Played, Signed, Vote};
 use accounts::talk::{
     channel_name, plain, Fate, Letter, LetterId, MOST_CHANNELS, MOST_TEXT, MOST_WATCHED,
 };
@@ -35,6 +36,9 @@ const FRESH: u64 = 120;
 const ASKED: usize = 20;
 /// (`accounts::book::good_name` takes 24.)
 const LONGEST_NAME: usize = 24;
+/// Matches kept, should a directory lose them; and the longest one.
+const OWN_GAMES: usize = 200;
+const MOST_GAME: usize = 60_000;
 const NO_LINE: &str = "The pilot database can't be reached just now. Try again in a moment.";
 
 /// The pilot we play as online.
@@ -107,6 +111,9 @@ pub struct Chats {
     wrote: Vec<String>,
     pub store: Option<Store>,
     pub channels: Vec<Channel>,
+    /// Matches we were in, with our word on them: the directory gets those it
+    /// hasn't (the newest last).
+    games: Vec<Played>,
     /// Ours, once the directory told of it.
     pub squad: Option<Channel>,
     /// `?squad...` typed, done one after the other.
@@ -165,6 +172,7 @@ impl Default for Chats {
             wrote: Vec::new(),
             store: None,
             channels: Vec::new(),
+            games: Vec::new(),
             squad: None,
             orders: VecDeque::new(),
             doing: None,
@@ -274,6 +282,8 @@ impl Chats {
                 self.wrote.reverse();
                 let ignored = self.store.iter().flat_map(|s| &s.ignored);
                 self.ignore_news = ignored.map(|i| (i.1.clone(), true)).collect();
+                let b = self.read_own("games").unwrap_or_default();
+                self.games = R(&b).list(Played::read).unwrap_or_default();
                 let b = self.read_own("channels");
                 let names = b.and_then(|b| R(&b).list(|r| r.text(64)));
                 self.channels.clear();
@@ -297,6 +307,9 @@ impl Chats {
             }
             if let Some(l) = self.line() {
                 l.at(zone);
+                if let Some(z) = zone {
+                    l.been(z);
+                }
             }
         }
         match std::mem::replace(&mut self.wire, Wire::No) {
@@ -414,6 +427,32 @@ impl Chats {
         }));
     }
 
+    /// A match we were in is over: our word on it goes to the directory, now
+    /// or when it can be reached.
+    pub fn played(&mut self, g: Signed<Game>, yes: bool) {
+        let Some(f) = &self.flown else { return };
+        if !g.has(&f.who.1) || g.encode().len() > MOST_GAME {
+            return;
+        }
+        let Ok(a) = pilots::open(&f.folder, f.who) else {
+            return;
+        };
+        let vote = Vote::new(&g, f.who.1, yes, &a.key);
+        let key = g.key();
+        self.games.retain(|x| x.game.key() != key);
+        self.games.push(Played {
+            game: g,
+            votes: vec![vote],
+        });
+        let most = self.games.len().saturating_sub(OWN_GAMES);
+        self.games.drain(..most);
+        let w = W(Vec::new()).list(&self.games, |w, g| g.write(w));
+        self.write_own("games", &w.0);
+        if let Some(l) = self.line() {
+            l.have(&[key]);
+        }
+    }
+
     fn lost(&mut self, why: &str) {
         self.wait = (self.wait * 2).clamp(5, 60);
         self.again = Instant::now() + Duration::from_secs(self.wait);
@@ -452,12 +491,18 @@ impl Chats {
                 self.keepers = true;
                 self.wait = 0;
                 let zone = self.flown.as_ref().and_then(|f| f.zone);
+                let been = self.been();
+                let games: Vec<Id> = self.games.iter().map(|g| g.game.key()).collect();
                 let names: Vec<_> = self.channels.iter().map(|c| c.name.clone()).collect();
                 let open = self.store.as_ref().map(Store::open_letters);
                 let (here, there) = open.unwrap_or_default();
                 let asked: Vec<_> = self.asked.iter().map(|a| a.0.clone()).collect();
                 if let Some(l) = self.line() {
                     l.at(zone);
+                    been.into_iter().for_each(|z| l.been(z));
+                    if !games.is_empty() {
+                        l.have(&games);
+                    }
                     if !names.is_empty() {
                         l.channels(names);
                     }
@@ -583,6 +628,17 @@ impl Chats {
                     // As the original shows it: the channel's number first.
                     chat.add_quiet(Kind::Channel, &format!("{}:{from}", i + 1), &text);
                     self.channels[i].hear(&from, &text, true);
+                }
+            }
+            Event::Lacks(all) => {
+                let lacks = |g: &&Played| all.contains(&g.game.key());
+                let some: Vec<Played> = self.games.iter().filter(lacks).cloned().collect();
+                event(format_args!(
+                    "chats: {} matches told to the directory",
+                    some.len()
+                ));
+                if let Some(l) = self.line() {
+                    some.into_iter().for_each(|g| l.game(g));
                 }
             }
             Event::MySquad(s) => match s {
@@ -1056,6 +1112,33 @@ mod tests {
         });
         a.chats.command("?squadkick zed").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[1].chats.squad.is_none());
+        // A match both were in: each one's word on it reaches the directory.
+        let zone = net::cert::Identity::make().unwrap();
+        let one = |s: &Seat, name: &str| accounts::results::Entrant {
+            pilot: Some(s.flown.who.1),
+            name: name.into(),
+            ..Default::default()
+        };
+        let g = Game {
+            kind: "Base Duel".into(),
+            start: unix(),
+            entrants: vec![one(&a, "Dave"), one(&b2, "Zed")],
+            ..Default::default()
+        };
+        let g = Signed::new(g, &zone).unwrap();
+        a.chats.played(g.clone(), true);
+        b2.chats.played(g.clone(), false);
+        let world = crate::world_records::Directories {
+            folder: a.flown.folder.clone(),
+            addresses: vec![at.clone()],
+        };
+        until(&mut [&mut a, &mut b2], |_| {
+            let t = world.pilot("zed").join().unwrap().unwrap();
+            t.games.first().is_some_and(|g| g.sure == (1, 1, 2))
+        });
+        let p = world.game(g.key()).join().unwrap().unwrap().unwrap();
+        let lines = crate::world_records::game_lines(&p);
+        assert!(lines.iter().any(|l| l.text == "DENIED by: Zed"));
         // Ignored, then deleted; both last.
         b2.chats.press(Hit::Go(View::With(a.flown.who.1)));
         b2.chats.press(Hit::Ignore);

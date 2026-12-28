@@ -501,6 +501,12 @@ impl People {
         })
     }
 
+    /// Whether this is, or once was, a computer of his.
+    pub fn had(&self, pilot: &Id, device: &Id) -> bool {
+        let all = self.computers.get(device);
+        all.is_some_and(|a| a.contains(pilot))
+    }
+
     /// Whose computer this is now; else whose it was, or may be soon.
     pub fn whose(&self, device: &Id, now: u64) -> Option<(Id, bool)> {
         let all = self.computers.get(device)?;

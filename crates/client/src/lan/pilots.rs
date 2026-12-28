@@ -277,6 +277,22 @@ pub fn talk(dir: &Path, directories: &[String], book: &Id) -> Result<Talk, Strin
     all_talks(dir, directories, book).map(|mut all| all.swap_remove(0))
 }
 
+/// Whichever directory answers, whatever pilots it has: ours first.
+pub fn any(dir: &Path, directories: &[String]) -> Result<Talk, String> {
+    for d in directories {
+        if let Ok(t) = talk_by(d, Reach::Anywhere) {
+            return Ok(t);
+        }
+    }
+    let (mut all, why) = talks(dir, directories);
+    if all.is_empty() {
+        return Err(why.unwrap_or_else(|| {
+            "You have no directory. Add one under Zones, \"Directories...\".".into()
+        }));
+    }
+    Ok(all.swap_remove(0).1)
+}
+
 /// The player's directories.
 fn look_up(dir: &Path, directories: &[String]) -> (Vec<Db>, Option<String>) {
     let (all, why) = talks(dir, directories);

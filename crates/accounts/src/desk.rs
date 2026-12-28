@@ -10,13 +10,14 @@ use crate::lock::worked;
 use crate::login::{Asked, Lodge};
 use crate::mail::clean_address;
 use crate::people::{Parcel, People, Played, Sealed, Word};
+use crate::results::{Exchange, Results, Told as Record};
 use crate::say::{
     lodge_words, prove_directory, proven_computer, speaks, Computer, Named, Say, Secret, Tell,
     PAGE, SPEAKS,
 };
 use crate::story::{not_numbered, Step, Told, TOO_EARLY};
 use crate::swap::Mate;
-use crate::talk::Up;
+use crate::talk::{Down, Up};
 use net::directory::plain;
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
@@ -170,6 +171,8 @@ struct Visitor {
     /// He keeps pilots too: a zone, a game that wants its copy, or
     /// (`peer`) a directory.
     mate: Option<Mate>,
+    /// With a directory: what zones say.
+    exchange: Exchange,
     peer: Option<links::Peer>,
     link: Box<dyn Link>,
     from: IpAddr,
@@ -303,6 +306,11 @@ pub struct Desk {
     /// Visitors so far.
     came: u64,
     board: Board,
+    /// What zones say of matches and pilots; when it was saved last.
+    pub results: Results,
+    results_saved: u64,
+    /// Of these the other directories hear.
+    new_results: Vec<(Id, u64)>,
     /// The second in which it saw to squads last.
     squads_seen: u64,
     tally: Tally,
@@ -411,6 +419,16 @@ fn see_to_work(people: &People, done: Sender<Did>) -> Result<usize, String> {
     t.map(|_| n).map_err(|e| e.to_string())
 }
 
+/// A part of something long.
+fn page(b: &[u8], from: u32) -> Tell {
+    let rest = b.get(from as usize..).unwrap_or_default();
+    let data = rest[..rest.len().min(PAGE)].to_vec();
+    Tell::Story {
+        last: data.len() == rest.len(),
+        data,
+    }
+}
+
 impl Desk {
     /// The pilots in `dir`, or a new folder for them.
     pub fn open(dir: &Path, post: Post, now: u64) -> Result<Desk, String> {
@@ -428,6 +446,8 @@ impl Desk {
         };
         let mut people = from_before(dir, mark, now, &mut log)?;
         people.near.insert(key.id(), 3);
+        let (results, wrong) = Results::open(&dir.join("results.bin"));
+        log.extend(wrong);
         let lodges = open_lodges(dir, mark, &key, &people)?;
         let (jobs, todo) = channel();
         let (tell, done) = channel();
@@ -447,7 +467,10 @@ impl Desk {
             visitors: Vec::new(),
             came: 0,
             board: Board::open(dir),
+            new_results: Vec::new(),
             squads_seen: 0,
+            results,
+            results_saved: 0,
             tally: Tally::default(),
             right: HashSet::new(),
             codes: HashMap::new(),
@@ -561,6 +584,7 @@ impl Desk {
             number: self.came,
             line: false,
             mate: None,
+            exchange: Exchange::default(),
             peer: None,
             link,
             from: one_home(from.ip()),
@@ -636,11 +660,25 @@ impl Desk {
                 m.tell_places(if home { near.clone() } else { all.clone() });
             }
             let calls = v.peer.as_ref().is_some_and(|p| p.we_called());
+            // (Its pilots first: results speak of them.)
+            let both = v.peer.is_some() && m.heard_all();
+            let some = if both { m.results.len() } else { 0 };
+            for b in m.results.drain(..some) {
+                let done = (v.exchange).hear(&b, &mut self.results, &self.people, now);
+                if let Ok(Some(key)) = done {
+                    self.new_results.push((key, v.number));
+                }
+            }
             for _ in 0..32 {
                 if v.link.queued() > STUCK / 8 {
                     break;
                 }
-                let Some(b) = m.next(&self.people, now) else {
+                let more = |x: &mut Exchange| {
+                    let b = x.next(&self.results, now).filter(|_| both)?;
+                    Some(crate::swap::Say::Results(b).encode())
+                };
+                let b = m.next(&self.people, now);
+                let Some(b) = b.or_else(|| more(&mut v.exchange)) else {
                     break;
                 };
                 let b = if calls {
@@ -658,6 +696,15 @@ impl Desk {
                 key: self.key.id(),
             };
             self.board.see_to_squads(&books);
+        }
+        for (key, from) in std::mem::take(&mut self.new_results) {
+            self.tell_result(&key, from);
+        }
+        if now >= self.results_saved + 60 || now < self.results_saved {
+            self.results_saved = now;
+            if let Err(e) = self.results.save() {
+                self.log.push(format!("ERROR {e}"));
+            }
         }
         self.board.tick(now);
         self.see_to_played(now);
@@ -686,6 +733,9 @@ impl Desk {
         }
         self.visitors.clear();
         self.board.save_all();
+        if let Err(e) = self.results.save() {
+            self.log.push(format!("ERROR {e}"));
+        }
     }
 
     fn did(&mut self, d: Did, now: u64) {
@@ -822,6 +872,86 @@ impl Desk {
         }
     }
 
+    /// To every other directory: this is new.
+    fn tell_result(&mut self, key: &Id, but: u64) {
+        for v in self.visitors.iter_mut().filter(|v| v.number != but) {
+            v.exchange.tell(key);
+        }
+    }
+
+    /// Records and games, from zones and pilots. `None`: it isn't about them.
+    fn about_results(&mut self, v: &mut Visitor, up: &Up, now: u64) -> Option<bool> {
+        let kind = match up {
+            Up::Been(_) => 20,
+            Up::Have(_) => 21,
+            Up::Game(_) => 22,
+            Up::Offer(_) => 23,
+            Up::Sheet(_) => 24,
+            _ => return None,
+        };
+        let who = self.board.who(v.number);
+        let zone = matches!(up, Up::Offer(_) | Up::Sheet(_));
+        let Some(id) = who.filter(|w| w.1 == zone).map(|w| w.0) else {
+            v.link.close(JUNK);
+            return Some(false);
+        };
+        // (Whoever asks too much isn't heard; it can be told later.)
+        if self
+            .board
+            .over(id, kind, if kind == 24 { 600 } else { 120 }, now)
+        {
+            return Some(true);
+        }
+        let (r, p) = (&mut self.results, &self.people);
+        let down = |v: &mut Visitor, d: Down| {
+            v.link.send(true, Tell::Line(d.encode()).encode());
+        };
+        let done = match up {
+            Up::Been(b) if b.pilot == id => r.been((**b).clone(), p, now).map(|n| (n, b.pilot)),
+            Up::Have(all) => {
+                let lacks = all.iter().filter(|k| {
+                    let g = r.game(k);
+                    g.is_none_or(|g| g.votes.iter().all(|v| v.pilot != id))
+                });
+                let lacks: Vec<Id> = lacks.copied().collect();
+                if !lacks.is_empty() {
+                    down(v, Down::Lacks(lacks));
+                }
+                return Some(true);
+            }
+            Up::Game(g) => {
+                let key = g.game.key();
+                r.played((**g).clone(), p, now).map(|n| (n, key))
+            }
+            Up::Offer(all) => {
+                let wanted = all.iter().filter(|(pilot, arena, time)| {
+                    r.his(pilot).is_some_and(|h| {
+                        let mut has = h.sheets.iter();
+                        h.been.iter().any(|b| b.zone == id)
+                            && !has.any(|s| {
+                                s.it.arena == *arena && s.it.time >= *time && s.zone() == id
+                            })
+                    })
+                });
+                let wanted: Vec<_> = wanted.map(|w| (w.0, w.1)).collect();
+                if !wanted.is_empty() {
+                    down(v, Down::Wants(wanted));
+                }
+                return Some(true);
+            }
+            Up::Sheet(s) if s.zone() == id => {
+                let pilot = s.it.pilot;
+                r.sheet((**s).clone(), now).map(|n| (n, pilot))
+            }
+            _ => Err(JUNK.into()),
+        };
+        // (Something refused is no reason to hang up: he may be new here.)
+        if let Ok((true, key)) = done {
+            self.tell_result(&key, 0);
+        }
+        Some(true)
+    }
+
     fn hear_line(&mut self, v: &mut Visitor, b: &[u8], now: u64) -> bool {
         let connection = v.link.connection().unwrap_or_default();
         let (up, home) = (Up::decode(b), v.from);
@@ -831,6 +961,9 @@ impl Desk {
                 v.link.close("Too many zones from there. Try again later.");
                 return false;
             }
+        }
+        if let Some(fine) = up.as_ref().and_then(|u| self.about_results(v, u, now)) {
+            return fine;
         }
         let books = Books {
             people: &self.people,
@@ -875,12 +1008,16 @@ impl Desk {
             Say::Story(id, from) => {
                 // (Also one without the work: he is to see to that.)
                 let b = self.people.whole(&id).map_or(Vec::new(), |p| p.write());
-                let rest = b.get(from as usize..).unwrap_or_default();
-                let data = rest[..rest.len().min(PAGE)].to_vec();
-                Tell::Story {
-                    last: data.len() == rest.len(),
-                    data,
-                }
+                page(&b, from)
+            }
+            Say::Records(id, from) => {
+                let name = self.people.shown(&id).unwrap_or_default();
+                page(&Record::of(&self.results, &id, name).write(), from)
+            }
+            Say::Game(key, from) => {
+                let g = self.results.game(&key);
+                let b = g.map_or(Vec::new(), |g| g.write(W(Vec::new())).0);
+                page(&b, from)
             }
             Say::Free(name) => {
                 self.is_free(&name)?;

@@ -16,7 +16,7 @@ use server::chain::{follow, replaced};
 use server::chain::{
     label, link, Block, Chain, End, Hash, Page, Party, PersonLine, Returned, What,
 };
-use server::records::{Mark, Number, Record, Stats, View};
+use server::records::{Mark, Match, Number, Record, Stats, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -264,6 +264,10 @@ pub struct Witness {
     duel: bool,
     /// Matches that were won or ended since the last page.
     results: Vec<Result<String, String>>,
+    /// The last matches that ended, and whether all pages of each while we were
+    /// there said what we saw; and whether one of the match on now didn't.
+    over: Vec<(Match, bool)>,
+    spoilt: bool,
     /// How many games, rounds and matches everybody was told of.
     told_of: [u64; 3],
     /// Who killed whom, as told to all: (dead, by).
@@ -378,6 +382,8 @@ impl Witness {
             duel: false,
             results: Vec::new(),
             told_of: [0; 3],
+            over: Vec::new(),
+            spoilt: false,
             kills: Vec::new(),
             playing: false,
             deaths: Vec::new(),
@@ -1109,7 +1115,17 @@ impl Witness {
     fn judge(&mut self, a: &mut Vec<ToServer>) {
         let batch = std::mem::take(&mut self.batch);
         let wrong = self.compare(&batch);
+        let me = self.number;
         for (_, _, p) in &batch {
+            self.spoilt |= wrong.is_some();
+            if let Some(End::Match(m)) = &p.end {
+                let here = me.is_some_and(|me| p.here.iter().any(|h| h.0 == me));
+                self.over.extend(here.then(|| (m.clone(), !self.spoilt)));
+                let old = self.over.len().saturating_sub(8);
+                self.over.drain(..old);
+            }
+            // (A new one begins behind the page.)
+            self.spoilt &= p.begin.is_none();
             self.playing = p.begin.is_some() || self.playing && p.end.is_none();
         }
         self.tally.clear();
@@ -1145,6 +1161,14 @@ impl Witness {
             self.pages.insert(n, (hash, sig));
         }
         self.pages.retain(|k, _| k + PAGES > last);
+    }
+
+    /// Whether that is the match we saw; `None`: we didn't see it.
+    pub fn saw(&self, g: &accounts::results::Game) -> Option<bool> {
+        // (One with that number that never was in the record is none we saw.)
+        let of = |o: &&(Match, bool)| o.0.head.number == g.number;
+        let (m, good) = self.over.iter().rfind(of)?;
+        Some(*good && server::results::is_match(g, m, &self.id))
     }
 
     /// What is different, in words.

@@ -16,6 +16,7 @@ pub mod name;
 pub mod pilots;
 mod played;
 pub mod records;
+pub mod results;
 pub mod room;
 
 use arena::House;
@@ -235,6 +236,7 @@ impl Beacon {
                 owners: owners.clone(),
                 bans: bans.clone(),
                 roll: roll.clone(),
+                hand: roll.is_some().then(|| Arc::new(id.clone())),
                 most,
             };
             let (line, wire) = control::wire();
@@ -288,7 +290,12 @@ impl Beacon {
         let (stop, log) = (b.stop.clone(), b.log.clone());
         let mut door = Door::new(about.clone(), Box::new(outside), ways, moving);
         let me = (id, &about.zone_name[..]);
-        door.clerk = roll.map(|r| pilots::Clerk::new(r, house.clone(), me));
+        let records = book.clone().map(|b| b.0);
+        door.clerk = roll.map(|r| {
+            let mut c = pilots::Clerk::new(r, house.clone(), me);
+            c.book = records;
+            c
+        });
         door.keep_guests = keep_guests;
         door.desk = public.map(|p| {
             let (name, version) = (&about.zone_name, &about.version);

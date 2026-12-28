@@ -1039,3 +1039,72 @@ fn a_squad_talks_across_directories() {
     let none = |l: &Line| !l.events.iter().any(|e| matches!(e, Event::Squad { .. }));
     assert!(none(&a) && none(&z));
 }
+
+/// A zone at one directory, a pilot at the other: both know what he did.
+#[test]
+fn results_are_known_everywhere() {
+    use crate::results::tests::{game, sheet};
+    use crate::results::{Played, Vote};
+    let w = World::new("results", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    let dave = w.pilot(1, "a", "Dave");
+    w.even(&[0, 1]);
+    let id = Identity::make().unwrap();
+    let mut zone = w.all.lock().unwrap()[0].net.connect();
+    until(|| zone.connection());
+    let hello = zone_line(&id, &zone.connection().unwrap(), "Night").unwrap();
+    let say = |z: &mut dyn Link, u: &Up| z.send(true, Say::Line(u.encode()).encode());
+    say(&mut zone, &hello);
+    let mut d = line(&w, 1, &dave);
+    d.been(id.fingerprint());
+    // What it has is taken once he said that he was there.
+    let now = unix();
+    let s = sheet(&id, dave.id, now, "kills=7");
+    let mut n = 0;
+    until(|| {
+        if n % 50 == 0 {
+            say(&mut zone, &Up::Offer(vec![(dave.id, s.it.arena, now)]));
+        }
+        n += 1;
+        w.pass(1);
+        match zone.poll()? {
+            LinkEvent::Message(m) => match Tell::decode(&m)? {
+                Tell::Line(b) => match Down::decode(&b)? {
+                    Down::Wants(all) => (all == [(dave.id, s.it.arena)]).then_some(()),
+                    _ => None,
+                },
+                _ => None,
+            },
+            LinkEvent::Closed(why) => panic!("{why}"),
+        }
+    });
+    say(&mut zone, &Up::Sheet(Box::new(s)));
+    let g = game(&id, 1, now, &[dave.id]);
+    let mut d = line(&w, 1, &dave);
+    d.have(&[g.key()]);
+    wait(&mut d, |e| match e {
+        Event::Lacks(all) => (*all == [g.key()]).then_some(()),
+        _ => None,
+    });
+    let votes = vec![Vote::new(&g, dave.id, true, &dave.key)];
+    d.game(Played {
+        game: g.clone(),
+        votes,
+    });
+    for i in 0..2 {
+        until(|| {
+            w.pass(1);
+            let t = w.talk(i).records(&dave.id).unwrap();
+            (t.sheets.len() == 1 && t.games.len() == 1).then_some(())
+        });
+        let t = w.talk(i).records(&dave.id).unwrap();
+        assert_eq!((&t.name[..], t.games[0].sure), ("Dave", (1, 0, 1)));
+        assert_eq!(w.talk(i).game(&g.key()).unwrap().unwrap().game, g);
+    }
+    assert_eq!(w.talk(0).game(&[1; 32]).unwrap(), None);
+    // Kept over a new start.
+    w.stop(1);
+    w.start(1, &[0]);
+    assert_eq!(w.talk(1).records(&dave.id).unwrap().games.len(), 1);
+}

@@ -88,7 +88,7 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     (
         "?stats",
         Offline,
-        "in a LAN beacon: your stats, or a player's by private message; forever, game or reset",
+        "in a LAN beacon: your stats, or a player's by private message; forever, game or reset; all: in all online zones",
     ),
     ("?arena", Offline, "lists the Local Zones"),
     (
@@ -195,6 +195,13 @@ pub const ALL: &[(&str, Kind, &str)] = &[
 ];
 
 /// The command word of a line, lower-cased ("?lines=5" -> "?lines").
+/// `?stats all`: of all zones, from the directories.
+pub fn is_stats_all(line: &str) -> bool {
+    word(line) == "?stats" && arg(line).is_some_and(|a| a.trim().eq_ignore_ascii_case("all"))
+}
+
+pub const NO_WORLD: &str = "?stats all tells of pilots with an account, in online zones.";
+
 pub fn word(line: &str) -> String {
     let first = line.split_whitespace().next().unwrap_or("");
     first.split('=').next().unwrap_or("").to_ascii_lowercase()

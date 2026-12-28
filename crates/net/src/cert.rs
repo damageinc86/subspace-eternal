@@ -14,6 +14,13 @@ pub struct Identity {
     pub(crate) key: Vec<u8>,
 }
 
+/// (Never its key.)
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Identity(..)")
+    }
+}
+
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }

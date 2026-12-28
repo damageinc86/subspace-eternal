@@ -2,7 +2,9 @@
 //! others are.
 
 use crate::pilot::{Account, Talk};
+use crate::results::{Been, Played};
 use crate::say::{prove_computer, Say, Tell};
+use crate::talk::MOST_OFFERED;
 use crate::talk::{
     got_words, open, read_words, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, There,
     Up, MOST_ASKED,
@@ -67,6 +69,8 @@ pub enum Event {
     },
     /// Ours, and how many of it are online.
     MySquad(Option<(String, u16)>),
+    /// It hasn't these games.
+    Lacks(Vec<Id>),
     Say(Vec<String>),
     Places(Vec<(Id, Option<String>)>),
 }
@@ -197,6 +201,23 @@ impl Line {
             channel: channel.to_owned(),
             text: text.to_owned(),
         });
+    }
+
+    /// We are (or were) in this zone: it may tell what we do there.
+    pub fn been(&mut self, zone: Fingerprint) {
+        let b = Been::new(self.me, zone, &self.key, crate::pilot::unix());
+        self.say(&Up::Been(b.into()));
+    }
+
+    /// Which of these games has it? ([`Event::Lacks`])
+    pub fn have(&mut self, all: &[Id]) {
+        for some in all.chunks(MOST_OFFERED) {
+            self.say(&Up::Have(some.to_vec()));
+        }
+    }
+
+    pub fn game(&mut self, g: Played) {
+        self.say(&Up::Game(g.into()));
     }
 
     /// No name: to ours.
@@ -441,9 +462,10 @@ impl Line {
                 self.events.push(Event::Squad { name, from, text });
             }
             Down::MySquad(s) => self.events.push(Event::MySquad(s)),
+            Down::Lacks(all) => self.events.push(Event::Lacks(all)),
             Down::Say(all) => self.events.push(Event::Say(all)),
             Down::Places(all) => self.events.push(Event::Places(all)),
-            Down::GotSessions(_) => {}
+            Down::GotSessions(_) | Down::Wants(_) => {}
         }
     }
 

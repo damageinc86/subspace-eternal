@@ -1146,6 +1146,20 @@ impl Lan {
         })
     }
 
+    /// Where records of all zones are asked for.
+    pub fn world(&self) -> crate::world_records::Directories {
+        crate::world_records::Directories {
+            folder: self.dir.join(ONLINE),
+            addresses: self.directories.addresses(),
+        }
+    }
+
+    /// Names of our own pilots.
+    pub fn own_pilots(&self) -> Vec<String> {
+        let all = accounts::pilot::Account::all(&self.dir.join(ONLINE));
+        all.into_iter().map(|a| a.name).collect()
+    }
+
     /// Why we have no chats, if [`Lan::flown`] is nobody.
     pub fn no_chats(&self) -> crate::chats::window::Missing {
         use crate::chats::window::Missing;
@@ -3043,6 +3057,25 @@ mod tests {
         });
         println!("the zone knew after {:?}", t.elapsed());
         chats.close();
+        // What the zone says of her is at the directory.
+        g.leave();
+        let world = g.world();
+        let t = wait(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let t = world.pilot("ann").join().unwrap().unwrap();
+            (!t.sheets.is_empty()).then_some(t)
+        });
+        assert_eq!(
+            (&t.name[..], &t.sheets[0].1.zone_name[..]),
+            ("Ann", "Night")
+        );
+        assert!(t.sheets[0].1.all.contains("played="), "{t:?}");
+        assert!(world.pilot("nobody").join().unwrap().is_err());
+        let w = wait(|| {
+            g.join(to.into(), None, Way::Typed, ship).unwrap();
+            wait(|| g.poll_joining()).ok()
+        });
+        g.enter(w, ship).unwrap();
         // Another choice counts from the next time he joins, and says so.
         g.open_pilots(View::One((known, a.id)));
         let Some(Dialog::Pilot(w)) = g.dialog.take() else {

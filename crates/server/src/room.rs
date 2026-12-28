@@ -12,8 +12,10 @@ use crate::chain::Sig;
 use crate::control::{Owners, Wire};
 use crate::door::{different, Guest};
 use crate::pilots::{Roll, Taken};
-use crate::records::Period;
+use crate::records::{Match, Period};
+use crate::results;
 use accounts::pilot::{unix, Pass};
+use net::cert::Identity;
 use net::control::{ArenaNow, Order, Person};
 use net::link::Nobody;
 use net::link::{Acceptor, Link, LinkEvent};
@@ -126,6 +128,8 @@ pub struct Config {
     pub bans: Arc<Bans>,
     /// The pilots the zone knows; none in a LAN beacon.
     pub roll: Option<Arc<Roll>>,
+    /// What it signs results with, if it knows pilots.
+    pub hand: Option<Arc<Identity>>,
     /// People in the whole zone at most.
     pub most: usize,
 }
@@ -210,6 +214,8 @@ pub struct Room {
     /// What isn't in a page yet, and since when.
     page: PageIn,
     page_since: u32,
+    /// Matches that are over, to be told ([`ToClient::Result`]).
+    results: Vec<ToClient>,
     /// Calls (`?cheater`) told to the owners here.
     calls: usize,
     /// Entries of the chain everybody here was told.
@@ -285,6 +291,7 @@ impl Room {
             page: PageIn::default(),
             page_since: 0,
             calls: 0,
+            results: Vec::new(),
             told: config_entries,
             newest: BTreeMap::new(),
             sigs: Vec::new(),
@@ -625,6 +632,7 @@ impl Room {
         p.seconds = since / 100;
         self.page_since = self.ran.wrapping_sub(since % 100);
         let end = p.end.is_some();
+        let over = p.end.as_ref().and_then(|m| m.clone());
         p.season = self.season;
         p.more = more;
         p.here = (self.players.iter())
@@ -639,6 +647,40 @@ impl Room {
             self.ended = Some((entry, now));
         }
         self.tell_entries();
+        if let Some(m) = over {
+            let r = self.result(&m, &book, place);
+            self.results.extend(r);
+        }
+        // (Games judge all pages of one moment together.)
+        if !more {
+            for m in std::mem::take(&mut self.results) {
+                self.tell_others(usize::MAX, true, &m);
+            }
+        }
+    }
+
+    /// A match is over: every pilot's game says to his directory whether that
+    /// is what it saw.
+    fn result(&mut self, m: &Match, book: &Book, place: usize) -> Option<ToClient> {
+        let hand = self.config.hand.as_ref()?;
+        let roll = self.config.roll.as_ref();
+        let (chain, head) = book.last_match(place)?;
+        let is_pilot = |k: &Id| roll.is_none_or(|r| r.since(k) > 0);
+        let g = results::game_of(m, &head, chain, &self.config.zone_name, is_pilot);
+        match accounts::results::Signed::new(g?, hand) {
+            Ok(g) => {
+                self.log.push(format!(
+                    "match {} is told to {} pilots' games",
+                    head.number,
+                    g.pilots().len()
+                ));
+                Some(ToClient::Result(g.encode()))
+            }
+            Err(e) => {
+                self.log.push(format!("ERROR {e}"));
+                None
+            }
+        }
     }
 
     fn has_signed(&self, p: &Player, page: u32) -> bool {
@@ -1989,6 +2031,7 @@ pub(crate) mod tests {
             owners: Default::default(),
             bans: Default::default(),
             roll: None,
+            hand: None,
             most: MOST_PLAYERS,
         }
     }

@@ -10,7 +10,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 6;
+pub const SPEAKS: u16 = 7;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;
@@ -79,6 +79,10 @@ pub enum Say {
     Free(String),
     /// Which pilots have this name? ("Dave~2" too.)
     Who(String),
+    /// Records of all zones about this pilot ([`crate::results::Told`]), from
+    /// this byte on; or this game. The answer is a [`Tell::Story`].
+    Records(Id, u32),
+    Game(Id, u32),
     /// The squad of this pilot, or of that name.
     Squad {
         of: Option<Id>,
@@ -327,6 +331,8 @@ impl Say {
             Say::Story(id, n) => head(2).raw(id).u32(*n),
             Say::Free(n) => head(3).text(n),
             Say::Who(n) => head(4).text(n),
+            Say::Records(id, n) => head(18).raw(id).u32(*n),
+            Say::Game(id, n) => head(19).raw(id).u32(*n),
             Say::Squad { of, name } => (head(17).u8(u8::from(of.is_some())))
                 .raw(&of.unwrap_or_default())
                 .text(name),
@@ -384,6 +390,8 @@ impl Say {
             2 => Say::Story(r.take()?, r.u32()?),
             3 => Say::Free(r.text(MAX_NAME)?),
             4 => Say::Who(r.text(MAX_NAME)?),
+            18 => Say::Records(r.take()?, r.u32()?),
+            19 => Say::Game(r.take()?, r.u32()?),
             17 => Say::Squad {
                 of: {
                     let (is, id) = (r.flag()?, r.take()?);

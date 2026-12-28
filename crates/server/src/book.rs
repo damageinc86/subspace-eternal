@@ -33,7 +33,7 @@ struct Arena {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Person {
+pub(crate) struct Person {
     name: String,
     /// Seconds since 1970.
     seen: u64,
@@ -44,6 +44,17 @@ struct Person {
     all: BTreeMap<usize, Record<Id>>,
     /// For `?stats`: as `season`, but his own `?scorereset` clears it too.
     reset: BTreeMap<usize, Stats>,
+}
+
+impl Person {
+    pub fn arenas(&self) -> impl Iterator<Item = usize> + '_ {
+        let some = self.all.iter().filter(|a| !a.1.stats.is_empty());
+        some.map(|a| *a.0)
+    }
+
+    pub fn seen(&self) -> u64 {
+        self.seen
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1460,6 +1471,42 @@ impl Book {
             }
             *changed = true;
         });
+    }
+
+    pub(crate) fn each<T>(&self, f: impl Fn(&Id, &Person) -> Vec<T>) -> Vec<T> {
+        self.with(|(b, _)| b.people.iter().flat_map(|(i, p)| f(i, p)).collect())
+    }
+
+    /// (Without the arena's id and the zone's name.)
+    pub(crate) fn sheet_of(&self, who: &Id, arena: usize) -> Option<accounts::results::Sheet> {
+        self.with(|(b, _)| {
+            let p = b.people.get(who)?;
+            let of = |all: &BTreeMap<usize, Record<Id>>| {
+                all.get(&arena).map_or(String::new(), |r| r.stats.write())
+            };
+            Some(accounts::results::Sheet {
+                pilot: *who,
+                arena: [0; 32],
+                zone_name: String::new(),
+                arena_name: net::directory::plain(&b.arenas.get(arena)?.name, 32),
+                time: p.seen,
+                points: p.scores.get(&arena).map_or(0, |s| s.points),
+                season: of(&p.season),
+                all: of(&p.all),
+            })
+        })
+    }
+
+    pub fn arenas(&self) -> usize {
+        self.with(|(b, _)| b.arenas.len())
+    }
+
+    /// The match that ended last in this arena: as the chain has it, and the
+    /// chain's id.
+    pub fn last_match(&self, place: usize) -> Option<(Hash, Head)> {
+        let all = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let c = &all.get(place)?.as_ref()?.chain;
+        Some((c.id, c.matches.last()?.game.head.clone()))
     }
 
     /// For `?stats`.
