@@ -1990,5 +1990,6 @@ of exactly 8 or 16 px, shots slipping through thin and dashed walls, tilesets of
 can't read, a brick wasted over the open part of a tile, a ship caught in a notch,
 enormous radii, very fast ships.
 
-Next: the owner's test. When this meets `internet-multiplayer`: take that branch's
+The owner flew it (2026-12-28): ships glide along slants and bounce at the real angle,
+bouncing bombs and bullets too; "felt really good". Next: merge. When this meets `internet-multiplayer`: take that branch's
 protocol number plus one.

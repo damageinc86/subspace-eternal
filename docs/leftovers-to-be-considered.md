@@ -243,6 +243,14 @@ that it still happens before fixing it.
   beacons at once. Not started; it would also be a good first step for online play.
   (2026-12-25)
 
+- **L44. Bots that use slanted walls** (owner, 2026-12-28: "for a later idea"). Bouncing
+  bombs and bullets now turn on a wall's real slope, so a shot can be banked round a
+  corner on purpose, and shots pass the open half of a wall tile. The bots' own shots do
+  so too, but they still plan and look around whole squares: teach them to bank shots off
+  slants, to fire and see through the open half, and to expect it from players. See
+  `docs/DESIGN.md`, "Walls as solid as they look". (Numbered after L43, the last one on
+  the `internet-multiplayer` branch.)
+
 ## Settled
 
 - **Q31. What instead of the security chip?** (2026-12-24) Games compare notes: yes.
