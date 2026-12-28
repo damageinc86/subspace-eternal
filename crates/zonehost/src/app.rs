@@ -2311,6 +2311,8 @@ mod tests {
         assert_eq!(a.listing().0, std::slice::from_ref(&at), "once");
         a.start();
         until(&mut a, |a| a.connected() && all_text(a).contains("LISTED"));
+        // (Put together anew once somebody looks.)
+        until(&mut a, |_| !d.shown().zones.is_empty());
         let zones = d.shown().zones;
         assert_eq!(zones[0].card.name, "Warzone Night");
         assert_eq!((zones[0].card.arenas, zones[0].card.most), (3, 60));

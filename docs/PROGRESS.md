@@ -2204,3 +2204,6 @@ Next: his tests once he can reach his friend's server (`docs/TWO-DIRECTORIES-TES
 
 Owner's friend has a Linux server: a download that sets itself up (`docs/LINUX-DIRECTORY-START.txt`, see DESIGN). Talks to the build of run
 52230562272 (PROTOCOL 19, SPEAKS 7): nobody else has to update. The three tests of 2026-12-27 are still to come.
+
+The owner says it works for him (2026-12-28, 13:05). Squads and internet test 9 wait for his friend. (The failed Linux check of run 52331672150 was a test
+that looked too early; fixed, the programs are the same.)
