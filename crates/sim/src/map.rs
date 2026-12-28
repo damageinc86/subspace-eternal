@@ -89,6 +89,14 @@ fn built_in_art() -> Option<std::sync::Arc<Vec<crate::bmp::Tile>>> {
     .clone()
 }
 
+/// Walls worked out before, and all they depend on.
+struct KnownWalls {
+    tiles: std::sync::Arc<Vec<u8>>,
+    art: std::sync::Arc<Vec<crate::bmp::Tile>>,
+    sniper_safe_tiles: bool,
+    walls: std::sync::Arc<Walls>,
+}
+
 /// A full-size map. Coordinates outside the map count as solid walls.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TileMap {
@@ -189,8 +197,26 @@ impl TileMap {
         if self.walls.as_ref().map(|w| w.radius()) == Some(Walls::working_radius(smallest)) {
             return;
         }
+        // Host, player and bots of one zone need the same map's walls, and
+        // zones are entered again and again: the last few are kept. (Held
+        // while working, so that nobody does the same work meanwhile.)
+        static KNOWN: std::sync::Mutex<Vec<KnownWalls>> = std::sync::Mutex::new(Vec::new());
+        let radius = Walls::working_radius(smallest);
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let same = |k: &KnownWalls| {
+            k.walls.radius() == radius
+                && k.sniper_safe_tiles == self.sniper_safe_tiles
+                && k.art == *art
+                && k.tiles == self.tiles
+        };
+        if let Some(i) = known.iter().position(same) {
+            let k = known.remove(i);
+            self.walls = Some(k.walls.clone());
+            known.push(k);
+            return;
+        }
         let n = MAP_TILES as usize;
-        let walls = Walls::fit(
+        let walls = std::sync::Arc::new(Walls::fit(
             smallest,
             |x, y| {
                 let id = self.tiles[y * n + x];
@@ -200,8 +226,17 @@ impl TileMap {
                 id @ 1..=161 => art[id as usize - 1],
                 _ => crate::bmp::FULL,
             },
-        );
-        self.walls = Some(std::sync::Arc::new(walls));
+        ));
+        if known.len() == 4 {
+            known.remove(0);
+        }
+        known.push(KnownWalls {
+            tiles: self.tiles.clone(),
+            art: art.clone(),
+            sniper_safe_tiles: self.sniper_safe_tiles,
+            walls: walls.clone(),
+        });
+        self.walls = Some(walls);
     }
 
     /// The wall shapes, if they were worked out.

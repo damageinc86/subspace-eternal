@@ -1223,6 +1223,22 @@ mod tests {
     }
 
     #[test]
+    fn walls_known_already_are_never_another_maps() {
+        let one = corridor();
+        let again = corridor();
+        assert!(one == again);
+        // A tile more, or another ship size: worked out anew.
+        let mut t = vec![(700, 700, 1)];
+        t.extend((0..40).map(|i| (500 + i, 520 - i, 1)));
+        let other = map(&t);
+        assert!(other.is_cut(700, 700) && !one.is_cut(700, 700));
+        let mut small = corridor();
+        small.fit_walls(5);
+        assert_eq!(small.walls().unwrap().radius(), 5);
+        assert_eq!(corridor().walls().unwrap().radius(), 14);
+    }
+
+    #[test]
     fn a_changed_tile_is_a_square_again() {
         let mut m = corridor();
         m.set(520, 500, 1);
