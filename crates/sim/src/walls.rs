@@ -765,7 +765,7 @@ mod tests {
             1 => x + y >= 15,
             2 => x + y <= 15,
             3 => true,
-            5 => (x + y) % 8 == 0 || (x + 16 - y) % 8 == 0,
+            5 => (x + y).is_multiple_of(8) || (x + 16 - y).is_multiple_of(8),
             6 => y == 8,
             _ => false,
         };
@@ -926,7 +926,7 @@ mod tests {
         let mut t = Vec::new();
         for x in 480..540 {
             for y in 500..502 {
-                if x < 508 || x > 513 {
+                if !(508..=513).contains(&x) {
                     t.push((x, y, 3));
                 }
             }
@@ -1011,7 +1011,7 @@ mod tests {
             for _ in 0..300 {
                 let mut one = Ship::spawn(&s, random(8030, 8110), random(8030, 8095));
                 (one.vx, one.vy) = (random(-6000, 6000), random(-6000, 6000));
-                let mut two = one.clone();
+                let mut two = one;
                 for t in 0..400 {
                     if t % 7 == 0 {
                         // Steering, for walls to be pressed against.

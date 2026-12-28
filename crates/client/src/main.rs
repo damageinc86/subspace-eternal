@@ -481,6 +481,7 @@ async fn main() {
     let mut arena_warp_spot: Option<(i16, i16)> = None;
     // Developer option: draw the map's regions.
     let show_regions = std::env::var_os("SSR_SHOW_REGIONS").is_some();
+    let show_walls = std::env::var_os("SSR_SHOW_WALLS").is_some();
     // The zone's tileset (a pack arena carries its own map).
     if let Some(start) = &game.carried {
         tiles_tex = texture(&art::tileset_for(&start.map));
@@ -2410,6 +2411,9 @@ async fn main() {
             draw_stars(cam);
         }
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+        if show_walls {
+            draw_walls(game.map(), cam);
+        }
         if show_regions {
             draw_regions(game.map(), cam);
         }
@@ -3862,6 +3866,33 @@ fn visible_tiles(
         tx0..=tx0 + (sw / 16.0) as i64 + 1 + 2 * extra,
         ty0..=ty0 + (sh / 16.0) as i64 + 1 + 2 * extra,
     )
+}
+
+/// Developer option `SSR_SHOW_WALLS`: what really stops ships and shots
+/// (`sim::walls`), tinted green; red where a wall was kept a whole square.
+fn draw_walls(map: &TileMap, cam: (f32, f32)) {
+    use sim::walls::Shape;
+    let Some(walls) = map.walls() else { return };
+    let (xs, ys) = visible_tiles(cam, 0);
+    for ty in ys {
+        for tx in xs.clone().filter(|tx| map.is_solid(*tx, ty)) {
+            let (x, y) = to_screen(cam, tx as f32 * 16.0, ty as f32 * 16.0);
+            let green = Color::from_rgba(0, 255, 120, 110);
+            match walls.shape(tx, ty) {
+                Shape::Square => draw_rectangle(x, y, 16.0, 16.0, green),
+                Shape::Kept => {
+                    draw_rectangle(x, y, 16.0, 16.0, Color::from_rgba(255, 60, 60, 110));
+                }
+                Shape::Cut(tile) => {
+                    for (j, row) in tile.iter().enumerate() {
+                        for i in (0..16).filter(|i| row >> i & 1 == 1) {
+                            draw_rectangle(x + i as f32, y + j as f32, 1.0, 1.0, green);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Developer option `SSR_SHOW_REGIONS`: each map region's tiles tinted
