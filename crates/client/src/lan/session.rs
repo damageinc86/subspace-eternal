@@ -3022,7 +3022,10 @@ mod tests {
                 for q in p.game.world.players.iter().filter(|q| q.in_game) {
                     let id = p.session.server_id(q.id, &p.game).unwrap();
                     let real = &host.game.world.players[id as usize];
-                    if real.remote.is_none() && real.in_game && !real.is_dead() && !q.is_dead() {
+                    // (Still where it appeared: attached or warped away since.)
+                    let fresh = (q.ship.vx, q.ship.vy) == (0, 0);
+                    let there = real.in_game && !real.is_dead() && !q.is_dead();
+                    if real.remote.is_none() && there && !fresh {
                         let off = (real.ship.x - q.ship.x).abs() / UNITS_PER_PIXEL;
                         worst = worst.max(off);
                         looks += 1;
@@ -3036,7 +3039,7 @@ mod tests {
             assert!(kills > 0, "bots fight");
         }
         println!("{kills} kills, bots at most {worst} px off, {far} of {looks} looks over 40");
-        // Only one who has just appeared somewhere else is far off.
+        // Only one who has just gone somewhere else is far off.
         assert!(far * 100 < looks, "{far} of {looks}");
         assert_eq!(started, 1);
         assert!(
