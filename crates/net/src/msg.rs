@@ -3,9 +3,10 @@
 //! Written by hand, little-endian, one type byte first. Reading never
 //! trusts the sender: anything malformed is `None`.
 
-/// Raised whenever the messages change; other versions are refused.
+/// Raised whenever the messages change, or the rules every player's game
+/// must share (12: walls as solid as they look); other versions are refused.
 use crate::player::Note;
-pub const PROTOCOL: u16 = 11;
+pub const PROTOCOL: u16 = 12;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;

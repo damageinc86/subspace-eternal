@@ -317,6 +317,16 @@ impl Game {
     }
 
     fn build(mut world: World, kind: ShipKind, near: Option<(i64, i64)>) -> Self {
+        crate::freeze_log::event(&match world.map.walls() {
+            Some(w) => format!(
+                "walls: {} tiles follow their picture, {} kept square to seal a place, \
+                 worked out for ships of {} px",
+                w.cut,
+                w.kept,
+                w.radius()
+            ),
+            None => "walls: whole squares".to_owned(),
+        });
         let me = world.add_player(kind, 0);
         let mut game = Self {
             world,

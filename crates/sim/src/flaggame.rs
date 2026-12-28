@@ -404,7 +404,7 @@ impl World {
         }
         let fs = self.arena.flags;
         let p = &self.players[i];
-        let (px, py) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
+        let (px, py) = self.map.tile_to_lay_on(p.ship.x, p.ship.y);
         let owner = owned.then_some(p.frequency);
         let id = i as u16;
         let count = self.flag_game.carried_by(id);

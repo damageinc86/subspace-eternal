@@ -1977,3 +1977,19 @@ integrity of data." `docs/HANDOFF.md` is new, for that; the old one is
 both, because the login server he chose on 2026-12-23 is a centre.
 
 `main` wasn't built after #28: the squash's text held `[skip ci]`. Merging this does it.
+
+## 2026-12-28 — Walls as solid as they look (branch `tileset-angle-collision`)
+
+The owner's idea: pilots no longer catch on the black half of slanted tiles. From `main`,
+beside the internet work. Design, plan and `docs/DESIGN.md`, "Walls as solid as they
+look". Protocol 12.
+
+Checked on 57 of his reference maps besides ours: no ship gets anywhere it couldn't
+before. A fresh reviewer found eight things, all fixed: maps made to take forever, ships
+of exactly 8 or 16 px, shots slipping through thin and dashed walls, tilesets of kinds we
+can't read, a brick wasted over the open part of a tile, a ship caught in a notch,
+enormous radii, very fast ships.
+
+The owner flew it (2026-12-28): ships glide along slants and bounce at the real angle,
+bouncing bombs and bullets too; "felt really good". Next: merge. When this meets `internet-multiplayer`: take that branch's
+protocol number plus one.

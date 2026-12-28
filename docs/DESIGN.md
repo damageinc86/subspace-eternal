@@ -2879,3 +2879,48 @@ Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
     an hour a day.
 Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`, `server/src/chain/sum.rs`.
 Protocol 11.
+
+## Walls as solid as they look (owner, 2026-12-28; branch `tileset-angle-collision`)
+
+**A deliberate departure from Continuum**, approved by the owner: there a wall tile
+stops ships with its whole 16 x 16 square, so pilots catch on the black, see-through
+half of slanted tiles. Here walls are as solid as they look, on every map, old or new.
+Spec: `docs/superpowers/specs/2026-12-28-tileset-angle-collision-design.md`.
+
+- **Shape** (`sim::bmp`, `sim::walls`): pixel by pixel from the map's own tileset, else
+  the built-in one; never from a player's own graphics, so everybody in a game has the
+  same walls. Pure black is open. Tiles 1-161 only: doors, bricks, asteroids, stations
+  and the special tiles stay whole squares.
+- **Completely black wall tiles are whole solid squares** (owner): they are meant as
+  invisible walls.
+- **Ships are round** against walls (circle of the ship's `Radius`, 14 if unset). On
+  straight walls everything is as in Continuum to the last unit (tested side by side).
+- **Bounce** on the slope itself, with `BounceFactor`'s loss. Slopes under about 8
+  degrees and bumps of up to 2 px count as straight. A ship flying along a wall is
+  nudged over such a bump instead of stopping.
+- **Shots** pass the black part, hit the picture and bounce on its slope. They fly in
+  steps of half a pixel by such walls, so they can't skip a thin line.
+- **Black no ship fits into is solid**, for shots too: chain-link holes, insides of
+  letters, sharp inner corners, gaps in a thin wall. Counted with the smallest ship of
+  the arena's settings (at most 15 px, and 7 for 8: a ship exactly as wide as a corridor
+  can't be told to fit or not).
+- **Sealed stays sealed**: where open black would join two places Continuum keeps
+  apart, or lead more than 40 px beyond where a ship could be, the walls responsible
+  are met exactly as in Continuum (square ship, square tile).
+- **Bots** still plan and look around whole squares; their ships and shots follow the
+  new rules like everybody's.
+- **Hostile maps** (they come from LAN hosts): the work is counted and given up at a
+  limit twice what the biggest real map needs; such a map has Continuum's squares. So
+  has one whose tileset picture is of a kind `sim::bmp` can't read.
+- Bricks and flags dropped by a ship over the open part of a wall tile go on the
+  nearest empty tile.
+- Worked out when a world is made (`TileMap::fit_walls`, 0.1-0.5 s, the most crowded
+  maps 1-3 s) and again if the smallest ship changes. The last four are kept, shared by
+  host, player and bots, and for entering the same zone again. A map made in code, or
+  `TileMap::with_square_walls`, has Continuum's rules unchanged.
+- Session log: a `walls:` line per game. Developer option `SSR_SHOW_WALLS=1` tints what
+  is solid, red where kept square. `cargo run --release -p sim --example wall_survey --
+  *.lvl` checks maps for leaks; `--picture` draws one.
+- LAN protocol 12, because all games in a beacon must share these rules. (The
+  `internet-multiplayer` branch has its own, higher number: raise that one by one when
+  the branches meet.)

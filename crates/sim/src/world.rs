@@ -215,13 +215,22 @@ pub struct World {
     sniper_rng: crate::sniper::SniperRng,
 }
 
+/// Radius of the smallest ship, which decides what gaps in walls count.
+fn smallest_ship(ships: &[ShipSettings]) -> i64 {
+    (ships.iter().map(|s| s.radius_pixels()))
+        .min()
+        .unwrap_or(14)
+}
+
 impl World {
     /// An arena with SVS settings and no players.
-    pub fn new(map: TileMap) -> Self {
+    pub fn new(mut map: TileMap) -> Self {
+        let ships = ShipKind::ALL.map(ShipSettings::svs);
+        map.fit_walls(smallest_ship(&ships));
         Self {
             map,
             arena: ArenaSettings::svs(),
-            ships: ShipKind::ALL.map(ShipSettings::svs),
+            ships,
             players: Vec::new(),
             weapons: Weapons::default(),
             greens: Greens::default(),
@@ -318,6 +327,7 @@ impl World {
         // The Nightwasp takes the zone's `[Spider]` unless it has its own
         // (it was using the SVS Spider's values in every zone).
         self.ships = ShipSettings::all_from_cfg(cfg);
+        self.map.fit_walls(smallest_ship(&self.ships));
         if previous_roster != self.arena.available_ships() {
             for i in 0..self.players.len() {
                 let player = &self.players[i];
@@ -1572,7 +1582,7 @@ impl World {
     /// `BrickSpan` long. Returns how many brick tiles were placed.
     pub(crate) fn drop_bricks(&mut self, i: usize) -> usize {
         let p = &self.players[i];
-        let (dropx, dropy) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
+        let (dropx, dropy) = self.map.tile_to_lay_on(p.ship.x, p.ship.y);
         let (freq, direction) = (p.frequency, p.ship.direction() as i64);
         let weapons = self.arena.weapons;
         let length = weapons.brick_span as i64;

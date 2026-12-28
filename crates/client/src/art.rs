@@ -956,6 +956,40 @@ mod tests {
         assert_eq!(animation_frame(240, 24, 250), 0);
     }
 
+    /// The rules read the tileset for themselves (`sim::bmp`): they must see
+    /// the same black pixels as the player. `WALL_MAPS=<folder>` checks all
+    /// maps in a folder as well.
+    #[test]
+    fn walls_are_read_from_the_same_picture_as_drawn() {
+        let mut files = vec![
+            BUILT_IN_TILES.to_vec(),
+            include_bytes!("../../../assets/maps/trench.lvl").to_vec(),
+            include_bytes!("../../../assets/maps/editor-preview.lvl").to_vec(),
+            include_bytes!("../../../testdata/bdeg/bdeg.lvl").to_vec(),
+        ];
+        if let Some(dir) = std::env::var_os("WALL_MAPS") {
+            let maps = std::fs::read_dir(dir).unwrap().flatten();
+            files.extend(maps.map(|f| std::fs::read(f.path()).unwrap()));
+        }
+        for (n, bytes) in files.iter().enumerate() {
+            let Some(mut drawn) = tileset_from_lvl(bytes) else {
+                continue;
+            };
+            drawn.black_to_transparent();
+            let read = sim::bmp::wall_tiles(bytes).expect("readable");
+            for id in 1..=161u8 {
+                let (x0, y0, ..) = tile_rect(id).unwrap();
+                for (y, row) in (0..).zip(read[id as usize - 1]) {
+                    for x in 0..16 {
+                        let at = ((y0 + y) * drawn.width + x0 + x) as usize * 4;
+                        let seen = drawn.pixels[at + 3] != 0;
+                        assert_eq!(row >> x & 1 == 1, seen, "file {n}, tile {id}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn finds_tileset_inside_lvl() {
         let mut lvl = tiny_bmp();
