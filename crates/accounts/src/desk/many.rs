@@ -680,6 +680,19 @@ fn a_strangers_word_gives_way() {
     });
 }
 
+/// Games and zones hear of the second one from the first, though only the
+/// second was told an address: so they have somewhere to go.
+#[test]
+fn the_first_tells_of_the_second() {
+    let w = World::new("tells", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    until(|| {
+        w.pass(1);
+        (w.talk(0).known == [address(1)]).then_some(())
+    });
+}
+
 /// Addresses in our own home are only for those who are in it.
 #[test]
 fn home_addresses_stay_at_home() {

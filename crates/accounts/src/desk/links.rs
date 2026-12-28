@@ -425,12 +425,16 @@ impl Desk {
         let enough = self.peers() >= ENOUGH;
         for i in 0..self.links.calls.len() {
             let c = &self.links.calls[i];
-            if now < c.again || !c.typed && enough {
+            let called_us = c.key.is_some() && !c.reached;
+            if now < c.again || !c.typed && enough && !called_us {
                 continue;
             }
+            // (One that called us is called back once: is it really reached
+            // there? Only then others are told of it.)
             let there = |v: &Visitor| {
                 v.peer.as_ref().is_some_and(|p| {
-                    p.called.as_ref() == Some(&c.address) || p.key.is_some() && p.key == c.key
+                    p.called.as_ref() == Some(&c.address)
+                        || c.reached && p.key.is_some() && p.key == c.key
                 })
             };
             if self.visitors.iter().any(there) {
