@@ -85,7 +85,7 @@ impl Missing {
             }
             Missing::Database => {
                 "This zone knows no pilots yet, and chats are between pilots. Its owner turns them on: \
-                 Directory Host, page Pilots, [Keep pilots here]. A minute later leave the zone and \
+                 Directory Database Host, page Pilots, [Keep pilots here]. A minute later leave the zone and \
                  join it again: the game then asks for your pilot."
             }
             Missing::Pilot => {

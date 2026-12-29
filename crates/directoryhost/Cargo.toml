@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "subspace-eternal-directory-host"
+name = "subspace-eternal-directory-database"
 path = "src/main.rs"
 
 [dependencies]

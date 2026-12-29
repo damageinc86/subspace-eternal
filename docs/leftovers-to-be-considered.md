@@ -65,10 +65,12 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   way to begin anew with the same order. 2026-12-29.
 - **L47. Games don't compare the leader's signed sums.** Directories do, also when two of them meet for the first time. A game
   that uses directories of two halves which never meet could be the only witness. 2026-12-29.
-- **L48. Directory Host has too many choices for a real owner.** He asked on 2026-12-29 whether they are only for testing. Proposed: a real
+- **L48. Directory Database Host has too many choices for a real owner.** He asked on 2026-12-29 whether they are only for testing. Proposed: a real
   directory asks one thing (the address of any directory of the network), and the rare ones (copies, go on from a copy, turn off) go behind
   one [Advanced...]. "Pilot database: here" is unclear, too (he asked): better "Pilots: this
   computer keeps a full copy". Waiting for his answer.
+- **L51. Should the code be private while testing?** (He, 2026-12-29.) Told: it doesn't make pilots safer, testers may ask for the source (AGPL),
+  and private builds cost money. Public until he says otherwise.
 - **L49. A change that only counts at one of two directories.** Shown calmly now, and named in the log. A request that waited its 7 days at one
   directory waits again at a new one (it can't know that they passed). Two changes older than a week in two places stay apart until the
   pilot changes something again. Should his game settle that by itself? 2026-12-29.
@@ -345,7 +347,7 @@ that it still happens before fixing it.
     (their names are the only key, as in the original).
   - A pilot's time played counts only what zones report to directories that still know him or did; a stranger's claim gives way
     to that of directories the owner chose.
-- **L41. Windows servers without a graphics card** (2026-12-26: Directory Host closed at once on his friend's VM).
+- **L41. Windows servers without a graphics card** (2026-12-26: Directory Database Host closed at once on his friend's VM).
   A download of its own brings Mesa, which draws with the processor; tried on GitHub's Windows machine. His
   friend found it used 25% of the processor (2026-12-27): it draws once a second now while nobody touches it. Rest: two client
   tests sometimes fail on GitHub's slow Windows machine only (`two_pilots_chat_across_zones`,

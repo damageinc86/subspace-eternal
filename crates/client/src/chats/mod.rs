@@ -1310,7 +1310,7 @@ mod tests {
             all.collect::<Vec<_>>().join(" ")
         };
         c.window.missing = window::Missing::Database;
-        assert!(text(&c).contains("Directory Host"), "{}", text(&c));
+        assert!(text(&c).contains("Directory Database Host"), "{}", text(&c));
         assert!(c.command("?find x").unwrap()[0].contains("[Keep pilots here]"));
         c.window.missing = window::Missing::Pilot;
         assert!(text(&c).contains("Your pilot..."));

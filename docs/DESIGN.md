@@ -2890,11 +2890,11 @@ branch `internet-multiplayer`). Decided:
 - **The game must outlive everybody involved.** Anybody can put up a new directory or pilot
   database; zones point to the directory's address, and it names the database.
 - **Three programs:** the game (Export beacon writes a public beacon file), **Zone Host** and
-  **Directory Host**: real programs with the game's look, no hangar. Zone Host can make a
+  **Directory Database Host**: real programs with the game's look, no hangar. Zone Host can make a
   headless version for a VPS and control it from the owner's PC.
-- **Directory Host is one program with two switches:** the list of zones, and the pilot database.
+- **Directory Database Host is one program with two switches:** the list of zones, and the pilot database.
 - **Accounts:** name, password and optional email over a key the player needn't know about. Zones
-  never see the password. Recovery codes by email are sent by Directory Host; 12 words are only an
+  never see the password. Recovery codes by email are sent by Directory Database Host; 12 words are only an
   extra (the owner: they feel like blockchain).
 - **The name book is copied by every zone,** so names survive the loss of the database.
 - **Stats, last zone and last seen are public** (`?find`, `?usage`), and offered to websites.
@@ -2982,7 +2982,7 @@ Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::
 
 - **One program without a window**, `subspace-eternal-server` (crate `headless`), runs a zone or a
   directory: whatever its folder holds. Linux: one static file (musl); Windows: an ordinary `.exe`.
-  Zone Host and Directory Host bring both along in `server files`.
+  Zone Host and Directory Database Host bring both along in `server files`.
 - **What is uploaded is taken in once.** Records, settings and keys on the server win over every later
   upload; a newer folder only brings program and beacon (a directory's also its settings).
 - **A zone is in one place.** Making the folder ends it at home and marks it (`away.txt`). Bringing it
@@ -3015,7 +3015,7 @@ prevented, so cheating has to be useless.
 Built:
 - **Pilot code** (`lock::make_code`, e.g. K7QF-29XM): 40 bits by chance, mixed into the password; asked for on a new
   computer only, shown on "Your pilot". With it a database's files are no use for guessing passwords.
-- [Hide] is gone from Directory Host.
+- [Hide] is gone from Directory Database Host.
 - **Directories as equals** (owner's idea, 2026-12-27; next section).
 
 
@@ -3059,11 +3059,11 @@ original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its o
 ### A directory for a Linux server, by itself (owner, 2026-12-28)
 
 A download of one `.tar.gz` (CI artifact `subspace-eternal-linux-directory-server`): the server program, `start.sh`, `stop.sh`, `START HERE.txt`. No
-Directory Host is needed: `sh start.sh` asks once for a name and for another directory's address (or none), makes the directory with a key
+Directory Database Host is needed: `sh start.sh` asks once for a name and for another directory's address (or none), makes the directory with a key
 of its own there, and starts it (systemd, else cron). `status.txt` says how many zones, games and pilots there are, and how it is with the other
 directories. Newer versions are unpacked over it. It doesn't send recovery emails.
 At rest it needs about 0.15 % of one core and 11 MB: with nobody connected it looks ten times a second instead of fifty, and what a window
-would show is only put together when somebody looks (Directory Host too).
+would show is only put together when somebody looks (Directory Database Host too).
 
 ### Records of all zones (owner, 2026-12-26 and 27; step 4c)
 
@@ -3142,7 +3142,7 @@ The bar for a new name shows how probable it was to be done by now, as that work
 
 ### Light hosts (owner, 2026-12-27)
 
-Directory Host and Zone Host are "to be as lightweight as possible": their stars stand still, and the window is drawn
+Directory Database Host and Zone Host are "to be as lightweight as possible": their stars stand still, and the window is drawn
 once a second until somebody touches it (`look::panel::run`).
 
 ### Files nobody can read with an editor (owner, 2026-12-26)

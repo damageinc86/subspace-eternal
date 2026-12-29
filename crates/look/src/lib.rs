@@ -1,5 +1,5 @@
 //! The game's look, shared by its programs (owner, 2026-12-25: Zone Host and
-//! Directory Host look like the game): the original's pictures and pixel
+//! Directory Database Host look like the game): the original's pictures and pixel
 //! font, the windows' frame, lists, the starfield, and drawing at any
 //! window size.
 

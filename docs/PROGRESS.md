@@ -2312,3 +2312,9 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   `Mate::there` says that both have all pilots; the log names the pilot and the reason (`Mate::notes`).
 - One side looked busy for two minutes: it waited for heaps the other tells only when it hears our sums (`Mate::hear`, sums).
 - Pilots page: two with one name are both listed.
+
+## 2026-12-29 — "Directory Database Host" (owner)
+
+- New name in every text; the program is `subspace-eternal-directory-database` (was `-directory-host`), its logs `directory-database-...`.
+  Settings and pilots stay where they are. The crate is still `directoryhost`, and older notes say "Directory Host".
+- A computer that slept (or whose clock was set) listens anew before it thinks that the leader is gone (`cluster::ASLEEP`).

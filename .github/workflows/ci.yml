@@ -197,7 +197,7 @@ jobs:
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           dir="subspace-eternal-v${version}-${{ matrix.name }}"
           mkdir "$dir"
-          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-host; do
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-database; do
             cp "target/release/$b${{ matrix.exe }}" "$dir/"
           done
           cp LICENSE THIRD_PARTY_NOTICES.md README.md "$dir/"
@@ -248,16 +248,16 @@ jobs:
           name="subspace-eternal-v${version}-windows-server-no-graphics-card"
           echo "NAME=$name" >> "$GITHUB_ENV"
           mkdir -p "out/$name/server files"
-          for b in directory-host zone-host; do
+          for b in directory-database zone-host; do
             cp target/x86_64-pc-windows-msvc/release/subspace-eternal-$b.exe "out/$name/"
           done
           cp got/server-*/* "out/$name/server files/"
           cp LICENSE THIRD_PARTY_NOTICES.md "out/$name/"
       - name: Without help
         run: |
-          mkdir bare && cp "out/$NAME/subspace-eternal-directory-host.exe" bare/
+          mkdir bare && cp "out/$NAME/subspace-eternal-directory-database.exe" bare/
           cd bare
-          SSR_NO_PAUSE=1 SSR_DATA_DIR="$(pwd -W)/data" SSR_SCREENSHOT="$(pwd -W)/shot.png,30" timeout 60 ./subspace-eternal-directory-host.exe || echo "RESULT: it ended with $?"
+          SSR_NO_PAUSE=1 SSR_DATA_DIR="$(pwd -W)/data" SSR_SCREENSHOT="$(pwd -W)/shot.png,30" timeout 60 ./subspace-eternal-directory-database.exe || echo "RESULT: it ended with $?"
           ls -l; head -30 logs/*
       - name: Mesa
         run: |
@@ -271,17 +271,17 @@ jobs:
       - name: They start
         run: |
           here=$(pwd -W); cd "out/$NAME"; bad=0
-          for b in directory-host zone-host; do
+          for b in directory-database zone-host; do
             SSR_NO_PAUSE=1 SSR_DATA_DIR="$here/data" SSR_HOST_START=1 SSR_SCREENSHOT="$here/$b.png,30" timeout 90 ./subspace-eternal-$b.exe || echo "ended with $?"
             grep -h "graphics\|PANIC\|directory runs" logs/* || true
             if [ -s "$here/$b.png" ]; then echo "RESULT $b: drew"; base64 -w0 "$here/$b.png"; echo; else echo "RESULT $b: NOTHING DRAWN"; bad=1; fi
             rm -rf logs
           done
           # How much of the processor does it need while nobody looks?
-          SSR_DATA_DIR="$here/data" SSR_HOST_START=1 ./subspace-eternal-directory-host.exe &
+          SSR_DATA_DIR="$here/data" SSR_HOST_START=1 ./subspace-eternal-directory-database.exe &
           sleep 20
-          powershell -Command '$a = (Get-Process subspace-eternal-directory-host).CPU; Start-Sleep 30; $p = Get-Process subspace-eternal-directory-host; $u = 100 * ($p.CPU - $a) / 30; "RESULT at rest: $([math]::Round($u, 1)) percent of one core, $([int]($p.WorkingSet64 / 1MB)) MB"; if ($u -gt 10) { exit 1 }' || bad=1
-          taskkill //F //IM subspace-eternal-directory-host.exe
+          powershell -Command '$a = (Get-Process subspace-eternal-directory-database).CPU; Start-Sleep 30; $p = Get-Process subspace-eternal-directory-database; $u = 100 * ($p.CPU - $a) / 30; "RESULT at rest: $([math]::Round($u, 1)) percent of one core, $([int]($p.WorkingSet64 / 1MB)) MB"; if ($u -gt 10) { exit 1 }' || bad=1
+          taskkill //F //IM subspace-eternal-directory-database.exe
           sleep 1; rm -rf logs
           exit $bad
       - uses: actions/upload-artifact@v4
@@ -323,7 +323,7 @@ jobs:
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           dir="parts/subspace-eternal-v${version}-macos"
           mkdir -p "$dir"/{soundpacks,graphicpacks,shipsets}
-          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-host; do
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-database; do
             lipo -create -output "$dir/$b" target/{aarch64,x86_64}-apple-darwin/release/$b
             codesign --force -s - "$dir/$b"
             lipo -info "$dir/$b"
@@ -347,7 +347,7 @@ jobs:
           sed -i '' '/attrs.push(NSOpenGLPFAAccelerated as _);/d' ~/.cargo/registry/src/*/miniquad-*/src/native/macos.rs
           cargo build --bins --target-dir /tmp/soft
           bad=0
-          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-host; do
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-database; do
             rm -f /tmp/shot.png
             SSR_DATA_DIR=/tmp/data SSR_SCREENSHOT=/tmp/shot.png,60 /tmp/soft/debug/$b > /tmp/out.txt 2>&1 &
             pid=$!

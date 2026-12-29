@@ -15,9 +15,9 @@ Older builds and this one don't understand each other.
 
 ## Update
 
-1. Directory Host: put the new files over the old ones, start it. The Linux directory: `sh stop.sh`, unpack the new file over the folder,
+1. Directory Database Host: put the new files over the old ones, start it. The Linux directory: `sh stop.sh`, unpack the new file over the folder,
    `sh start.sh`. Pilots stay.
-2. Two directories that aren't linked are in two networks now. **Make one of two:** decide which one stays. On the *other* one: Directory Host,
+2. Two directories that aren't linked are in two networks now. **Make one of two:** decide which one stays. On the *other* one: Directory Database Host,
    **Pilots**, **[Add another directory...]**, type the address of the one that stays, and choose **[Put them together]** or
    **[Put those here aside]**. On Linux, in its folder: `echo "ADDRESS" > data/directory/directories.txt`
 3. After a few seconds both show the same network, "2 directories, all the same", and the same line. On Linux: `cat status.txt`.
@@ -44,7 +44,7 @@ Older builds and this one don't understand each other.
 
 ## Copies
 
-12. After a few minutes: Directory Host, **Pilots**, **[Copies...]** shows today's date. You needn't go back to it; if you want to try: the
+12. After a few minutes: Directory Database Host, **Pilots**, **[Copies...]** shows today's date. You needn't go back to it; if you want to try: the
     pilots of now are put aside, not deleted, and the other directory brings what is newer.
 
 ## Throw it away

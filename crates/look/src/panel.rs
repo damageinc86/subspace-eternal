@@ -1,4 +1,4 @@
-//! The window of the hosting programs (Zone Host, Directory Host): pages of
+//! The window of the hosting programs (Zone Host, Directory Database Host): pages of
 //! lines with things to press on them, in the game's look: starfield, pixel
 //! font, grey frames, and what can be pressed lights up under the mouse.
 //!

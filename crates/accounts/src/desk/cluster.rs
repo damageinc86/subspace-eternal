@@ -31,6 +31,8 @@ const MOST: usize = 200;
 const SLACK: u64 = 120;
 /// Whoever is away for so long is out of the line.
 const AWAY: u64 = 30 * 24 * 3600;
+/// We look every second. If it was so much longer, this computer slept.
+const ASLEEP: u64 = 15;
 /// A name that was promised is kept for him so long.
 const PROMISED: u64 = 600;
 
@@ -74,6 +76,8 @@ pub struct Cluster {
     begin: bool,
     /// Since when we listen (0: from now on).
     pub(super) start: u64,
+    /// When we looked last.
+    ticked: u64,
     asked: u64,
     /// Whose wish was passed on, and when.
     wishes: HashMap<Id, u64>,
@@ -186,6 +190,7 @@ impl Cluster {
             now,
             begin: false,
             start,
+            ticked: 0,
             asked: 0,
             wishes: HashMap::new(),
             todo: Vec::new(),
@@ -436,9 +441,14 @@ impl Desk {
         }
         let c = &mut self.cluster;
         (c.begin, c.old) = (false, c.old && c.now.is_none());
-        if self.cluster.start == 0 {
-            self.cluster.start = now;
+        // (Asleep, or a clock that was put right: nothing was heard meanwhile, and
+        // that says nothing about the others. We listen anew.)
+        let c = &mut self.cluster;
+        let missed = c.ticked > 0 && !(c.ticked..=c.ticked + ASLEEP).contains(&now);
+        if c.start == 0 || missed {
+            c.start = now;
         }
+        c.ticked = now;
         let all = self.cluster.now.iter().flat_map(|n| n.members());
         let all = all.map(|m| m.key).filter(|k| self.watch.is_bad(k, now));
         self.cluster.bad = all.collect();

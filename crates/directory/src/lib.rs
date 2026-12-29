@@ -87,7 +87,7 @@ impl Default for Settings {
 impl Settings {
     pub fn text(&self) -> String {
         let mut out = format!(
-            "; A directory of Directory Host (Subspace Eternal)\nname = {}\nport = {}\n",
+            "; A directory of Directory Database Host (Subspace Eternal)\nname = {}\nport = {}\n",
             plain(&self.name, MAX_NAME),
             self.port
         );

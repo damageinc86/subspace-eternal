@@ -1,4 +1,4 @@
-//! What Directory Host shows and does, without drawing anything
+//! What Directory Database Host shows and does, without drawing anything
 //! ([`look::panel`] does).
 
 use accounts::desk::cluster::{Bad, InLine};
@@ -583,7 +583,7 @@ impl App {
                     None => Ask::Note {
                         title: "No copy here".into(),
                         text: "This computer has no copy of the pilots. Zone Host keeps one for every zone: start \
-                               Directory Host on a computer where a zone ran."
+                               Directory Database Host on a computer where a zone ran."
                             .into(),
                     },
                 });
@@ -670,7 +670,7 @@ impl App {
                     m.send(
                         &m.address,
                         "Subspace Eternal: it works",
-                        "Your Directory Host can send recovery codes.\n",
+                        "Your Directory Database Host can send recovery codes.\n",
                     )
                 }));
             }
@@ -1258,7 +1258,7 @@ impl App {
 impl Pages for App {
     type Hit = Hit;
     fn title(&self) -> &'static str {
-        "Directory Host"
+        "Directory Database Host"
     }
     fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
         let mut all = vec![("Directory", Page::Directory)];
@@ -1457,7 +1457,7 @@ impl Pages for App {
                 yes_no(),
             ),
             Ask::Quit => (
-                "Quit Directory Host?",
+                "Quit Directory Database Host?",
                 format!("This also shuts down your directory ({zones} in it). Quit?"),
                 yes_no(),
             ),

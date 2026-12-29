@@ -1345,7 +1345,9 @@ impl World {
             self.second();
         }
         for i in all {
-            assert_eq!(self.line(*i).unwrap().1, line, "at {i}");
+            let is = self.line(*i).unwrap().1;
+            let logs = || self.with(*i, |d| d.log.join("\n"));
+            assert_eq!(is, line, "at {i}:\n{}", logs());
         }
     }
 }
@@ -1610,4 +1612,22 @@ fn a_change_that_waits_is_no_trouble() {
 #[test]
 fn a_change_in_two_places_is_no_trouble() {
     differs("fork", false);
+}
+
+/// A computer slept, or its clock was put right: that nothing was heard for hours says
+/// nothing about the others.
+#[test]
+fn who_wakes_up_takes_nothing_over() {
+    let w = World::new("sleep", 2);
+    w.network(2);
+    for _ in 0..5 {
+        w.stays(&[0, 1], &["D0", "D1"], 40);
+        w.pass(3 * 3600);
+        w.stays(&[0, 1], &["D0", "D1"], 40);
+    }
+    // But if the first one is really gone, it does.
+    w.stop(0);
+    w.pass(3 * 3600);
+    w.stays(&[1], &["D0", "D1"], 30);
+    w.until_line(&[1], &["D1", "D0"]);
 }

@@ -261,7 +261,7 @@ fn read_me(m: &Made, sys: System, port: u16) -> String {
         }
         Kind::Directory => {
             "Zone owners and players then type the server's address as the directory's address.\nTo \
-             change its settings: change them in Directory Host on your PC, make this folder\nagain \
+             change its settings: change them in Directory Database Host on your PC, make this folder\nagain \
              and copy it over the old one. The pilots on the server stay."
         }
     };
