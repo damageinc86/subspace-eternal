@@ -22,9 +22,11 @@ as helpers (Zone Host only hosts zones).
    game has the network's identity built in and takes only directories that prove they belong to
    it. Somebody who changes the program can make his own network, but only reaches players who
    type his address.
-3. **The next in line takes over** when the leader is gone for about 15 minutes. The line is the
-   order of joining, signed and known to all (not uptime: that can be faked).
-4. **Who comes back goes to the end of the line**, the genesis too.
+3. **The next in line stands in** when the leader is gone for about 15 minutes, and **leads for good
+   after 7 days** (owner, 2026-12-29: 15 minutes could be a power cut). The line is the order of
+   joining, signed and known to all (not uptime: that can be faked).
+4. **Who comes back within 7 days leads again at once.** Later he goes to the end of the line, the
+   genesis too. Who is caught cheating loses his place at once.
 5. **Backups serve players all the time**: passwords, letters, who is where. They pass on what
    changes something. While nobody leads, only new pilots and new names wait.
 6. **Signed fingerprints, every minute.** The leader signs a short sum of all it has, each naming
@@ -82,6 +84,10 @@ Each step is a build of its own that the owner tests. Pilots, squads and records
    gives way; if both halves of a split had one, the one that stood before stays. "The next two sign" wasn't needed for
    that. A leader that was just started gives out no names until it met another one (or its waiting time is over).
    Away for 30 days: off the list.
+   Changed 2026-12-29: standing in changes nothing in the line, so nobody can win a place by it. To lead for good needs
+   7 days without a sign of life of the leader, of which the next one listened for some hours at least itself. Directories vouch
+   to each other that they heard him (`far::Body::Heard`, `life.bin`), so whoever was cut off himself, or lies, is
+   not followed: the takeover is held against those signs, with the times that were in force then (`Cluster::is_better`).
 3. (Built 2026-12-29.) Signed fingerprints, proof of cheating, dropping; dated copies.
    As built (`desk::watch`): only who leads signs sums. Two that contradict each other are flooded, and every directory
    drops that key; with a new key it may come back at the end of the line. Who leads but leaves out for 10 minutes what

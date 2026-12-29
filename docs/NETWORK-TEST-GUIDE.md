@@ -5,7 +5,8 @@ Older builds and this one don't understand each other.
 
 **What is new**
 - All directories belong to a **network** with a name like `3FA9-12C4`, and stand in a **line**, in the order they came.
-- **The first one leads:** it gives out new names. When it is gone, the next one takes over; when it comes back, it goes to the end.
+- **The first one leads:** it gives out new names. When it is gone, the next one **stands in** after 15 minutes. If it is
+  back within **7 days**, it leads again; else the next one leads for good, and it comes back at the end of the line.
 - **Safety**: everybody sees whether anything could be lost: "2 directories, all the same", or in red "only 1 directory!".
 - Who leads is **watched by all others**. If it says two different things, or leaves things out, it is dropped by itself.
 - Each directory keeps **dated copies** of the pilots.
@@ -22,13 +23,21 @@ Older builds and this one don't understand each other.
 3. After a few seconds both show the same network, "2 directories, all the same", and the same line. On Linux: `cat status.txt`.
    In the game: **Zones**, **Directories...**
 
-## The next one takes over
+## The first one is gone
 
-4. On the one that leads: **[Advanced...]**, **Pilots**, **[Next takes over after 1 minute]**. (On Linux `echo "wait 1" > data/directory/directories.txt`.)
-5. Shut that one down. The other says in red that nobody leads now. For a minute no new pilot can be made there; playing, chatting and
-   entering go on. Then it says **Leads: this one**, and new pilots can be made again.
-6. Start the first one again. Within about a minute it stands **second**, and both are the same again.
-7. **[Let this one lead]** (same page) puts it first again. (On Linux `echo "lead" > data/directory/directories.txt`.)
+All of this is pressed on **your own PC**, never on the Linux computer: Directory Database Host, **[Advanced...]**, **Pilots**, below
+"Only for testing". The buttons act on whoever is first in the line. After each test wait until **Safety** says "2 directories, all the same".
+
+4. **[Short times]**: the next one stands in after 1 minute instead of 15, and leads for good after 3 minutes instead of 7 days.
+5. **[Power cut]**: genesis plays dead for 2 minutes. After 1 minute your PC **stands in**: new pilots can be made. When genesis is back, it leads
+   again, still number 1.
+6. **[Gone for good]**: genesis plays dead for 6 minutes. After about 4 minutes your PC is **number 1**. When genesis is back, it is number 2.
+   **[Let the next one lead]** on your PC puts genesis first again.
+7. **[Catastrophe...]** (genesis has to be number 1): it loses all its data, as if its disk had died. Within a minute it has everything back
+   from your PC. It is a new directory now: a second "genesis" stands in the line, as soon as your PC leads (about 4 minutes). The dead
+   one is still listed ("not there", Safety is red) and leaves the line about 9 minutes later. (In a real network after 30 days.)
+   What it had is put aside in `pilots-old-1`. **[Let the next one lead]** puts genesis first again.
+8. **[Real times]** when you are done.
 
 ## Pilot codes
 

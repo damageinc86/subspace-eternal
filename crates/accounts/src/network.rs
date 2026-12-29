@@ -2,7 +2,8 @@
 //! `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`). It is known by
 //! the key of the directory that began it. All that belong to it stand in a line, in
 //! the order they came. The first one leads: it gives out new names and writes the
-//! line. When it is gone, the next one that is there writes that it leads now, and
+//! line. When it is gone, the next one that is there stands in for it and gives out
+//! names; it keeps its place. Only after a week that one writes that it leads now, and
 //! those before it go to the end. Each entry names the one before and is signed, so
 //! nobody can put himself further ahead unseen.
 
@@ -19,10 +20,14 @@ const ENTRIES: usize = 300;
 const FOR_LEADING: usize = 100;
 /// Bytes of all of it.
 pub const LONGEST: usize = 60_000;
-/// So long (seconds) nobody hears of the leader, then the next one leads. In a test
-/// network its owners may shorten that.
+/// So long (seconds) nobody hears of the leader, then the next one stands in for it. In
+/// a test network its owners may shorten that, and [`STAY`].
 pub const WAIT: u32 = 900;
 pub const SHORTEST: u32 = 60;
+/// So long it keeps its place: a power cut or a holiday takes nothing away from anybody
+/// (owner, 2026-12-29).
+pub const STAY: u32 = 7 * 24 * 3600;
+pub const SHORTEST_STAY: u32 = 120;
 
 /// Who began it, and whether it is for trying things out: such a one can be thrown
 /// away, and no game takes it for the real one.
@@ -44,6 +49,8 @@ pub enum What {
     Gone(Id),
     /// [`WAIT`], in a test network.
     Wait(u32),
+    /// [`STAY`], in a test network.
+    Stay(u32),
 }
 
 impl What {
@@ -53,6 +60,7 @@ impl What {
             What::Leads(k, will) => w.u8(2).raw(k).u8(u8::from(*will)),
             What::Gone(k) => w.u8(3).raw(k),
             What::Wait(s) => w.u8(4).u32(*s),
+            What::Stay(s) => w.u8(5).u32(*s),
         }
     }
 
@@ -62,6 +70,7 @@ impl What {
             2 => What::Leads(r.take()?, r.flag()?),
             3 => What::Gone(r.take()?),
             4 => What::Wait(r.u32()?),
+            5 => What::Stay(r.u32()?),
             _ => return None,
         })
     }
@@ -89,6 +98,7 @@ pub struct Member {
 struct Now {
     line: Vec<Member>,
     wait: u32,
+    stay: u32,
 }
 
 impl Now {
@@ -112,6 +122,7 @@ impl Now {
             }
             What::Gone(k) => self.place(k).filter(|i| *i > 0).map(|_| first),
             What::Wait(s) => (founding.test && (SHORTEST..=WAIT).contains(s)).then_some(first),
+            What::Stay(s) => (founding.test && (SHORTEST_STAY..=STAY).contains(s)).then_some(first),
         }
     }
 
@@ -131,6 +142,7 @@ impl Now {
             }
             What::Gone(k) => self.line.retain(|m| m.key != *k),
             What::Wait(s) => self.wait = *s,
+            What::Stay(s) => self.stay = *s,
         }
     }
 }
@@ -150,8 +162,8 @@ pub struct Parted {
     pub theirs: Id,
     /// Theirs stood before ours where they parted.
     pub theirs_is_older: bool,
-    /// When theirs said that it leads (0: it did already).
-    pub since: u64,
+    /// When they parted, by entries.
+    pub at: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +199,7 @@ impl Network {
             now: Now {
                 line: Vec::new(),
                 wait: WAIT,
+                stay: STAY,
             },
         };
         n.write_down(key, What::Named(id, plain(name, MAX_NAME)), now);
@@ -232,9 +245,21 @@ impl Network {
         &self.now.line
     }
 
-    /// Until the next one leads, in seconds.
+    /// Until the next one stands in for who leads, in seconds.
     pub fn wait(&self) -> u32 {
         self.now.wait
+    }
+
+    /// Until it leads for good.
+    pub fn stay(&self) -> u32 {
+        self.now.stay
+    }
+
+    /// Since when who leads does.
+    pub fn led_since(&self) -> u64 {
+        let mut all = self.entries.iter().rev();
+        let last = all.find(|e| matches!(e.what, What::Leads(..)));
+        last.map_or(self.founding.at, |e| e.at)
     }
 
     /// Counted from 1.
@@ -280,16 +305,29 @@ impl Network {
             return if longer { Beside::New } else { Beside::Old };
         }
         let then = self.at(n);
-        let place = |k: &Id| then.place(k).unwrap_or(usize::MAX);
+        let place = |k: &Id| (then.place(k).unwrap_or(usize::MAX), *k);
         let (ours, theirs) = (self.leader(), other.leader());
-        let said = other.entries[n..].iter().rev();
-        let mut said = said.filter(|e| matches!(e.what, What::Leads(..)));
+        let theirs_is_older = place(&theirs) < place(&ours);
         Beside::Parted(Parted {
             ours,
             theirs,
-            theirs_is_older: place(&theirs) < place(&ours),
-            since: said.next().map_or(0, |e| e.at),
+            theirs_is_older,
+            at: n,
         })
+    }
+
+    /// Who led and was held for gone, when, and how long one had to be gone then, after so
+    /// many entries.
+    pub fn taken_from(&self, n: usize) -> Vec<(Id, u64, u32)> {
+        let mut now = self.at(n);
+        let mut all = Vec::new();
+        for e in &self.entries[n..] {
+            if let (What::Leads(_, false), Some(first)) = (&e.what, now.line.first()) {
+                all.push((first.key, e.at, now.stay));
+            }
+            now.go_on(e);
+        }
+        all
     }
 
     /// When an owner said last who is to lead (test networks).
@@ -303,6 +341,7 @@ impl Network {
         let mut now = Now {
             line: Vec::new(),
             wait: WAIT,
+            stay: STAY,
         };
         self.entries[..n].iter().for_each(|e| now.go_on(e));
         now
@@ -350,6 +389,7 @@ impl Network {
             now: Now {
                 line: Vec::new(),
                 wait: WAIT,
+                stay: STAY,
             },
         };
         for e in entries {
@@ -499,6 +539,9 @@ mod tests {
         assert!(x.write_down(&b, What::Leads(b.id(), true), 3) && x.willed() == 3);
         assert!(x.write_down(&b, What::Wait(60), 3) && x.wait() == 60);
         assert!(!x.write_down(&b, What::Wait(5), 3));
+        assert!(!real.write_down(&a, What::Stay(120), 3) && real.stay() == STAY);
+        assert!(x.write_down(&b, What::Stay(120), 3) && x.stay() == 120);
+        assert_eq!(Network::read(&x.write()), Some(x.clone()));
     }
 
     #[test]
@@ -515,18 +558,22 @@ mod tests {
         let mut third = n.clone();
         third.write_down(&c, What::Leads(c.id(), false), 91);
         let p = |x: &Network, y: &Network| match x.beside(y) {
-            Beside::Parted(p) => (p.ours, p.theirs, p.theirs_is_older, p.since),
+            Beside::Parted(p) => (p.ours, p.theirs, p.theirs_is_older, x.taken_from(p.at)),
             o => panic!("{o:?}"),
         };
-        assert_eq!(p(&on, &second), (a.id(), b.id(), false, 90));
-        assert_eq!(p(&second, &on), (b.id(), a.id(), true, 0));
+        assert_eq!(p(&on, &second), (a.id(), b.id(), false, vec![]));
+        assert_eq!(
+            p(&second, &on),
+            (b.id(), a.id(), true, vec![(a.id(), 90, STAY)])
+        );
         assert_eq!(
             p(&second, &n),
-            (b.id(), a.id(), true, 0),
+            (b.id(), a.id(), true, vec![(a.id(), 90, STAY)]),
             "its leader may be there still"
         );
-        assert_eq!(p(&n, &second), (a.id(), b.id(), false, 90));
-        assert_eq!(p(&second, &third), (b.id(), c.id(), false, 91));
+        assert_eq!(p(&n, &second), (a.id(), b.id(), false, vec![]));
+        let both = (b.id(), c.id(), false, vec![(a.id(), 90, STAY)]);
+        assert_eq!(p(&second, &third), both);
     }
 
     #[test]

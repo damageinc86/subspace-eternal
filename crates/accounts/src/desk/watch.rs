@@ -5,6 +5,10 @@
 //! papers side by side prove it, whoever shows them: nobody has to be believed. That
 //! directory is dropped, by each program for itself. And if something the others have
 //! doesn't get into its sums, though it is there, it counts as gone.
+//!
+//! These papers also show that who leads was there. Its own word doesn't count for
+//! that: another directory has to say that it heard it then ([`Body::Heard`]). One does,
+//! several times in the week after which it would lose its place.
 
 use super::{Desk, Visitor};
 use crate::book::Hash;
@@ -18,6 +22,13 @@ use std::path::{Path, PathBuf};
 
 const PROOFS: &str = "proofs.bin";
 const SIGNED: &str = "signed.txt";
+const LIFE: &str = "life.bin";
+/// So often in the time after which who leads would lose its place somebody says that it
+/// was there; and what is kept of that, of each.
+const OFTEN: u64 = 8;
+const LIVES: usize = 16;
+/// Clocks that differ by more than this are wrong.
+const CLOCKS: u64 = 3600;
 /// Sums kept of each, and directories they are kept of.
 const KEPT: usize = 30;
 const MOST: usize = 50;
@@ -83,6 +94,20 @@ pub fn proves(a: &[u8], b: &[u8]) -> Option<Id> {
     (a.origin == b.origin && x.contradicts(&y)).then_some(a.origin)
 }
 
+fn often(long: u64) -> u64 {
+    (long / OFTEN).max(EVERY / 2)
+}
+
+/// Who says there whom it heard, and when that was. (Not that it was there itself.)
+fn was_heard(f: &Far) -> Option<(Id, Id, u64)> {
+    let Body::Heard(p) = f.body()? else {
+        return None;
+    };
+    let p = Far::decode(&p)?;
+    let Body::Sum(s) = p.body()? else { return None };
+    (p.origin != f.origin).then_some((f.origin, p.origin, s.minute * EVERY))
+}
+
 type Papers = (Vec<u8>, Vec<u8>);
 
 pub struct Watch {
@@ -93,6 +118,8 @@ pub struct Watch {
     proofs: HashMap<Id, Papers>,
     /// Who left something out, and when that was noticed.
     ignores: HashMap<Id, u64>,
+    /// When each that led was heard, by somebody else, and what shows it.
+    lives: HashMap<Id, Vec<(u64, Vec<u8>)>>,
     /// Heaps in which the leader (whose?) had the same as we; and since when it
     /// lacks something that came after that (0: nothing).
     of: Id,
@@ -114,7 +141,15 @@ impl Watch {
         let all = R(&b).list(|r| Some((r.bytes(10_000)?, r.bytes(10_000)?)));
         let all = all.unwrap_or_default().into_iter();
         let signed = veil::read_text(&dir.join(SIGNED), Lock::default()).unwrap_or_default();
+        let b = veil::read(&dir.join(LIFE), Lock::default()).unwrap_or_default();
+        let mut lives: HashMap<Id, Vec<_>> = HashMap::new();
+        for p in R(&b).list(|r| r.bytes(10_000)).unwrap_or_default() {
+            if let Some((_, who, at)) = Far::decode(&p).and_then(|f| was_heard(&f)) {
+                lives.entry(who).or_default().push((at, p));
+            }
+        }
         Watch {
+            lives,
             dir: dir.to_owned(),
             sums: HashMap::new(),
             proofs: all.filter_map(|p| Some((proves(&p.0, &p.1)?, p))).collect(),
@@ -135,6 +170,40 @@ impl Watch {
         self.last = (0, [0; 32]);
         self.sums.clear();
         self.ignores.clear();
+    }
+
+    /// Somebody heard this one then, or not so long before, or after it.
+    pub fn was_there(&self, k: &Id, then: u64, long: u64) -> bool {
+        let mut all = self.lives.get(k).into_iter().flatten();
+        all.any(|l| l.0 + long > then)
+    }
+
+    /// The last time somebody did (0: never).
+    pub fn lived(&self, k: &Id) -> u64 {
+        let all = self.lives.get(k).into_iter().flatten();
+        all.map(|l| l.0).max().unwrap_or(0)
+    }
+
+    /// `false`: that is known, near enough.
+    fn add_life(&mut self, who: Id, at: u64, paper: Vec<u8>, long: u64) -> bool {
+        if self.lives.len() >= MOST && !self.lives.contains_key(&who) {
+            return false;
+        }
+        let all = self.lives.entry(who).or_default();
+        let near = |l: &(u64, Vec<u8>)| l.0.abs_diff(at) < often(long);
+        let oldest = all.iter().map(|l| l.0).min().unwrap_or(0);
+        if all.iter().any(near) || all.len() >= LIVES && at < oldest {
+            return false;
+        }
+        all.push((at, paper));
+        all.sort_by_key(|l| l.0);
+        if all.len() > LIVES {
+            all.remove(0);
+        }
+        let all: Vec<&Vec<u8>> = self.lives.values().flatten().map(|l| &l.1).collect();
+        let w = W(Vec::new()).list(&all, |w, p| w.bytes(p));
+        let _ = veil::write(&self.dir.join(LIFE), Lock::default(), &w.0);
+        true
     }
 
     pub fn is_dropped(&self, k: &Id) -> bool {
@@ -250,7 +319,22 @@ impl Desk {
             self.convict((other, paper));
             return;
         }
-        if !leads || !newest || self.watch.is_bad(&f.origin, now) {
+        if !leads || !newest {
+            return;
+        }
+        // One of us writes down once in a while that it was there.
+        let (at, long) = (sum.minute * EVERY, u64::from(n.stay()));
+        let me = self.key.id();
+        if n.is_called(&me).is_some() && at.abs_diff(now) < CLOCKS {
+            let near = |l: &(u64, Vec<u8>)| l.0.abs_diff(at) < often(long);
+            let known = self.watch.lives.get(&f.origin);
+            if !known.is_some_and(|l| l.iter().any(near)) {
+                let said = Far::new(&self.key, None, 0, &Body::Heard(paper));
+                self.hear_life(&said);
+                self.passing.push((said, 0));
+            }
+        }
+        if self.watch.is_bad(&f.origin, now) {
             return;
         }
         let ours = self.heaps();
@@ -259,6 +343,18 @@ impl Desk {
         if lacks.is_some_and(|t| now >= t + most) {
             self.blame(f.origin, "leaves out what others brought", now);
         }
+    }
+
+    /// Somebody heard who led. `false`: nothing new.
+    pub(super) fn hear_life(&mut self, f: &Far) -> bool {
+        let Some(n) = &self.cluster.now else {
+            return false;
+        };
+        let Some((by, who, at)) = was_heard(f) else {
+            return false;
+        };
+        let (known, long) = (|k: &Id| n.is_called(k).is_some(), u64::from(n.stay()));
+        known(&by) && known(&who) && self.watch.add_life(who, at, f.encode(), long)
     }
 
     fn wait_here(&self) -> u32 {
@@ -277,7 +373,7 @@ impl Desk {
         let n = self.cluster.now.as_ref();
         let name = n.and_then(|n| n.is_called(&k)).unwrap_or("?");
         self.log.push(format!(
-            "\"{name}\" leads, but {why}: it counts as gone for a day"
+            "\"{name}\" is there, but {why}: it isn't asked for a day"
         ));
     }
 
@@ -352,6 +448,9 @@ impl Desk {
         let Some(m) = &mut v.mate else { return };
         for s in self.watch.sums.values().flatten() {
             m.far(s.1.clone());
+        }
+        for l in self.watch.lives.values().flatten() {
+            m.far(l.1.clone());
         }
         for p in self.watch.proofs.values() {
             let b = Body::Proof(p.0.clone(), p.1.clone());

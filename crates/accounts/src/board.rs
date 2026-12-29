@@ -1582,6 +1582,7 @@ impl Board {
         match body {
             // (Of the network: [`crate::desk`].)
             Body::Sum(_) | Body::Proof(..) => {}
+            Body::Heard(_) | Body::Order(_) => {}
             Body::Pulse { .. } | Body::MayName { .. } | Body::Named { .. } | Body::First { .. } => {
             }
             Body::On {

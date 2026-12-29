@@ -1312,12 +1312,13 @@ fn directories_from_before_find_together() {
 
 impl World {
     /// A test network of `n`, of which each points to the first, and in which the next
-    /// one takes over after a minute.
+    /// one stands in after a minute, and leads after two more.
     fn network(&self, n: usize) {
         self.start(0, &[]);
         self.with(0, |d| {
             d.begin_test();
             d.order(cluster::Order::Wait(60));
+            d.order(cluster::Order::Stay(120));
         });
         self.in_line(&[0], 1);
         for i in 1..n {
@@ -1337,7 +1338,9 @@ impl World {
                 return;
             }
         }
-        panic!("{last:?}, not {line:?}");
+        let logs = all.iter().map(|i| self.with(*i, |d| d.log.join("\n")));
+        let logs: Vec<_> = logs.collect();
+        panic!("{last:?}, not {line:?}\n{}", logs.join("\n\n"));
     }
 
     fn stays(&self, all: &[usize], line: &[&str], seconds: u64) {
@@ -1451,6 +1454,28 @@ fn an_owner_may_say_who_leads_a_test() {
 }
 
 impl World {
+    /// Until all of these take this one for who gives out names.
+    fn until_acts(&self, all: &[usize], who: usize) {
+        let key = self.with(who, |d| d.key.id());
+        let mut last = Vec::new();
+        for _ in 0..2000 {
+            self.second();
+            let now = self.now();
+            let acts = |i: &usize| {
+                self.with(*i, |d| {
+                    let o = d.names_come_from(now);
+                    o.map(|o| o.unwrap_or(d.key.id()))
+                })
+            };
+            last = all.iter().map(acts).collect();
+            if last.iter().all(|l| *l == Ok(key)) {
+                return;
+            }
+        }
+        let logs = self.with(all[0], |d| d.log.join("\n"));
+        panic!("{last:?}, not {key:?}\n{logs}");
+    }
+
     fn bad(&self, i: usize) -> Vec<(String, cluster::Bad)> {
         let now = self.now();
         let n = self.with(i, |d| d.network(now)).unwrap();
@@ -1513,9 +1538,10 @@ fn who_ignores_the_others_doesnt_lead() {
     w.pilot(2, "b", "Zoe");
     w.even(&[1, 2]);
     w.stays(&[0, 1, 2], &["D0", "D1", "D2"], 60);
-    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+    // It isn't asked any more, and asks itself; but its place it keeps.
+    w.until_acts(&[0, 1, 2], 1);
     assert_eq!(w.bad(1), [("D0".into(), cluster::Bad::Ignores)]);
-    w.stays(&[0, 1, 2], &["D1", "D2", "D0"], 300);
+    w.stays(&[0, 1, 2], &["D0", "D1", "D2"], 300);
     w.pilot(2, "c", "Ann");
 }
 
@@ -1625,9 +1651,113 @@ fn who_wakes_up_takes_nothing_over() {
         w.pass(3 * 3600);
         w.stays(&[0, 1], &["D0", "D1"], 40);
     }
-    // But if the first one is really gone, it does.
+    // But if the first one is really gone, it does. (And for so long: it is off the line.)
     w.stop(0);
     w.pass(3 * 3600);
     w.stays(&[1], &["D0", "D1"], 30);
-    w.until_line(&[1], &["D1", "D0"]);
+    w.until_line(&[1], &["D1"]);
+}
+
+/// The power is out for a while: somebody else gives out names, and then all is as it
+/// was before.
+#[test]
+fn a_power_cut_takes_nothing_away() {
+    let w = World::new("power", 3);
+    w.network(3);
+    // (As it is in a real one.)
+    w.with(0, |d| d.order(cluster::Order::Stay(crate::network::STAY)));
+    w.pilot(1, "a", "Dave");
+    w.even(&[0, 1, 2]);
+    let line = ["D0", "D1", "D2"];
+    for (i, hours) in [1, 5, 70, 150].into_iter().enumerate() {
+        w.stop(0);
+        w.until_acts(&[1, 2], 1);
+        w.pass(hours * 3600);
+        w.stays(&[1, 2], &line, 100);
+        w.pilot(2, &format!("b{i}"), &format!("Zoe{i}"));
+        w.start(0, &[]);
+        w.until_acts(&[0, 1, 2], 0);
+        w.stays(&[0, 1, 2], &line, 100);
+        // Whoever is new meanwhile is known there.
+        let who = (&format!("Zoe{i}")[..], PASSWORD, CODE);
+        pilot::enter(&w.pc(&format!("c{i}")), &mut w.talk(0), who, "").unwrap();
+        w.pilot(1, &format!("d{i}"), &format!("Ann{i}"));
+        w.even(&[0, 1, 2]);
+    }
+    // Two of them are out, and the third one was off itself for longer than a week.
+    w.stop(2);
+    w.pass(9 * 24 * 3600);
+    w.stays(&[0, 1], &line, 100);
+    w.cut(2, true);
+    w.start(2, &[0]);
+    w.until_acts(&[2], 2);
+    w.stays(&[2], &line, 200);
+    w.cut(2, false);
+    w.until_acts(&[0, 1, 2], 0);
+    // Gone for more than a week: then it has lost its place.
+    w.stop(0);
+    w.until_acts(&[1, 2], 1);
+    w.pass(7 * 24 * 3600 - 1000);
+    w.stays(&[1, 2], &line, 100);
+    // (Six hours of it somebody has to have looked.)
+    w.with(1, |d| d.cluster.listened = 6 * 3600);
+    w.pass(1000);
+    w.until_line(&[1, 2], &["D1", "D2", "D0"]);
+    w.start(0, &[]);
+    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+    w.stays(&[0, 1, 2], &["D1", "D2", "D0"], 200);
+}
+
+/// What an owner can try out in a test network, from any directory.
+#[test]
+fn an_owner_plays_catastrophe() {
+    use cluster::Order;
+    let w = World::new("play", 3);
+    w.network(3);
+    w.pilot(0, "a", "Dave");
+    w.even(&[0, 1, 2]);
+    // A short power cut.
+    w.stays(&[0, 1, 2], &["D0", "D1", "D2"], 70);
+    w.with(2, |d| d.order(Order::Dead(120)));
+    w.until_acts(&[1, 2], 1);
+    w.pilot(2, "b", "Zoe");
+    w.until_acts(&[0, 1, 2], 0);
+    w.stays(&[0, 1, 2], &["D0", "D1", "D2"], 100);
+    // A long one.
+    w.with(1, |d| d.order(Order::Dead(360)));
+    w.until_line(&[1, 2], &["D1", "D2", "D0"]);
+    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+    w.even(&[0, 1, 2]);
+    // Times are changed from anywhere, too.
+    w.with(0, |d| d.order(Order::Stay(86_400)));
+    let stay = |i| {
+        let now = w.now();
+        w.with(i, |d| d.network(now).unwrap().stay)
+    };
+    until(|| {
+        w.second();
+        (0..3).all(|i| stay(i) == 86_400).then_some(())
+    });
+    // Who leads lets the next one do it.
+    w.with(1, |d| d.order(Order::Next));
+    w.until_line(&[0, 1, 2], &["D2", "D0", "D1"]);
+    w.with(1, |d| d.order(Order::Next));
+    w.until_line(&[0, 1, 2], &["D0", "D1", "D2"]);
+    w.with(0, |d| d.order(Order::Next));
+    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+    // Who is gone for long leaves the line; sooner where the other times are short.
+    w.with(1, |d| d.order(Order::Stay(120)));
+    w.stop(2);
+    w.stays(&[0, 1], &["D1", "D2", "D0"], 100);
+    w.with(1, |d| d.order(Order::Next));
+    w.until_line(&[0, 1], &["D0", "D1", "D2"]);
+    w.until_line(&[0, 1], &["D0", "D1"]);
+    w.with(1, |d| d.order(Order::Next));
+    w.until_line(&[0, 1], &["D1", "D0"]);
+    w.with(0, |d| d.order(Order::Lose));
+    until(|| {
+        w.second();
+        w.with(1, |d| d.is_to_lose_all()).then_some(())
+    });
+    assert!(!w.with(1, |d| d.is_to_lose_all()));
 }

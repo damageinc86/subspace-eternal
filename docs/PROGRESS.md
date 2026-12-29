@@ -2325,3 +2325,15 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   copies all and stands in the line. Then `simple_page`: how it is, name, start and shut down. All else is behind [Advanced...] (tabs as before),
   the powers for testing under a heading of their own.
 - Fixed: the dates of [Copies...] couldn't be pressed.
+
+## 2026-12-29 — Standing in, and 7 days (owner)
+
+- 15 minutes "could just be the duration of the power outage". Now the next one only stands in after 15 minutes and the line stays; it leads for good
+  after 7 days without a sign of life. `accounts::network::{WAIT, STAY}`, `desk::cluster::{acting, is_better}`, `desk::watch` (`life.bin`: who was heard when,
+  vouched by others). SPEAKS 11: directories, Zone Host and games all need this build.
+- Buttons for tests, from any directory of the line: [Let the next one lead], [Short times], [Power cut], [Gone for good], [Catastrophe...] (`cluster::Order`; on Linux
+  "short times", "real times", "power cut", "gone for good", "catastrophe"). Who is gone for good leaves the line after 30 days; with short times after 9 minutes.
+  While it plays dead, only its pilot database is silent: its list of zones
+  still answers.
+- Fault found by the tests: a takeover was judged by the waiting time of now, not by that of then.
+- Tried with the real programs, a Linux genesis and the window: all three.

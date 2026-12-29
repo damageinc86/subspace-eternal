@@ -46,9 +46,12 @@ own pilots along again.
 
 WHO LEADS A TEST NETWORK (in a real one nobody decides that)
       echo "lead" > data/directory/directories.txt
-makes this directory the first one. On the one that leads
-      echo "wait 1" > data/directory/directories.txt
-lets the next one take over after 1 minute instead of 15, when it is gone.
+makes this directory the first one ("next one leads": the one after the first). If the first one is gone, the next one stands
+in for it after 15 minutes, and leads for good after 7 days. To watch that sooner:
+      echo "short times" > data/directory/directories.txt
+("real times" ends it.) Then, in the same way, "power cut" lets the first one play
+dead for 2 minutes, "gone for good" for 6, and "catastrophe" makes it lose all its
+data (put aside, not deleted). All of that can be done at any directory of the line.
 
 COPIES
 The folder data/directory/copies has a copy of each of the last seven days, and one

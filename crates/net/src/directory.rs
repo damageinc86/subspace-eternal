@@ -92,7 +92,7 @@ impl Health {
             (_, 0 | 1) => "only 1 directory!".into(),
             (1, all) => format!("only 1 of {all} directories is there!"),
             (_, all) if !self.leads => {
-                format!("the first of {all} directories is gone, the next one takes over soon")
+                format!("the first of {all} directories is gone, the next one stands in soon")
             }
             (n, all) if n < all => format!("{n} of {all} directories are there"),
             (_, all) if self.same => format!("{all} directories, all the same"),

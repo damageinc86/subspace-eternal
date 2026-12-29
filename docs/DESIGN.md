@@ -3123,8 +3123,9 @@ official set of pilots (`2026-12-26-keepers-design.md` is history).
 
 Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In short:
 
-- One leads (it gives out names), all others copy it and each other, in the order they came. Gone for 15 minutes: the next one leads. Back: at
-  the end. Nobody votes, and nobody can be asked for a favour (`accounts::network`, `desk::cluster`).
+- One leads (it gives out names), all others copy it and each other, in the order they came. Gone for 15 minutes: the next one
+  stands in (gives out names; the line stays). Back within 7 days: it leads again. Gone for 7 days: the next one leads for good, and the old one
+  comes back at the end. Nobody votes, and nobody can be asked for a favour (`accounts::network`, `desk::cluster`).
 - Who leads signs a short sum of all pilots every minute. Two that contradict each other are proof, and that directory is dropped by every
   other one for itself (`desk::watch`). Leaving things out for 10 minutes counts as being gone.
 - Dated copies in the folder `copies` (`directory::copies`). No message can make a directory delete pilots.
@@ -3132,7 +3133,8 @@ Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In s
 - No owner of a directory reads any chat. Channels are locked with their name by the game, and directories only know a mark of it
   (`far::tag`); a name that is easy to guess can be guessed. An owner still sees who writes to whom and when, and he could keep it from
   a game that somebody was just kicked from a squad.
-- Test networks only: throw away, who leads, the waiting time.
+- Test networks only: throw away, who leads, the waiting times, and playing dead ([Power cut], [Gone for good], [Catastrophe...]). These can be
+  pressed at any directory of the line; the order goes to the one that leads (`cluster::Order`).
 
 ### Progress bars (owner, 2026-12-27)
 

@@ -466,7 +466,6 @@ impl Desk {
         log.extend(wrong);
         let lodges = open_lodges(dir, mark, &key, &people)?;
         let links = links::Links::open(dir, now)?;
-        let last = links.off.0;
         let (jobs, todo) = channel();
         let (tell, done) = channel();
         let old = see_to_work(&people, tell.clone())?;
@@ -476,7 +475,7 @@ impl Desk {
             .map_err(|e| e.to_string())?;
         Ok(Desk {
             links,
-            cluster: cluster::Cluster::open(dir, &people, last, now)?,
+            cluster: cluster::Cluster::open(dir, &people, now)?,
             watch: watch::Watch::open(dir),
             dir: dir.to_owned(),
             key,
@@ -618,7 +617,10 @@ impl Desk {
     }
 
     /// Somebody whose first message was for us.
-    pub fn meet(&mut self, link: Box<dyn Link>, from: SocketAddr, first: &[u8], now: u64) {
+    pub fn meet(&mut self, mut link: Box<dyn Link>, from: SocketAddr, first: &[u8], now: u64) {
+        if now < self.cluster.dead {
+            return link.close("");
+        }
         let mut v = self.visitor(link, from, now);
         if self.hear(&mut v, first, now) {
             self.visitors.push(v);
@@ -644,6 +646,17 @@ impl Desk {
     }
 
     pub fn tick(&mut self, now: u64) {
+        if now < self.cluster.dead {
+            // (As if its power were cut: nobody is told anything.)
+            for mut v in std::mem::take(&mut self.visitors) {
+                v.link.close("");
+                self.left(&v, now);
+            }
+            for n in std::mem::take(&mut self.ended) {
+                self.link_ended(n, now);
+            }
+            return;
+        }
         self.people.doubt = self.links.clock_trouble().is_some();
         while let Ok(d) = self.done.try_recv() {
             self.did(d, now);

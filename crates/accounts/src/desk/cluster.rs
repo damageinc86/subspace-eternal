@@ -1,14 +1,15 @@
 //! The network this directory belongs to ([`crate::network`]), and who leads it.
 //!
-//! Nobody votes. Each directory says once in a while that it is there and whom it
-//! follows ([`Body::Pulse`]), and each decides for itself: it follows somebody new
-//! only if it doesn't hear the old leader any more either, or if that one follows,
-//! too. Who led and was alone or off meanwhile gives way. If two lead, because the
-//! network was cut in two, the one that stood before the other stays.
+//! Nobody votes. Each directory says once in a while that it is there, and each works
+//! out for itself who gives out names now: whoever leads, or, if nobody has heard of
+//! that one for 15 minutes, the first one behind it that is there. That one only stands
+//! in: when the leader is back, it goes on as if nothing had been. Only if nobody heard
+//! of it for a week, the one that stands in leads from then on, and it goes to the end.
+//! That nobody did can be looked up ([`super::watch`]): so all agree without asking.
 
 use super::{Desk, Visitor};
 use crate::far::Body;
-use crate::network::{Beside, Network, What, Wish, WAIT};
+use crate::network::{self, Beside, Network, What, Wish, WAIT};
 use crate::people::People;
 use crate::say::Card;
 use net::directory::Health;
@@ -27,8 +28,9 @@ const AGAIN: u64 = 60;
 const SAME: u64 = 300;
 /// Things of others remembered.
 const MOST: usize = 200;
-/// Clocks may differ so much here.
-const SLACK: u64 = 120;
+/// Longer than between two signs of life of who leads.
+pub const SLACK: u64 = 90;
+const NOBODY: Id = [0; 32];
 /// Whoever is away for so long is out of the line.
 const AWAY: u64 = 30 * 24 * 3600;
 /// We look every second. If it was so much longer, this computer slept.
@@ -43,7 +45,7 @@ pub const OTHER: &str =
 const MOVING: &str = "That directory is in another network.";
 pub const NOBODY_LEADS: &str =
     "New names have to wait a few minutes: the directory that gives them \
-                                out is gone, and the next one takes over soon. Pilots that exist \
+                                out is gone, and the next one stands in for it soon. Pilots that exist \
                                 aren't affected.";
 
 /// Not long after it was started.
@@ -56,16 +58,50 @@ pub const LOOKS_AROUND: &str = "This directory was just started and looks for th
 pub enum Order {
     /// This directory leads from now on.
     Lead,
-    /// Seconds until the next one takes over.
+    /// The next one leads from now on.
+    Next,
+    /// Seconds until the next one stands in for who leads.
     Wait(u32),
+    /// Seconds until it leads for good.
+    Stay(u32),
+    /// It does as if it had no power, for so many seconds.
+    Dead(u32),
+    /// It loses all it has, as if its disk had died.
+    Lose,
 }
+
+impl Order {
+    pub(crate) fn write(&self, w: W) -> W {
+        match self {
+            Order::Lead => w.u8(0),
+            Order::Wait(s) => w.u8(1).u32(*s),
+            Order::Stay(s) => w.u8(2).u32(*s),
+            Order::Dead(s) => w.u8(3).u32(*s),
+            Order::Lose => w.u8(4),
+            Order::Next => w.u8(5),
+        }
+    }
+
+    pub(crate) fn read(r: &mut R) -> Option<Order> {
+        Some(match r.u8()? {
+            0 => Order::Lead,
+            1 => Order::Wait(r.u32()?),
+            2 => Order::Stay(r.u32()?),
+            3 => Order::Dead(r.u32()?),
+            4 => Order::Lose,
+            5 => Order::Next,
+            _ => return None,
+        })
+    }
+}
+
+/// It plays dead for an hour at most.
+const LONGEST_DEAD: u32 = 3600;
 
 #[derive(Clone, Copy)]
 struct Pulse {
     at: u64,
-    follows: Id,
-    /// Since when it says that it leads itself.
-    insists: u64,
+    acts: Id,
 }
 
 pub struct Cluster {
@@ -88,9 +124,16 @@ pub struct Cluster {
     /// When each was there last.
     seen: HashMap<Id, u64>,
     saved: u64,
-    /// When any other directory was there last; and the times that none was.
-    touched: u64,
-    lone: Vec<(u64, u64)>,
+    /// Who gave out names a moment ago.
+    acted: Option<Id>,
+    /// When we had the same pilots as another directory for the last time.
+    evened: u64,
+    /// So many seconds we listened while who leads was gone.
+    pub(super) listened: u64,
+    /// Until then it does as if it were off.
+    pub(super) dead: u64,
+    /// All is to be lost.
+    pub(super) lose: bool,
     /// Lines of ours that went on in another way.
     parted: Vec<Network>,
     orders: Vec<Order>,
@@ -109,10 +152,23 @@ pub struct Shown {
     /// In their order.
     pub line: Vec<InLine>,
     pub health: Health,
-    /// Seconds until the next one leads when the leader is gone; and how many of
-    /// them are left now, if it is.
+    /// Seconds until the next one stands in when the leader is gone, and until it leads
+    /// for good.
     pub wait: u32,
-    pub left: Option<u64>,
+    pub stay: u32,
+    /// If the leader is gone.
+    pub gone: Option<Gone>,
+    /// It plays dead, for so many seconds more.
+    pub dead: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gone {
+    /// Who stands in for it, and whether that is this directory; or in how many seconds
+    /// somebody will.
+    pub by: Result<(String, bool), u64>,
+    /// So long it keeps its place.
+    pub keeps: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,26 +210,45 @@ fn read_seen(dir: &Path) -> HashMap<Id, u64> {
 impl Shown {
     /// Who leads, for its owner; and whether that is as it should be.
     pub fn who_leads(&self) -> (String, bool) {
-        let Some(left) = self.left else {
-            return match self.line.first() {
-                Some(m) if m.here => ("this one".into(), true),
-                Some(m) => (format!("\"{}\"", m.name), true),
-                None => ("nobody".into(), false),
-            };
+        let Some(first) = self.line.first() else {
+            return ("nobody".into(), false);
         };
-        let after = match left {
-            0..60 => "in a moment".into(),
-            60..120 => "in 1 minute".into(),
-            s => format!("in {} minutes", s / 60),
+        let name = match first.here {
+            true => "this one".into(),
+            false => format!("\"{}\"", first.name),
         };
-        let t = format!("nobody now: the next one there takes over {after}");
-        (t, false)
+        let Some(g) = &self.gone else {
+            return (name, true);
+        };
+        let keeps = match g.keeps {
+            0..60 => "less than a minute".into(),
+            t => how_long(t),
+        };
+        let t = match &g.by {
+            Ok((_, true)) => format!("{name} is gone; this one stands in for it"),
+            Ok((by, _)) => format!("{name} is gone; \"{by}\" stands in for it"),
+            Err(0..60) => format!("{name} is gone; the next one stands in for it in a moment"),
+            Err(t) => format!(
+                "{name} is gone; the next one stands in for it in {}",
+                how_long(*t)
+            ),
+        };
+        (format!("{t}. It keeps its place for {keeps}"), false)
     }
 }
 
+/// "3 days"
+pub fn how_long(s: u64) -> String {
+    let (n, what) = match s {
+        0..7200 => (s / 60, "minute"),
+        7200..172_800 => (s / 3600, "hour"),
+        _ => (s / 86_400, "day"),
+    };
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 impl Cluster {
-    /// `last`: when this directory was on last, before now.
-    pub fn open(dir: &Path, people: &People, last: u64, start: u64) -> Result<Cluster, String> {
+    pub fn open(dir: &Path, people: &People, start: u64) -> Result<Cluster, String> {
         let file = dir.join(FILE);
         let now = match veil::read(&file, Lock::default()) {
             Ok(b) if Network::is_old(&b) => None,
@@ -198,8 +273,11 @@ impl Cluster {
             beaten: 0,
             seen: read_seen(dir),
             saved: start,
-            touched: last,
-            lone: vec![(last, start)],
+            acted: None,
+            evened: 0,
+            listened: 0,
+            dead: 0,
+            lose: false,
             parted: Vec::new(),
             orders: Vec::new(),
             bad: HashSet::new(),
@@ -210,6 +288,9 @@ impl Cluster {
     fn set(&mut self, n: Network) -> Result<(), String> {
         veil::write(&self.file, Lock::default(), &n.write())?;
         // (Whoever follows is to know at once.)
+        if self.now.as_ref().map(Network::leader) != Some(n.leader()) {
+            self.listened = 0;
+        }
         (self.now, self.asked, self.beaten) = (Some(n), 0, 0);
         Ok(())
     }
@@ -229,13 +310,6 @@ impl Cluster {
         if self.seen.len() < MOST || self.seen.contains_key(&k) {
             self.seen.insert(k, now);
         }
-        if now > self.touched + 3 * beat(self.wait()) {
-            if self.lone.len() >= 50 {
-                self.lone.remove(0);
-            }
-            self.lone.push((self.touched, now));
-        }
-        self.touched = now;
     }
 
     /// So long nobody heard of it, as far as we can say.
@@ -250,89 +324,74 @@ impl Cluster {
         }
     }
 
-    /// Does this one say that it leads itself, now?
-    fn insists(&self, k: &Id, now: u64) -> Option<u64> {
-        let p = self.pulses.get(k).filter(|p| p.follows == *k)?;
-        if self.bad.contains(k) {
-            return None;
-        }
-        (now < p.at + 3 * beat(self.wait())).then(|| now.saturating_sub(p.insists))
+    /// Whom each takes for who gives out names, of those that are there.
+    fn say_of(&self, k: &Id, now: u64) -> Option<Id> {
+        let p = self.pulses.get(k)?;
+        (now < p.at + 3 * beat(self.wait())).then_some(p.acts)
     }
 
-    /// Another line of our network: is it the one that counts?
-    fn is_better(&self, theirs: &Network, me: &Id, now: u64) -> bool {
+    /// Who gives out names now: whoever leads, or the first one behind it that is there.
+    fn acting(&self, me: &Id, now: u64) -> Option<Id> {
+        let n = self.now.as_ref()?;
+        let leader = n.leader();
+        if leader == *me {
+            // (Just back, or it left something out: the others still ask another one.)
+            let others = n.members().iter().filter(|m| m.key != *me);
+            let mut say = others.filter_map(|m| self.say_of(&m.key, now));
+            let first = say.next();
+            let one = first.filter(|f| f != me && *f != NOBODY && say.all(|s| s == *f));
+            return Some(one.unwrap_or(leader));
+        }
+        // (Just started, or the line is down for a moment: it may come.)
+        let silent = self.silent(&leader, now);
+        if silent < 3 * beat(n.wait()) {
+            return Some(leader);
+        }
+        if silent < u64::from(n.wait()) {
+            return None;
+        }
+        let mut next = n.members()[1..].iter().map(|m| m.key);
+        next.find(|k| k == me || self.is_there(k, now))
+    }
+
+    /// When who leads was there for the last time, as far as anybody can say.
+    fn lived(&self, watch: &super::watch::Watch) -> u64 {
+        let Some(n) = &self.now else { return 0 };
+        let leader = n.leader();
+        let seen = self.seen.get(&leader).copied().unwrap_or(0);
+        seen.max(watch.lived(&leader)).max(n.led_since())
+    }
+
+    /// Another line of our network: is it the one that counts? All directories come to
+    /// the same answer, whoever tells them.
+    fn is_better(&self, theirs: &Network, watch: &super::watch::Watch) -> bool {
         let Some(ours) = &self.now else { return true };
         let p = match ours.beside(theirs) {
             Beside::Old => return false,
             Beside::New => return true,
             Beside::Parted(p) => p,
         };
-        if self.bad.contains(&p.theirs) {
-            return false;
+        if watch.is_dropped(&p.theirs) || watch.is_dropped(&p.ours) {
+            return !watch.is_dropped(&p.theirs);
         }
         // (Test networks: what an owner said last.)
         if ours.willed() != theirs.willed() {
             return theirs.willed() > ours.willed();
         }
-        let beat = beat(ours.wait());
-        if p.ours == *me {
-            // We were off, or all alone, when it took over; or it stood before us.
-            let slack = SLACK.min(u64::from(ours.wait()) / 2);
-            let lone = |(from, to): &(u64, u64)| {
-                from.saturating_sub(slack) <= p.since && p.since <= to + slack
-            };
-            if !p.theirs_is_older {
-                // Or nobody follows us any more, whatever they have against us.
-                let left = self.is_left_by_all(me, now);
-                let stays = self.insists(&p.theirs, now).is_some_and(|t| t >= 3 * beat);
-                return self.lone.iter().any(lone) || left && stays;
-            }
-            // It stood before us. (Not at once: it may be just back, and about to
-            // give way itself.)
-            return self.insists(&p.theirs, now).is_some_and(|t| t >= 2 * beat);
+        // One may only take over if nobody heard of the other for so long. (Both did, in
+        // two halves of the network: the one that stood before the other stays.)
+        let took = |n: &Network| {
+            let mut all = n.taken_from(p.at).into_iter();
+            let right = all
+                .all(|(k, at, long)| watch.is_dropped(&k) || !watch.was_there(&k, at, long.into()));
+            (right, n.taken_from(p.at).is_empty())
+        };
+        match (took(ours), took(theirs)) {
+            ((true, true), (true, false)) => true,
+            ((true, false), (true, true)) => false,
+            ((a, _), (b, _)) if a != b => b,
+            _ => p.theirs_is_older,
         }
-        if p.theirs == *me {
-            // (We gave way already.)
-            return false;
-        }
-        let follows = self.pulses.get(&p.ours).map(|x| x.follows);
-        if follows == Some(p.theirs) {
-            return true;
-        }
-        if p.theirs_is_older {
-            // It is back, and had time to give way.
-            return self.insists(&p.theirs, now).is_some_and(|t| t >= 3 * beat);
-        }
-        // Ours is gone, or follows somebody else, too; and that one leads right now.
-        let follows = follows.is_some_and(|f| f != p.ours);
-        let gone = self.silent(&p.ours, now) >= 3 * beat;
-        let seconded = self.is_seconded(ours, &p.theirs, me, now);
-        (follows || gone || seconded) && self.insists(&p.theirs, now).is_some()
-    }
-
-    /// Whom each follows, of those that are there.
-    fn follows(&self, k: &Id, now: u64) -> Option<Id> {
-        let p = self.pulses.get(k)?;
-        (now < p.at + 3 * beat(self.wait())).then_some(p.follows)
-    }
-
-    fn is_left_by_all(&self, me: &Id, now: u64) -> bool {
-        let n = self.now.iter().flat_map(|n| n.members());
-        let mut all = n
-            .filter(|m| m.key != *me)
-            .map(|m| self.follows(&m.key, now));
-        let mut all = all.by_ref().flatten().peekable();
-        all.peek().is_some() && all.all(|f| f != *me)
-    }
-
-    /// Both that stand next behind our leader follow that one. (If we are one of
-    /// them, it is ours to say.)
-    fn is_seconded(&self, ours: &Network, by: &Id, me: &Id, now: u64) -> bool {
-        let next = ours.members().iter().skip(1).take(2);
-        let next: Vec<Id> = next.map(|m| m.key).collect();
-        next.len() == 2
-            && !next.contains(me)
-            && next.iter().all(|k| self.follows(k, now) == Some(*by))
     }
 }
 
@@ -348,12 +407,7 @@ impl Desk {
 
     /// Another directory says which network it is in. `chosen`: our owner pointed
     /// to it. `Err`: no line with it.
-    pub(super) fn meet_network(
-        &mut self,
-        card: &Card,
-        chosen: bool,
-        now: u64,
-    ) -> Result<(), String> {
+    pub(super) fn meet_network(&mut self, card: &Card, chosen: bool) -> Result<(), String> {
         let Some(b) = &card.network else {
             // (It takes ours, or both wait for one.)
             return Ok(());
@@ -363,7 +417,7 @@ impl Desk {
         let takes = match &mut self.cluster.now {
             None => true,
             Some(n) if n.id() == theirs.id() => {
-                self.compare(theirs, now);
+                self.compare(theirs);
                 return Ok(());
             }
             // Alone in a network of its own a directory gives that up for the one
@@ -400,18 +454,18 @@ impl Desk {
 
     /// The same network as another directory has it: ours from now on, if it is the
     /// one that counts; else it is remembered while the two are apart.
-    fn compare(&mut self, theirs: Network, now: u64) {
+    fn compare(&mut self, theirs: Network) {
         let me = self.key.id();
         let c = &mut self.cluster;
         let was = c.now.as_ref().map(Network::leader);
         let leader = theirs.leader();
         c.parted.retain(|n| n.leader() != leader);
-        if c.is_better(&theirs, &me, now) {
+        if c.is_better(&theirs, &self.watch) {
             if was != Some(leader) {
                 let name = theirs.is_called(&leader).unwrap_or("?").to_owned();
                 self.log.push(match was == Some(me) {
                     true => {
-                        format!("\"{name}\" leads now: this one was away, and stands behind it")
+                        format!("\"{name}\" leads now: nobody heard this one for too long, it stands behind")
                     }
                     false => format!("\"{name}\" leads now"),
                 });
@@ -454,7 +508,7 @@ impl Desk {
         self.cluster.bad = all.collect();
         self.see_who_is_there(now);
         for n in std::mem::take(&mut self.cluster.parted) {
-            self.compare(n, now);
+            self.compare(n);
         }
         self.see_to_leading(now);
         self.see_to_line(now);
@@ -469,7 +523,10 @@ impl Desk {
         for k in new {
             self.cluster.heard_of(k, now);
         }
+        let peers = self.visitors.iter().filter(|v| v.peer.is_some());
+        let even = peers.filter_map(|v| v.mate.as_ref()?.there).max();
         let c = &mut self.cluster;
+        c.evened = c.evened.max(even.unwrap_or(0));
         if now >= c.saved + 3600 || now < c.saved {
             c.saved = now;
             let n = c.now.as_ref();
@@ -481,52 +538,127 @@ impl Desk {
         }
     }
 
-    /// Is the leader gone, and are we the next? Or did an owner say something?
+    /// (Of an owner, in a test network.)
+    fn obey(&mut self, o: Order, now: u64) {
+        let me = self.key.id();
+        let Some(mut n) = self.cluster.now.clone().filter(Network::is_test) else {
+            self.log
+                .push("ERROR that can only be done in a test network".into());
+            return;
+        };
+        let leads = n.leader() == me;
+        let (what, said) = match o {
+            Order::Lead if leads => return,
+            Order::Lead => (What::Leads(me, true), "this directory leads now".into()),
+            // (All else is about whoever leads.)
+            _ if !leads => {
+                self.log
+                    .push("an order goes to the directory that leads".into());
+                self.board.to_far.push((Some(n.leader()), Body::Order(o)));
+                return;
+            }
+            // (It has to say so itself.)
+            Order::Next => {
+                let mut all = n.members().iter().skip(1).map(|m| m.key);
+                if let Some(k) = all.find(|k| self.cluster.is_there(k, now)) {
+                    self.board.to_far.push((Some(k), Body::Order(Order::Lead)));
+                }
+                return;
+            }
+            Order::Wait(s) => (
+                What::Wait(s),
+                format!("the next one stands in after {}", how_long(s.into())),
+            ),
+            Order::Stay(s) => (
+                What::Stay(s),
+                format!("the next one leads for good after {}", how_long(s.into())),
+            ),
+            Order::Dead(s) => {
+                let s = u64::from(s.min(LONGEST_DEAD));
+                self.log
+                    .push(format!("it plays dead for {s} seconds, as an owner wants"));
+                self.cluster.dead = now + s;
+                return;
+            }
+            Order::Lose => {
+                self.log
+                    .push("it loses all it has, as an owner wants".into());
+                self.cluster.lose = true;
+                return;
+            }
+        };
+        // (After whatever an owner said before, by a clock that was ahead.)
+        let at = now.max(n.willed().saturating_add(1));
+        if n.write_down(&self.key, what, at) {
+            self.log.push(format!("{said}, as its owner wants"));
+            self.keep(n);
+        } else {
+            self.log
+                .push("ERROR that can't be done (has this one a place in the line yet?)".into());
+        }
+    }
+
+    /// An owner wants it to lose everything. (Once.)
+    pub fn is_to_lose_all(&mut self) -> bool {
+        std::mem::take(&mut self.cluster.lose)
+    }
+
+    /// Addresses it could call.
+    pub fn others(&self) -> Vec<String> {
+        self.links.known(true)
+    }
+
+    /// Is the leader gone for good, and are we the next? Or did an owner say something?
     fn see_to_leading(&mut self, now: u64) {
         let me = self.key.id();
         for o in std::mem::take(&mut self.cluster.orders) {
-            let Some(mut n) = self.cluster.now.clone().filter(Network::is_test) else {
-                self.log
-                    .push("ERROR that can only be done in a test network".into());
-                continue;
-            };
-            let (what, said) = match o {
-                Order::Lead if n.leader() == me => continue,
-                Order::Lead => (What::Leads(me, true), "this directory leads now".into()),
-                Order::Wait(s) => (
-                    What::Wait(s),
-                    format!("the next one takes over after {s} s"),
-                ),
-            };
-            // (After whatever an owner said before, by a clock that was ahead.)
-            let at = now.max(n.willed().saturating_add(1));
-            if n.write_down(&self.key, what, at) {
-                self.log.push(format!("{said}, as its owner wants"));
-                self.keep(n);
-            } else {
-                self.log.push(
-                    "ERROR only the directory that leads can do that (or this one has no place \
-                     in the line yet)"
-                        .into(),
-                );
-            }
+            self.obey(o, now);
         }
-        let c = &self.cluster;
+        let acts = self.cluster.acting(&me, now);
+        let c = &mut self.cluster;
         let Some(n) = &c.now else { return };
-        let (leader, wait) = (n.leader(), u64::from(n.wait()));
-        if leader == me || c.silent(&leader, now) < wait {
+        let leader = n.leader();
+        if acts != c.acted {
+            // (At once: whoever asks has to know.)
+            c.beaten = 0;
+            let name = |k: &Id| n.is_called(k).unwrap_or("?").to_owned();
+            let gone = |k: &Id| *k != leader;
+            match (c.acted, acts) {
+                (_, Some(k)) if k == me && gone(&k) => self.log.push(format!(
+                    "\"{}\" is gone: this one stands in for it",
+                    name(&leader)
+                )),
+                (_, Some(k)) if gone(&k) => self.log.push(format!(
+                    "\"{}\" stands in for \"{}\"",
+                    name(&k),
+                    name(&leader)
+                )),
+                (Some(was), Some(_)) if gone(&was) => self
+                    .log
+                    .push(format!("\"{}\" is back and leads", name(&leader))),
+                _ => {}
+            }
+            c.acted = acts;
+        }
+        if leader == me || c.is_there(&leader, now) {
+            c.listened = 0;
+        }
+        if acts != Some(me) || leader == me {
             return;
         }
-        // The first one behind it that is there.
-        let next = n.members()[1..].iter();
-        let mut next = next.filter(|m| m.key == me || c.is_there(&m.key, now));
-        if next.next().is_none_or(|m| m.key != me) {
+        // (Whoever was off itself for a week can't say that nobody heard it.)
+        c.listened += 1;
+        let stay = u64::from(n.stay());
+        let gone = now >= c.lived(&self.watch).saturating_add(stay + SLACK);
+        if !self.watch.is_dropped(&leader) && (!gone || c.listened < stay / 28) {
             return;
         }
         let mut n = n.clone();
         if n.write_down(&self.key, What::Leads(me, false), now) {
-            self.log
-                .push("the directory that led is gone: this one leads now".into());
+            self.log.push(format!(
+                "\"{}\" is gone for good: this one leads now",
+                n.is_called(&leader).unwrap_or("?")
+            ));
             self.keep(n);
         }
     }
@@ -566,10 +698,14 @@ impl Desk {
             }
         }
         if leads {
+            // (With shorter times for a test, this one is shorter, too.)
+            let away = AWAY * u64::from(n.stay()) / u64::from(network::STAY);
+            let listens = now >= c.start + u64::from(n.wait());
             for m in n.members().to_vec() {
                 // (Not heard of since we listen: then it isn't there.)
                 let last = *c.seen.entry(m.key).or_insert(c.start.saturating_sub(1));
-                let out = self.watch.is_dropped(&m.key) || now >= last.saturating_add(AWAY);
+                let gone = listens && now >= last.saturating_add(away);
+                let out = self.watch.is_dropped(&m.key) || gone;
                 if m.key != me && out {
                     news |= n.write_down(&self.key, What::Gone(m.key), now);
                 }
@@ -602,7 +738,10 @@ impl Desk {
         }
         c.beaten = now;
         let follows = n.leader();
-        self.board.to_far.push((None, Body::Pulse { follows }));
+        let acts = c.acted.unwrap_or(NOBODY);
+        self.board
+            .to_far
+            .push((None, Body::Pulse { follows, acts }));
         c.promised.retain(|_, p| now < p.1 + PROMISED);
     }
 
@@ -612,29 +751,32 @@ impl Desk {
         let me = self.key.id();
         let c = &mut self.cluster;
         match b {
-            Body::Pulse { follows } => {
+            Body::Pulse { acts, .. } => {
                 if c.pulses.len() >= MOST && !c.pulses.contains_key(&by) {
                     c.pulses.clear();
                 }
-                let lately = now.saturating_sub(3 * beat(c.wait()));
-                let was = c.pulses.get(&by);
-                let was = was.filter(|p| p.at > lately && p.follows == *follows);
-                let insists = was.map_or(now, |p| p.insists);
-                let p = Pulse {
-                    at: now,
-                    follows: *follows,
-                    insists,
-                };
-                c.pulses.insert(by, p);
+                let (at, acts) = (now, *acts);
+                c.pulses.insert(by, Pulse { at, acts });
                 c.heard_of(by, now);
+            }
+            Body::Order(o) => {
+                // (Who leads may say that we do from now on; all else is told to him.)
+                let may = |n: &Network| match o {
+                    Order::Lead => n.leader() == by,
+                    _ => n.leader() == me && n.is_called(&by).is_some(),
+                };
+                if c.now.as_ref().is_some_and(may) {
+                    c.orders.push(*o);
+                }
             }
             Body::MayName {
                 number,
                 pilot,
                 name,
             } => {
-                let member = |n: &Network| n.leader() == me && n.is_called(&by).is_some();
-                if c.now.as_ref().is_some_and(member) {
+                // (Also of one that has no place yet: while who leads is gone, it can't get
+                // one.)
+                if self.names_come_from(now) == Ok(None) {
                     let yes = self.may_name(pilot, name, now);
                     let number = *number;
                     let b = Body::Named { number, yes };
@@ -642,7 +784,7 @@ impl Desk {
                 }
             }
             Body::Named { number, yes } => {
-                let leads = c.now.as_ref().is_some_and(|n| n.leader() == by);
+                let leads = c.acting(&me, now) == Some(by);
                 let all = self.naming.iter_mut();
                 let mut all = all.filter(|n| leads && n.number == *number && n.asks_leader);
                 if let Some(n) = all.next() {
@@ -654,7 +796,7 @@ impl Desk {
                 }
             }
             Body::First { name, pilot } => {
-                if c.now.as_ref().is_some_and(|n| n.leader() == by) {
+                if c.acting(&me, now) == Some(by) {
                     self.people.prefer(name, pilot);
                 }
             }
@@ -678,28 +820,31 @@ impl Desk {
 
     /// Who gives out names, if that isn't this directory. `Err`: nobody just now.
     pub(super) fn names_come_from(&self, now: u64) -> Result<Option<Id>, &'static str> {
-        let c = &self.cluster;
-        let leader = c.now.as_ref().map(Network::leader);
-        // It led when it was switched off. Perhaps somebody else does now: names given
-        // here and there would clash.
-        let others = c.now.as_ref().map_or(0, |n| n.members().len()) > 1;
-        let just = now.saturating_sub(c.start) < u64::from(c.wait());
-        if others && just && c.touched < c.start {
-            return Err(LOOKS_AROUND);
-        }
-        match leader.filter(|l| *l != self.key.id()) {
-            None => Ok(None),
-            // (Just started, or the line is down for a moment: it may come.)
-            Some(l) if c.silent(&l, now) < 3 * beat(c.wait()) => Ok(Some(l)),
-            Some(_) => Err(NOBODY_LEADS),
+        let (c, me) = (&self.cluster, self.key.id());
+        let Some(n) = &c.now else {
+            return Ok(None);
+        };
+        match c.acting(&me, now) {
+            // It may have been off, and another one gave out names meanwhile: it has to
+            // know those first.
+            Some(k) if k == me => {
+                let just = now.saturating_sub(c.start) < u64::from(n.wait());
+                match n.members().len() > 1 && just && c.evened < c.start {
+                    true => Err(LOOKS_AROUND),
+                    false => Ok(None),
+                }
+            }
+            Some(k) => Ok(Some(k)),
+            None => Err(NOBODY_LEADS),
         }
     }
 
     /// Two pilots have one name (the network was cut in two): who leads says whose it
     /// is here.
     pub(super) fn say_who_is_first(&mut self, id: &Id) {
-        let leads = |n: &Network| n.leader() == self.key.id();
-        if !self.cluster.now.as_ref().is_some_and(leads) {
+        // (Whoever gives them out.)
+        let last = self.cluster.ticked;
+        if self.names_come_from(last) != Ok(None) || self.cluster.now.is_none() {
             return;
         }
         let Some(name) = self.people.story(id).map(|s| s.face().name.clone()) else {
@@ -712,7 +857,7 @@ impl Desk {
     }
 
     /// From another directory: how the line is there, and who wants to be in it.
-    pub(super) fn hear_network(&mut self, v: &mut Visitor, now: u64) {
+    pub(super) fn hear_network(&mut self, v: &mut Visitor) {
         let Some(m) = &mut v.mate else { return };
         let (all, wishes) = (
             std::mem::take(&mut m.networks),
@@ -730,7 +875,7 @@ impl Desk {
                 v.link.close(OTHER);
                 v.heard = 0;
             } else {
-                self.compare(theirs, now);
+                self.compare(theirs);
             }
         }
         let room = MOST.saturating_sub(self.cluster.todo.len());
@@ -770,23 +915,33 @@ impl Desk {
                 }
             })
             .collect();
-        let leads = line.first().is_some_and(|m| m.there);
+        let first = line.first().is_some_and(|m| m.there);
+        let acts = c.acting(&me, now);
         let health = Health {
             network: n.id(),
             test: n.is_test(),
             all: line.len() as u8,
             there: line.iter().filter(|m| m.there).count() as u8,
             same,
-            leads,
+            leads: acts.is_some(),
         };
-        let left = u64::from(n.wait()).saturating_sub(c.silent(&n.leader(), now));
+        let silent = c.silent(&n.leader(), now);
+        let gone = (!first).then(|| Gone {
+            by: match acts.filter(|k| *k != n.leader()) {
+                Some(k) => Ok((n.is_called(&k).unwrap_or("?").to_owned(), k == me)),
+                None => Err(u64::from(n.wait()).saturating_sub(silent)),
+            },
+            keeps: (c.lived(&self.watch) + u64::from(n.stay()) + SLACK).saturating_sub(now),
+        });
         Some(Shown {
             short: n.short(),
             test: n.is_test(),
             line,
             health,
             wait: n.wait(),
-            left: (!leads).then_some(left),
+            stay: n.stay(),
+            gone,
+            dead: c.dead.checked_sub(now).filter(|t| *t > 0),
         })
     }
 }

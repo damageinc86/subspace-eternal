@@ -124,9 +124,11 @@ pub enum Body {
         until: u64,
         sig: Proof,
     },
-    /// The directory is there, and follows this one ([`crate::network`]).
+    /// The directory is there, follows this one ([`crate::network`]), and takes that one
+    /// for who gives out names now (nobody: zeros).
     Pulse {
         follows: Id,
+        acts: Id,
     },
     /// To who leads: may this pilot have this name? And the answer.
     MayName {
@@ -147,6 +149,11 @@ pub enum Body {
     Sum(Box<Sum>),
     /// Two of those that can't both be true ([`crate::desk::watch`]).
     Proof(Vec<u8>, Vec<u8>),
+    /// "I heard this [`Body::Sum`] when it was said": somebody else than who leads can
+    /// say that that one was there.
+    Heard(Vec<u8>),
+    /// Test networks: whoever leads is to do this.
+    Order(crate::desk::Order),
 }
 
 impl Body {
@@ -198,7 +205,7 @@ impl Body {
             } => (W(vec![7]).raw(pilot).raw(device).raw(with))
                 .u64(*until)
                 .raw(sig),
-            Body::Pulse { follows } => W(vec![8]).raw(follows),
+            Body::Pulse { follows, acts } => W(vec![8]).raw(follows).raw(acts),
             Body::MayName {
                 number,
                 pilot,
@@ -208,6 +215,8 @@ impl Body {
             Body::First { name, pilot } => W(vec![11]).text(name).raw(pilot),
             Body::Sum(s) => s.write(W(vec![12])),
             Body::Proof(a, b) => W(vec![13]).bytes(a).bytes(b),
+            Body::Heard(p) => W(vec![15]).bytes(p),
+            Body::Order(o) => o.write(W(vec![16])),
         }
         .0
     }
@@ -265,7 +274,10 @@ impl Body {
                 until: r.u64()?,
                 sig: r.take()?,
             },
-            8 => Body::Pulse { follows: r.take()? },
+            8 => Body::Pulse {
+                follows: r.take()?,
+                acts: r.take()?,
+            },
             9 => Body::MayName {
                 number: r.u32()?,
                 pilot: r.take()?,
@@ -281,6 +293,8 @@ impl Body {
             },
             12 => Body::Sum(Box::new(Sum::read(&mut r)?)),
             13 => Body::Proof(r.bytes(10_000)?, r.bytes(10_000)?),
+            15 => Body::Heard(r.bytes(10_000)?),
+            16 => Body::Order(crate::desk::Order::read(&mut r)?),
             _ => return None,
         };
         r.0.is_empty().then_some(b)

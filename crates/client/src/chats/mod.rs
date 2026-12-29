@@ -1311,7 +1311,7 @@ mod tests {
         };
         c.window.missing = window::Missing::Database;
         assert!(text(&c).contains("Directory Database Host"), "{}", text(&c));
-        assert!(c.command("?find x").unwrap()[0].contains("[Keep pilots here]"));
+        assert!(c.command("?find x").unwrap()[0].contains("Directory Database Host"));
         c.window.missing = window::Missing::Pilot;
         assert!(text(&c).contains("Your pilot..."));
     }

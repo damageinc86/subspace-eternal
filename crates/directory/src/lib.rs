@@ -8,6 +8,7 @@ pub mod lost;
 
 use accounts::desk::{Desk, Order};
 use accounts::mail::Sender;
+use accounts::network;
 use accounts::pilot::{unix, Found, Talk};
 use list::{Info, Keeper, List};
 use net::cert::{Fingerprint, Identity};
@@ -66,6 +67,17 @@ pub struct Settings {
     /// To begin a test network of its own, once, at the next start.
     pub begin: bool,
 }
+
+/// For tests: how long the first directory may be gone until the next one stands in for it, and
+/// until that one leads for good; as in a real network, or so that an owner can watch it.
+pub const REAL_TIMES: [Order; 2] = [Order::Wait(network::WAIT), Order::Stay(network::STAY)];
+pub const SHORT_TIMES: [Order; 2] = [
+    Order::Wait(network::SHORTEST),
+    Order::Stay(network::SHORTEST_STAY),
+];
+/// The first one plays dead: it comes back in time, or (with the short times) too late.
+pub const POWER_CUT: Order = Order::Dead(120);
+pub const GONE_FOR_GOOD: Order = Order::Dead(360);
 
 /// Addresses of other directories.
 pub const MOST_LINKS: usize = 8;
@@ -285,8 +297,10 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
 /// in `directories.txt` beside the settings ("remove ..." takes one away; "this
 /// is the copy" gives a copied folder a key of its own; "new test network"
 /// puts the pilots aside and begins anew; in a test network "lead" makes this
-/// directory the first one, and "wait 1" lets the next one take over after a
-/// minute; "go back to 2026-12-28" takes that day's copy of the pilots). It is deleted once read.
+/// directory the first one, "short times" and "real times" say how long the first one may be
+/// gone, "power cut" and "gone for good" let the first one play dead, and "catastrophe" makes it
+/// lose all it has; "go back to 2026-12-28" takes that day's copy of the pilots). It is deleted
+/// once read.
 fn written(
     dir: &Path,
     s: &mut Settings,
@@ -311,20 +325,23 @@ fn written(
             fresh.store(true, Relaxed);
             continue;
         }
-        if l.eq_ignore_ascii_case("lead") {
-            held(orders).push(Order::Lead);
+        let low = l.to_ascii_lowercase();
+        let all: &[Order] = match &low[..] {
+            "lead" => &[Order::Lead],
+            "next one leads" => &[Order::Next],
+            "short times" => &SHORT_TIMES,
+            "real times" => &REAL_TIMES,
+            "power cut" => &[POWER_CUT],
+            "gone for good" => &[GONE_FOR_GOOD],
+            "catastrophe" => &[Order::Lose],
+            _ => &[],
+        };
+        if !all.is_empty() {
+            held(orders).extend(all);
             continue;
         }
-        let wait = l.to_ascii_lowercase();
-        if let Some(day) = wait.strip_prefix("go back to ") {
+        if let Some(day) = low.strip_prefix("go back to ") {
             *held(back) = Some(day.trim().to_owned());
-            continue;
-        }
-        let wait = wait
-            .strip_prefix("wait ")
-            .and_then(|m| m.trim().parse().ok());
-        if let Some(m @ 1..=15) = wait {
-            held(orders).push(Order::Wait(m * 60));
             continue;
         }
         let gone = l.strip_prefix("remove ");
@@ -447,17 +464,38 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                         }
                         (was, linked) = (wanted, None);
                     }
-                    if fresh.swap(false, Relaxed) && was.is_here() {
+                    // (As if its disk had died: only the addresses of others are left, as
+                    // its owner would type one again.)
+                    let lost = match &mut list.pilots {
+                        Keeper::Here(d) => d.is_to_lose_all().then(|| d.others()),
+                        _ => None,
+                    };
+                    let anew = fresh.swap(false, Relaxed);
+                    if (anew || lost.is_some()) && was.is_here() {
                         // (Its files are let go of first.)
                         list.pilots.shut_down();
                         list.pilots = Keeper::Off;
                         let done = put_aside(&dir);
                         let mut s = held(&settings);
                         if done.is_ok() {
-                            (s.links, s.begin) = (Vec::new(), true);
+                            let why = match lost {
+                                Some(others) if !anew => {
+                                    for a in others {
+                                        if s.links.len() < MOST_LINKS && !s.links.contains(&a) {
+                                            s.links.push(a);
+                                        }
+                                    }
+                                    s.begin = false;
+                                    "all are gone (put aside), as in a catastrophe; the others \
+                                     bring them back"
+                                }
+                                _ => {
+                                    (s.links, s.begin) = (Vec::new(), true);
+                                    "put aside, for a new test network"
+                                }
+                            };
                             let _ = s.write(&dir);
-                            list.log
-                                .push("pilots: put aside, for a new test network".into());
+                            list.log.push(format!("pilots: {why}"));
                         }
                         drop(s);
                         let new = done.and_then(|()| keeper(&dir, &was, &mail));

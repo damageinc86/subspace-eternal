@@ -657,13 +657,39 @@ fn a_directory_begins_on_the_server() {
     write(&two, "lead\n");
     says(&one, "number 2 of 2 in line");
     says(&two, "number 1 of 2 in line");
-    write(&two, "WAIT 1\n");
+    // It loses all, as if its disk had died, and gets it back from the other.
+    accounts::lock::light_work();
+    let l = net::quic::connect_to(
+        net::quic::Target::read("127.0.0.1:29412", 7700).unwrap(),
+        None,
+        net::quic::Reach::Anywhere,
+    );
+    let accounts::pilot::Found::Here(mut t) =
+        accounts::pilot::Talk::begin(Box::new(l.unwrap())).unwrap()
+    else {
+        panic!("no pilots there");
+    };
+    let who = ("Dave", "seven red tigers", "");
+    accounts::pilot::make(&base.join("pc"), &mut t, who, "PC", None).unwrap();
+    says(&one, "Pilots: 1");
+    write(&one, "Short Times\n");
+    let gone = one.join("data/directory/pilots-old-1");
+    write(&two, "catastrophe\n");
+    let gone2 = two.join("data/directory/pilots-old-1");
+    while !gone2.is_dir() {
+        assert!(Instant::now() < end, "{}", run::last(&two));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!gone.exists());
+    says(&two, "not in its line yet");
+    says(&two, "Pilots: 1");
+    says(&two, "the same pilots");
     // The owner throws it away on the second: that one begins a new one.
     let dir = two.join("data/directory");
     std::fs::write(dir.join("directories.txt"), "new test network\n").unwrap();
     says(&two, "only 1 directory!");
     says(&two, "number 1 of 1 in line");
-    assert!(dir.join("pilots-old-1").is_dir());
+    assert!(dir.join("pilots-old-2").is_dir());
     assert!(directory::Settings::open(&dir).links.is_empty());
     quit.store(true, Relaxed);
     for a in all {

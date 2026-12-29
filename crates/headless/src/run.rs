@@ -280,7 +280,9 @@ fn how(s: &directory::Shown) -> String {
                     n.short,
                     n.health.text(),
                     n.who_leads().0
-                )
+                ) + &n.dead.map_or(String::new(), |t| {
+                    format!("\nA test: this directory plays dead for {t} seconds more.")
+                })
             }
             None => "\nIn no network yet: it waits for the other directory.".into(),
         };

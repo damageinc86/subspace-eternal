@@ -686,7 +686,7 @@ impl Desk {
         };
         let by_key = |c2: &Call| c2.typed && c2.key == Some(c.key);
         let chosen = called.as_ref().is_some_and(typed) || self.links.calls.iter().any(by_key);
-        if let Err(why) = self.meet_network(&c, chosen, now) {
+        if let Err(why) = self.meet_network(&c, chosen) {
             if let Some(call) = called.as_ref().and_then(|a| self.call(a)) {
                 (call.key, call.name) = (Some(c.key), c.name);
             }
@@ -943,6 +943,13 @@ impl Desk {
                     self.convict((a.clone(), b.clone()));
                     continue;
                 }
+                Body::Heard(_) => {
+                    // (Also long after it was said.)
+                    if self.hear_life(&f) {
+                        self.passing.push((f, line));
+                    }
+                    continue;
+                }
                 _ => {}
             }
             if !self.far.is_new(&f, line, now) {
@@ -966,7 +973,7 @@ impl Desk {
         let Some(m) = &mut v.mate else { return };
         let far = std::mem::take(&mut m.far);
         self.hear_far(v, far, now);
-        self.hear_network(v, now);
+        self.hear_network(v);
         let Some(m) = &mut v.mate else { return };
         let chosen = m.is_chosen();
         let lodges = match v.peer {

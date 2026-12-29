@@ -1,7 +1,7 @@
 //! What Directory Database Host shows and does, without drawing anything
 //! ([`look::panel`] does).
 
-use accounts::desk::cluster::{Bad, InLine};
+use accounts::desk::cluster::{self, Bad, InLine};
 use accounts::desk::{Linked, Order};
 use accounts::mail::{Sender, GMAIL};
 use directory::{lost, Pilots, Running, Settings, Shown, MOST_LINKS};
@@ -72,8 +72,13 @@ pub enum Hit {
     /// This folder was copied from the other's.
     IsCopy,
     Anew,
+    /// Of the buttons for tests.
     Lead,
-    Wait(u32),
+    Next,
+    Times(bool),
+    PowerCut,
+    GoneForGood,
+    Catastrophe,
     /// Dated copies; and take that one.
     Copies,
     Back(usize),
@@ -110,6 +115,7 @@ pub enum Ask {
     /// New pilots, apart from all others?
     NewPilots,
     Anew,
+    Catastrophe,
     /// Of these days.
     Copies(Vec<String>),
     Back(String),
@@ -674,7 +680,24 @@ impl App {
                 }
             }
             Hit::Lead => self.order(Order::Lead),
-            Hit::Wait(s) => self.order(Order::Wait(s)),
+            Hit::Next => self.order(Order::Next),
+            Hit::Times(short) => {
+                for o in match short {
+                    true => directory::SHORT_TIMES,
+                    false => directory::REAL_TIMES,
+                } {
+                    self.order(o);
+                }
+            }
+            Hit::PowerCut => {
+                self.order(directory::POWER_CUT);
+                self.tell("The first directory plays dead for 2 minutes.");
+            }
+            Hit::GoneForGood => {
+                self.order(directory::GONE_FOR_GOOD);
+                self.tell("The first directory plays dead for 6 minutes.");
+            }
+            Hit::Catastrophe => self.ask = Some(Ask::Catastrophe),
             Hit::Database(false) => self.ask = Some(Ask::NoPilots),
             Hit::Gmail => self.change_mail(|m| {
                 m.server = GMAIL.0.into();
@@ -752,6 +775,10 @@ impl App {
                         r.begin_anew();
                         event("directory: a new test network, as the owner wants");
                     }
+                }
+                Some(Ask::Catastrophe) => {
+                    self.order(Order::Lose);
+                    self.tell("The first directory loses all it has.");
                 }
                 Some(Ask::Back(day)) => {
                     if let Some(r) = &self.running {
@@ -874,11 +901,18 @@ impl App {
         let first = first.is_some_and(|m| m.here);
         out.push(who);
         if self.advanced {
-            let wait = match n.wait / 60 {
-                1 => "after 1 minute".into(),
-                m => format!("after {m} minutes"),
-            };
-            out.push(label("Next takes over:").and(text(wait)));
+            let of = |s: u32| cluster::how_long(s.into());
+            let t = format!(
+                "the next stands in after {}, and leads for good after {}",
+                of(n.wait),
+                of(n.stay + cluster::SLACK as u32)
+            );
+            out.push(label("If it is gone:").and(text(t)));
+        }
+        if let Some(t) = n.dead {
+            out.push(
+                label("A test:").and(bad(format!("this one plays dead for {t} seconds more"))),
+            );
         }
         for (i, m) in n.line.iter().enumerate() {
             let name = format!("  {:>2}. {:<32} ", i + 1, m.name);
@@ -910,11 +944,44 @@ impl App {
             if here && !first {
                 out.push(Line::from(button("[Let this one lead]", Hit::Lead)));
             }
-            if first {
-                out.push(Line::from(match n.wait {
-                    0..=60 => button("[Next takes over after 15 minutes]", Hit::Wait(900)),
-                    _ => button("[Next takes over after 1 minute]", Hit::Wait(60)),
-                }));
+            if first && n.line.len() > 1 {
+                out.push(Line::from(button("[Let the next one lead]", Hit::Next)));
+            }
+            if here {
+                let short = n.stay == accounts::network::SHORTEST_STAY;
+                let line = |b: &str, h, t: &str| {
+                    Line::from(button(format!("[{b}]"), h)).and(grey(format!("  {t}")))
+                };
+                out.push(match short {
+                    false => line(
+                        "Short times",
+                        Hit::Times(true),
+                        "1 minute and 3 minutes, to watch it",
+                    ),
+                    true => line(
+                        "Real times",
+                        Hit::Times(false),
+                        "15 minutes and 7 days again",
+                    ),
+                });
+                out.push(line(
+                    "Power cut",
+                    Hit::PowerCut,
+                    "the first one plays dead for 2 minutes and keeps its place",
+                ));
+                out.push(match short {
+                    true => line(
+                        "Gone for good",
+                        Hit::GoneForGood,
+                        "it plays dead for 6 minutes; the next one leads then",
+                    ),
+                    false => Line::from(grey("Gone for good: press [Short times] first")),
+                });
+                out.push(line(
+                    "Catastrophe...",
+                    Hit::Catastrophe,
+                    "the first one loses all its data",
+                ));
             }
             out.push(Line::from(button(
                 "[Throw this test network away...]",
@@ -1455,6 +1522,11 @@ impl Pages for App {
     fn question(&self) -> Option<Question<Hit>> {
         let yes_no = || vec![("[Yes]".to_owned(), Hit::Yes), ("[No]".to_owned(), Hit::No)];
         let zones = many(self.shown.zones.len(), "zone");
+        let line = self.shown.pilots.iter().filter_map(|p| p.network.as_ref());
+        let who = match line.filter_map(|n| n.line.first()).next() {
+            Some(m) if !m.here => format!("The directory \"{}\"", m.name),
+            _ => "THIS directory (it leads now)".into(),
+        };
         let (title, text, answers) = match self.ask.as_ref()? {
             Ask::Note { title, text } => {
                 (&title[..], text.clone(), vec![("[OK]".to_owned(), Hit::No)])
@@ -1543,6 +1615,16 @@ impl Pages for App {
                  too, then point them here.\n\nPlayers keep their own pilots: their games bring them \
                  along by themselves.\n\nBegin anew?"
                     .into(),
+                yes_no(),
+            ),
+            Ask::Catastrophe => (
+                "Let the first one lose everything?",
+                format!("{who} does as if its disk had died: its pilots, squads, \
+                 chats and its own key are gone. It then joins again as a new directory at the end \
+                 of the line, and gets everything back from the others.\n\nThis is only a test: what \
+                 it had is put aside there (in a folder \"pilots-old\"), not deleted. Wait until \
+                 \"Safety\" says that all are the same, or what only the first one knows is \
+                 missing.\n\nLet it lose everything?"),
                 yes_no(),
             ),
             Ask::Copies(all) => (
@@ -2108,12 +2190,17 @@ mod tests {
                         leads: false,
                     },
                     wait: 900,
-                    left: Some(500),
+                    stay: 7 * 24 * 3600,
+                    gone: Some(accounts::desk::cluster::Gone {
+                        by: Ok(("W".repeat(32), false)),
+                        keeps: 500_000,
+                    }),
+                    dead: Some(300),
                 }),
                 ..Default::default()
             });
             a.page = Page::Pilots;
-            for ask in [Ask::Copies(vec!["2026-12-29".into(); 12]), Ask::IsCopy] {
+            for ask in [Ask::Copies(vec!["2026-12-29".into(); 12]), Ask::Catastrophe] {
                 a.ask = Some(ask);
                 let (f, all) = look::panel::question(&a, size).unwrap();
                 let mut n = 0;
@@ -2123,7 +2210,7 @@ mod tests {
                     assert!(r.x >= f.x && r.x + r.w <= f.x + f.w, "{d:?}");
                     assert!(r.y >= f.y && r.y + r.h <= f.y + f.h, "{d:?}");
                 }
-                assert!(n == 12 || a.ask == Some(Ask::IsCopy), "{n}");
+                assert!(n == 12 || a.ask == Some(Ask::Catastrophe), "{n}");
             }
             a.ask = None;
             let all = [Page::Directory, Page::Zones, Page::Pilots, Page::Emails];
