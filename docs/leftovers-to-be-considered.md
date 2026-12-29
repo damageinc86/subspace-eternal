@@ -68,10 +68,9 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - **L48. Directory Host has too many choices for a real owner.** He asked on 2026-12-29 whether they are only for testing. Proposed: a real
   directory asks one thing (the address of any directory of the network), and the rare ones (copies, go on from a copy, turn off) go behind
   one [Advanced...]. Waiting for his answer.
-- **L49. "The same pilots but for 1", Safety "catching up"** (his first link of a PC to genesis, 2026-12-29): find out whether it goes away
-  by itself. If not: which pilot, and why neither side takes the other's.
-- **L50. The names on the Pilots page leave out a second pilot with the same name** (`People::names_like` takes the first only): 4 pilots, 3 names.
-  2026-12-29.
+- **L49. A change that only counts at one of two directories.** Shown calmly now, and named in the log. A request that waited its 7 days at one
+  directory waits again at a new one (it can't know that they passed). Two changes older than a week in two places stay apart until the
+  pilot changes something again. Should his game settle that by itself? 2026-12-29.
 - **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). Built: pilot code, directories as equals, email recovery
   by two. Rest: kick and ban in Zone Host. Then squads.
 - **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for

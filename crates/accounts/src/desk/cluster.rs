@@ -728,7 +728,7 @@ impl Desk {
         self.cluster.todo.extend(real.map(|w| (w, v.number)));
     }
 
-    /// Does this one have the same as we, as far as we can see?
+    /// Does this one have all pilots we have, and we all of its, as far as we can see?
     fn has_the_same(&self, k: &Id, now: u64) -> bool {
         let peer = |v: &&Visitor| v.peer.as_ref().and_then(|p| p.key()) == Some(*k);
         let line = self
@@ -736,7 +736,7 @@ impl Desk {
             .iter()
             .find(peer)
             .and_then(|v| v.mate.as_ref());
-        line.is_none_or(|l| l.same.is_some_and(|t| now < t + SAME))
+        line.is_none_or(|l| l.there.is_some_and(|t| now < t + SAME))
     }
 
     pub fn network(&self, now: u64) -> Option<Shown> {

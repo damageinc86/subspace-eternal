@@ -2305,3 +2305,10 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - `talk::{Said, Up::Mates, Up::Stories, Up::Squad, Down::Mates}`: a game asks who of a squad is online, checks it in their stories, and
   locks the line for their computers. Channels: only marks and locked text leave the game.
 - Next: he and his friend test all five steps (`docs/NETWORK-TEST-GUIDE.md`); then which directory is the real genesis.
+
+## 2026-12-29 — First link of two real directories: "but for 1"
+
+- A pilot whose last change only one directory takes (a request that waits 7 days, or changes in two places) made Safety stay red. Now
+  `Mate::there` says that both have all pilots; the log names the pilot and the reason (`Mate::notes`).
+- One side looked busy for two minutes: it waited for heaps the other tells only when it hears our sums (`Mate::hear`, sums).
+- Pilots page: two with one name are both listed.

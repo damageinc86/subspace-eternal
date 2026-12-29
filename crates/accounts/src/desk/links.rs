@@ -173,6 +173,14 @@ pub enum Linked {
     But(usize),
 }
 
+/// Both have them; of so many the last change only counts at one of them (yet).
+pub fn but(n: usize) -> String {
+    match n {
+        1 => "the same pilots; the last change of 1 counts at one of them only".into(),
+        n => format!("the same pilots; the last changes of {n} count at one of them only"),
+    }
+}
+
 /// For the directory's owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
@@ -380,6 +388,13 @@ impl Desk {
         }
     }
 
+    pub(super) fn note(&mut self, all: Vec<(Id, String)>) {
+        for (id, why) in all {
+            let name = self.people.shown(&id).unwrap_or_default();
+            self.log.push(format!("pilot \"{name}\": {why}"));
+        }
+    }
+
     pub(super) fn links_shown(&self, now: u64) -> Vec<Shown> {
         let live = |k: &Id| {
             (self.visitors.iter()).find(|v| v.peer.as_ref().is_some_and(|p| p.key == Some(*k)))
@@ -552,12 +567,14 @@ impl Desk {
                     return true;
                 }
                 let done = mate.hear(&b, &mut self.people, now);
+                let notes = std::mem::take(&mut mate.notes);
                 // (Compared once, and all that was missing came.)
                 let all = mate.compared() && !mate.busy() && mate.differ == 0;
                 let same = if all { Some(now) } else { mate.same };
                 if let Some(c) = self.call(&address) {
                     c.same = same.or(c.same);
                 }
+                self.note(notes);
                 let fine = self.swapped(v, done);
                 self.about_names(v, now);
                 return fine;

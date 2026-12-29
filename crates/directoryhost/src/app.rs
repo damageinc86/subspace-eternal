@@ -886,7 +886,7 @@ impl App {
             let state = match (l.linked, l.same) {
                 (Linked::Same, _) => bright("the same pilots"),
                 (Linked::Busy, _) => text("catching up..."),
-                (Linked::But(n), _) => bright(format!("the same pilots but for {n}")),
+                (Linked::But(n), _) => bright(accounts::desk::but(n)),
                 (Linked::No, Some(t)) => bad(format!("away; the same {} ago", ago(t))),
                 (Linked::No, None) => bad("not reached yet"),
             };

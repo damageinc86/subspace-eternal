@@ -221,6 +221,13 @@ pub struct Mate {
     told: Option<u64>,
     /// Pilots that differ, and stay so.
     pub differ: usize,
+    /// When each had all pilots of the other for the last time, also if the last
+    /// change of some isn't taken by both.
+    pub there: Option<u64>,
+    /// At this comparing one of the two has a pilot that the other lacks.
+    lacks: bool,
+    /// Whose change wasn't taken here, and why. For the log.
+    pub notes: Vec<(Id, String)>,
     /// Time played: to be asked for; what he wants, still to go; all of his
     /// came once.
     ask_times: bool,
@@ -266,6 +273,9 @@ impl Mate {
             heard: false,
             told: None,
             differ: 0,
+            there: None,
+            lacks: false,
+            notes: Vec::new(),
             ask_times: false,
             plays: None,
             all_played: false,
@@ -449,7 +459,7 @@ impl Mate {
                 if self.told.is_some_and(|t| (t..t + REST).contains(&now)) {
                     return Ok(None);
                 }
-                (self.told, self.differ) = (Some(now), 0);
+                (self.told, self.differ, self.lacks) = (Some(now), 0, false);
                 self.heap.clear();
                 let ours = p.sums(self.kind == Kind::Equals);
                 let other = (0..=255u8).filter(|n| {
@@ -458,7 +468,11 @@ impl Mate {
                 });
                 let other: Vec<u8> = other.collect();
                 if other.is_empty() {
-                    self.same = Some(now);
+                    (self.same, self.there) = (Some(now), Some(now));
+                } else if self.compared.is_none_or(|t| now >= t + REST) {
+                    // (He tells what is in his heaps when he heard our sums. They
+                    // would come in two minutes.)
+                    self.compared = None;
                 }
                 self.coming = other.iter().copied().collect();
                 self.heard = other.is_empty();
@@ -482,7 +496,10 @@ impl Mate {
                 if last {
                     self.heard |= self.coming.remove(&heap) && self.coming.is_empty();
                     let all = std::mem::take(&mut self.heap);
+                    let ours = p.heap(heap, self.kind == Kind::Equals);
+                    self.lacks |= ours.iter().any(|o| !all.iter().any(|a| a.0 == o.0));
                     for (id, print) in all {
+                        self.lacks |= p.print(&id, self.kind == Kind::Equals).is_none();
                         let known = p.print(&id, self.kind == Kind::Equals) == Some(print)
                             || self.waits.contains(&id);
                         let barren = self.barren.get(&(id, print)).is_some_and(|t| now < *t);
@@ -491,6 +508,9 @@ impl Mate {
                             self.wants.push_back((id, print));
                             self.waits.insert(id);
                         }
+                    }
+                    if self.heard && self.coming.is_empty() && !self.lacks {
+                        self.there = Some(now);
                     }
                 }
             }
@@ -584,7 +604,19 @@ impl Mate {
                 // (That something in it isn't right is no reason to hang up:
                 // he may have it from somebody else.)
                 let news = done.as_ref().is_ok_and(|c| c.news);
-                let later = done.ok().and_then(|c| c.took.waits);
+                let took = done.ok().map(|c| c.took).unwrap_or_default();
+                let later = took.waits;
+                let why = match (later, took.why) {
+                    (Some(t), _) => Some(format!(
+                        "a change of his counts here only from {} on",
+                        crate::board::date(t)
+                    )),
+                    (_, Some(why)) => Some(format!("a change of his isn't taken here: {why}")),
+                    _ => None,
+                };
+                if let Some(why) = why.filter(|_| self.notes.len() < 100) {
+                    self.notes.push((id, why));
+                }
                 if let (Some(print), false) = (print, news) {
                     let until = later.unwrap_or(now + BARREN);
                     if self.barren.len() < MOST_HEAP {

@@ -296,7 +296,7 @@ fn how(s: &directory::Shown) -> String {
             let state = match l.linked {
                 Linked::Same => "the same pilots".into(),
                 Linked::Busy => "catching up...".into(),
-                Linked::But(n) => format!("the same pilots but for {n}"),
+                Linked::But(n) => accounts::desk::but(n),
                 Linked::No => "not reached now".into(),
             };
             let at = match &l.address[..] {

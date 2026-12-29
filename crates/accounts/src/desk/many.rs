@@ -1543,3 +1543,71 @@ fn accidents_convict_nobody() {
     assert_eq!(w.with(0, |d| d.people.len()), 5);
     assert!((0..2).all(|i| w.bad(i).is_empty()));
 }
+
+/// A change only counts at one of two directories, for a week or for good: both have
+/// all pilots, say so, and don't look busy.
+fn differs(name: &str, late: bool) {
+    let w = World::new(name, 2);
+    w.start(1, &[]);
+    let mut dave = w.pilot(1, "a", "Dave");
+    if late {
+        // 12 words count after 7 days. The new directory can't know that they passed.
+        let words = crate::lock::make_words().unwrap();
+        dave.words(&mut w.talk(1), PASSWORD, &words).unwrap();
+        w.pass(8 * 24 * 3600);
+        dave.refresh(&mut w.talk(1)).unwrap();
+    } else {
+        // Two changes long ago, at directories that didn't know of each other.
+        w.start(0, &[]);
+        for i in [1, 0] {
+            pilot::bring(&w.pc("a"), &mut dave, &mut w.talk(i)).unwrap();
+        }
+        let who = ("Dave", PASSWORD, CODE);
+        let mut lap = pilot::enter(&w.pc("b"), &mut w.talk(1), who, "").unwrap();
+        dave.change(&mut w.talk(0), PASSWORD, "eight blue whales")
+            .unwrap();
+        squad(&w, 1, &mut lap, "?squadcreate=Lions:tiger");
+        w.pass(8 * 24 * 3600);
+        w.stop(0);
+    }
+    w.stop(1);
+    w.start(0, &[]);
+    w.with(0, |d| d.begin_test());
+    w.start(1, &[0]);
+    w.in_line(&[0, 1], 2);
+    for _ in 0..30 {
+        w.second();
+    }
+    let mut busy = 0;
+    for _ in 0..400 {
+        w.second();
+        let now = w.now();
+        for i in 0..2 {
+            let l = w.with(i, |d| d.links_shown(now)[0].linked);
+            busy += usize::from(l != links::Linked::But(1));
+            assert!(w.with(i, |d| d.network(now)).unwrap().health.same, "at {i}");
+        }
+    }
+    assert!(busy < 40, "{busy}");
+    let said = |i| {
+        w.with(i, |d| {
+            let all = d
+                .log
+                .iter()
+                .filter(|l| l.contains("pilot \"Dave\": a change of his"));
+            all.count()
+        })
+    };
+    assert!(said(0) + said(1) > 0);
+    assert!(w.bad(0).is_empty() && w.bad(1).is_empty());
+}
+
+#[test]
+fn a_change_that_waits_is_no_trouble() {
+    differs("waits", true);
+}
+
+#[test]
+fn a_change_in_two_places_is_no_trouble() {
+    differs("fork", false);
+}

@@ -809,10 +809,14 @@ impl People {
             .filter(|n| n.0.starts_with(&start))
             .collect();
         all.sort();
-        (all.into_iter().take(most))
-            .filter_map(|n| n.1.first())
-            .copied()
-            .collect()
+        // (Two may have one name, where groups joined.)
+        let mut out: Vec<Id> = Vec::new();
+        for id in all.into_iter().flat_map(|n| n.1) {
+            if out.len() < most && !out.contains(id) {
+                out.push(*id);
+            }
+        }
+        out
     }
 
     pub fn ids(&self) -> impl Iterator<Item = &Id> {

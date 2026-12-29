@@ -33,7 +33,7 @@ pub mod cluster;
 mod links;
 pub mod watch;
 pub use cluster::Order;
-pub use links::{Connect, Linked, Shown as LinkShown};
+pub use links::{but, Connect, Linked, Shown as LinkShown};
 
 const MINUTE: u64 = 60;
 /// Time played is told so long after it changed.
@@ -878,6 +878,8 @@ impl Desk {
                     return true;
                 }
                 let done = mate.hear(&b, &mut self.people, now);
+                let notes = std::mem::take(&mut mate.notes);
+                self.note(notes);
                 let fine = self.swapped(v, done);
                 self.about_names(v, now);
                 return fine;
