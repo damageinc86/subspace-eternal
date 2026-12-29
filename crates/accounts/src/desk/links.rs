@@ -4,7 +4,7 @@
 
 use super::{low, Desk, Naming, Visitor, JUNK};
 use crate::board::Books;
-use crate::far::Far;
+use crate::far::{Body, Far};
 use crate::people::{has_name, Word};
 use crate::say::{prove_directory, proven_directory, Card, Say, Tell, MOST_KNOWN};
 use crate::story::Told;
@@ -23,6 +23,8 @@ pub type Connect = Box<dyn FnMut(&str, bool) -> Result<Box<dyn Link>, String> + 
 /// Seconds until an address is called again, at first and at most.
 const AGAIN: u64 = 5;
 const LONGEST: u64 = 300;
+/// For one that was there already, or whose address the owner typed.
+const LONGEST_KNOWN: u64 = 60;
 /// An address that leads to ourselves.
 const OURSELVES: u64 = 3600;
 /// Somebody called has to say who he is.
@@ -36,6 +38,8 @@ const COPIED: &str = "One of the two folders is a copy of the other. On the comp
 const STAMP: u64 = 60;
 /// For the others' answers about a name.
 const NAMES: u64 = 3;
+/// For the one that leads.
+const LEADER: u64 = 10;
 /// Clocks further apart than this are wrong.
 const APART: u64 = 3600;
 
@@ -53,8 +57,9 @@ pub struct Peer {
 }
 
 impl Peer {
-    pub(super) fn is(&self, key: &Id) -> bool {
-        self.key == Some(*key)
+    /// None until it said who it is.
+    pub(super) fn key(&self) -> Option<Id> {
+        self.key
     }
 
     pub fn we_called(&self) -> bool {
@@ -94,11 +99,6 @@ impl Ways {
             number: now.saturating_mul(1_000_000),
             all: HashMap::new(),
         }
-    }
-
-    /// When something of this directory came last.
-    pub(super) fn heard(&self, origin: &Id) -> Option<u64> {
-        self.all.get(origin).map(|w| w.at)
     }
 
     /// Whether it is the first time that we hear this.
@@ -335,7 +335,11 @@ impl Call {
     fn failed(&mut self, why: &str, now: u64) {
         why.clone_into(&mut self.why);
         self.again = now + self.wait;
-        self.wait = (self.wait * 2).min(LONGEST);
+        let longest = match self.typed || self.reached {
+            true => LONGEST_KNOWN,
+            false => LONGEST,
+        };
+        self.wait = (self.wait * 2).min(longest);
     }
 }
 
@@ -657,7 +661,7 @@ impl Desk {
         };
         let by_key = |c2: &Call| c2.typed && c2.key == Some(c.key);
         let chosen = called.as_ref().is_some_and(typed) || self.links.calls.iter().any(by_key);
-        if let Err(why) = self.meet_network(&c, chosen) {
+        if let Err(why) = self.meet_network(&c, chosen, now) {
             if let Some(call) = called.as_ref().and_then(|a| self.call(a)) {
                 (call.key, call.name) = (Some(c.key), c.name);
             }
@@ -756,12 +760,42 @@ impl Desk {
         }
     }
 
+    /// Again after a moment, as long as it doesn't answer: the line to it may just
+    /// be coming.
+    pub(super) fn ask_leader(&mut self, n: &mut Naming, now: u64) {
+        if now < n.again {
+            return;
+        }
+        n.again = now + 2;
+        if let Ok(Some(leader)) = self.names_come_from(now) {
+            let b = Body::MayName {
+                number: n.number,
+                pilot: n.steps[0].signed.pilot,
+                name: n.name.clone(),
+            };
+            self.board.to_far.push((Some(leader), b));
+        }
+    }
+
     /// Does any of the others know this name, or gives it out just now?
     pub(super) fn ask_for_name(&mut self, n: &mut Naming, now: u64) {
         let id = n.steps[0].signed.pilot;
         self.links.asks = self.links.asks.wrapping_add(1);
         n.number = self.links.asks;
         n.until = now + NAMES;
+        match self.names_come_from(now) {
+            Ok(None) => {}
+            // (It knows all names, and those it promised just now.)
+            Ok(Some(_)) => {
+                (n.until, n.asks_leader) = (now + LEADER, true);
+                self.ask_leader(n, now);
+                return;
+            }
+            Err(why) => {
+                (n.until, n.refused) = (now, Some(why));
+                return;
+            }
+        }
         for v in &mut self.visitors {
             let peer = v.peer.is_some();
             if let Some(m) = v.mate.as_mut().filter(|_| peer) {
@@ -788,6 +822,7 @@ impl Desk {
         }
         self.people.near.insert(self.key.id(), 3);
         self.links.copied = None;
+        self.cluster.start = 0;
         for c in &mut self.links.calls {
             c.again = 0;
         }
@@ -836,7 +871,13 @@ impl Desk {
 
     /// To its goal, or to everybody but where it came from.
     pub(super) fn pass_on(&mut self, f: &Far, from: u64) {
-        let way = f.to.map(|to| self.far.all.get(&to).map_or(0, |w| w.line));
+        // (Nothing came from there yet, or that line is gone: by all of them.)
+        let way = f.to.and_then(|to| self.far.all.get(&to)).map(|w| w.line);
+        let way = way.filter(|w| {
+            self.visitors
+                .iter()
+                .any(|v| v.number == *w && v.peer.is_some())
+        });
         for v in &mut self.visitors {
             let goes = match way {
                 Some(w) => v.number == w,
@@ -866,7 +907,7 @@ impl Desk {
             if !self.far.is_new(&f, line, now) {
                 continue;
             }
-            if f.to.is_none_or(|t| t == me) {
+            if f.to.is_none_or(|t| t == me) && !self.hear_leading(f.origin, &body, now) {
                 let b = Books {
                     people: &self.people,
                     key: me,
@@ -884,7 +925,7 @@ impl Desk {
         let Some(m) = &mut v.mate else { return };
         let far = std::mem::take(&mut m.far);
         self.hear_far(v, far, now);
-        self.hear_network(v);
+        self.hear_network(v, now);
         let Some(m) = &mut v.mate else { return };
         let chosen = m.is_chosen();
         let lodges = match v.peer {

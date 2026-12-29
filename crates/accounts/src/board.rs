@@ -1566,6 +1566,9 @@ impl Board {
     /// What the directory `by` says.
     pub fn hear_far(&mut self, by: Id, body: Body, b: &Books, now: u64) {
         match body {
+            // (Of the network: [`crate::desk`].)
+            Body::Pulse { .. } | Body::MayName { .. } | Body::Named { .. } | Body::First { .. } => {
+            }
             Body::On {
                 pilot,
                 there,

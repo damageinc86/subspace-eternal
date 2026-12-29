@@ -31,6 +31,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub mod cluster;
 mod links;
+pub use cluster::Order;
 pub use links::{Connect, Linked, Shown as LinkShown};
 
 const MINUTE: u64 = 60;
@@ -175,8 +176,8 @@ struct Visitor {
     /// With a directory: what zones say.
     exchange: Exchange,
     peer: Option<links::Peer>,
-    /// Our network as he has it: which one, and how long its line is.
-    network: Option<(Id, usize)>,
+    /// Our network as he has it: which one, and its last entry.
+    network: Option<(Id, crate::book::Hash)>,
     link: Box<dyn Link>,
     from: IpAddr,
     /// The same, whole.
@@ -290,6 +291,12 @@ struct Naming {
     until: u64,
     /// Links that haven't answered.
     waits: HashSet<u64>,
+    /// The directory that leads hasn't answered; or it said no.
+    asks_leader: bool,
+    again: u64,
+    refused: Option<&'static str>,
+    /// Not a new pilot: one that wants another name.
+    renames: bool,
     mark: Id,
     steps: Vec<Step>,
     sealed: Sealed,
@@ -456,6 +463,8 @@ impl Desk {
         let (results, wrong) = Results::open(&dir.join("results.bin"));
         log.extend(wrong);
         let lodges = open_lodges(dir, mark, &key, &people)?;
+        let links = links::Links::open(dir, now)?;
+        let last = links.off.0;
         let (jobs, todo) = channel();
         let (tell, done) = channel();
         let old = see_to_work(&people, tell.clone())?;
@@ -464,8 +473,8 @@ impl Desk {
             .spawn(move || work(&todo, &tell, post))
             .map_err(|e| e.to_string())?;
         Ok(Desk {
-            links: links::Links::open(dir, now)?,
-            cluster: cluster::Cluster::open(dir, &people)?,
+            links,
+            cluster: cluster::Cluster::open(dir, &people, last, now)?,
             dir: dir.to_owned(),
             key,
             mark,
@@ -878,6 +887,9 @@ impl Desk {
     fn swapped(&mut self, v: &mut Visitor, done: Result<Option<Id>, String>) -> bool {
         match done {
             Ok(id) => {
+                if let Some(id) = id.filter(|id| self.people.clashes(id)) {
+                    self.say_who_is_first(&id);
+                }
                 self.news.extend(id.map(|id| (id, v.number)));
                 true
             }
@@ -1085,6 +1097,10 @@ impl Desk {
                     number: 0,
                     until: 0,
                     waits: HashSet::new(),
+                    asks_leader: false,
+                    again: 0,
+                    refused: None,
+                    renames: false,
                     mark,
                     steps,
                     sealed,
@@ -1115,6 +1131,35 @@ impl Desk {
                 work,
                 label,
             } => {
+                let names = |s: &Step| match &s.signed.deed {
+                    Deed::Rename { name, .. } => Some(name.clone()),
+                    _ => None,
+                };
+                if let Some(name) = steps.iter().find_map(names) {
+                    // (Who leads gives it out.)
+                    if steps.iter().any(|s| s.signed.pilot != id) || sealed.is_some() {
+                        return Err(JUNK.into());
+                    }
+                    self.is_free(&name)?;
+                    self.naming.push(Naming {
+                        visitor: v.number,
+                        number: 0,
+                        until: 0,
+                        waits: HashSet::new(),
+                        asks_leader: false,
+                        again: 0,
+                        refused: None,
+                        renames: true,
+                        mark: self.mark,
+                        steps,
+                        sealed: Sealed::nothing(),
+                        work,
+                        label,
+                        name,
+                        from: v.from,
+                    });
+                    return Ok(None);
+                }
                 self.act(&id, steps, sealed, work, &label, now)?;
                 Tell::Done
             }
@@ -1317,8 +1362,14 @@ impl Desk {
 
     /// Nobody else has the name.
     fn is_named(&mut self, n: Naming, now: u64) -> Result<Tell, String> {
-        self.is_free(&n.name)?;
         let id = n.steps[0].signed.pilot;
+        if !self.may_name(&id, &n.name, now) {
+            return Err(NAME_TAKEN.into());
+        }
+        if n.renames {
+            self.act(&id, n.steps, None, n.work, &n.label, now)?;
+            return Ok(Tell::Done);
+        }
         let p = Parcel {
             sealed: vec![n.sealed],
             ..Parcel::only(Told {
@@ -1343,17 +1394,23 @@ impl Desk {
         for mut n in std::mem::take(&mut self.naming) {
             if n.until == 0 {
                 self.ask_for_name(&mut n, now);
+            } else if n.asks_leader {
+                self.ask_leader(&mut n, now);
             }
             self.naming.push(n);
         }
         for i in (0..self.naming.len()).rev() {
             let n = &self.naming[i];
-            if !n.waits.is_empty() && now < n.until {
+            if (n.asks_leader || !n.waits.is_empty()) && now < n.until {
                 continue;
             }
             let n = self.naming.remove(i);
             let to = n.visitor;
-            let t = self.is_named(n, now).unwrap_or_else(Tell::No);
+            let t = match (n.refused, n.asks_leader) {
+                (Some(why), _) => Tell::No(why.into()),
+                (_, true) => Tell::No(cluster::NOBODY_LEADS.into()),
+                _ => self.is_named(n, now).unwrap_or_else(Tell::No),
+            };
             self.tell(to, &t);
         }
     }

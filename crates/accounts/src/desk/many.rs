@@ -57,6 +57,8 @@ struct World {
     all: Places,
     /// Later by so much; and stop.
     clock: Arc<Mutex<(u64, bool)>>,
+    /// How often all of them had their turn.
+    rounds: Arc<std::sync::atomic::AtomicU64>,
     letters: Arc<Mutex<Vec<(usize, String)>>>,
     dir: PathBuf,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -81,7 +83,8 @@ impl World {
         };
         let all: Places = Arc::new(Mutex::new((0..n).map(place).collect()));
         let clock = Arc::new(Mutex::new((0, false)));
-        let (a, c) = (all.clone(), clock.clone());
+        let rounds: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let (a, c, r) = (all.clone(), clock.clone(), rounds.clone());
         let thread = std::thread::spawn(move || loop {
             let (later, stop) = *c.lock().unwrap();
             if stop {
@@ -112,11 +115,13 @@ impl World {
                 let mut all = a.lock().unwrap();
                 (all[i].desk, all[i].door, all[i].new) = (Some(d), Some(door), new);
             }
+            r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             std::thread::sleep(std::time::Duration::from_millis(1));
         });
         World {
             all,
             clock,
+            rounds,
             letters: Arc::default(),
             dir,
             thread: Some(thread),
@@ -192,6 +197,14 @@ impl World {
         LATER.with(|l| l.set(l.get() + t));
     }
 
+    /// A second in which all of them could do something, however busy this computer is.
+    fn second(&self) {
+        let rounds = || self.rounds.load(std::sync::atomic::Ordering::SeqCst);
+        self.pass(1);
+        let then = rounds() + 3;
+        until(|| (rounds() >= then).then_some(()));
+    }
+
     fn talk(&self, i: usize) -> Talk {
         let l = self.all.lock().unwrap()[i].net.connect();
         match Talk::begin(Box::new(l)).unwrap() {
@@ -215,7 +228,7 @@ impl World {
     fn even(&self, which: &[usize]) {
         until(|| {
             // (Whoever waits to call again does so now.)
-            self.pass(1);
+            self.second();
             let all: Vec<_> = which
                 .iter()
                 .map(|i| self.with(*i, |d| (d.people.sums(true).clone(), d.people.len())))
@@ -297,7 +310,7 @@ fn pilots_from_before_reach_the_others_without_their_owners() {
     w.start(1, &[]);
     w.start(0, &[1]);
     until(|| {
-        w.pass(1);
+        w.second();
         (w.with(1, |d| d.people.len()) == 1).then_some(())
     });
 }
@@ -445,7 +458,7 @@ fn a_copied_folder_becomes_another_directory() {
     w.start(1, &[0]);
     // Which one is the copy only their owner knows.
     until(|| {
-        w.pass(1);
+        w.second();
         let now = w.now();
         w.with(1, |d| d.shown(now).copied).then_some(())
     });
@@ -453,6 +466,7 @@ fn a_copied_folder_becomes_another_directory() {
     let first = w.with(0, |d| d.key());
     w.with(1, |d| d.is_the_copy().unwrap());
     assert_eq!(w.with(0, |d| d.key()), first);
+    w.in_line(&[0, 1], 2);
     w.even(&[0, 1]);
     w.pilot(1, "b", "Zed");
     w.even(&[0, 1]);
@@ -695,7 +709,7 @@ fn the_first_tells_of_the_second() {
     zone.send(true, Say::Swap(sums.encode()).encode());
     w.start(1, &[0]);
     until(|| {
-        w.pass(1);
+        w.second();
         (w.talk(0).known == [address(1)]).then_some(())
     });
     until(|| match zone.poll()? {
@@ -886,7 +900,7 @@ fn whereabouts_and_time_played_are_known_everywhere() {
     // The one that counted it is gone for ever; the time isn't.
     w.even(&[0, 1, 2]);
     until(|| {
-        w.pass(1);
+        w.second();
         let there = |i| w.with(i, |d| d.people.played(&dave.id).len());
         (there(0) == 1 && there(2) == 1).then_some(())
     });
@@ -1069,7 +1083,7 @@ fn results_are_known_everywhere() {
             say(&mut zone, &Up::Offer(vec![(dave.id, s.it.arena, now)]));
         }
         n += 1;
-        w.pass(1);
+        w.second();
         match zone.poll()? {
             LinkEvent::Message(m) => match Tell::decode(&m)? {
                 Tell::Line(b) => match Down::decode(&b)? {
@@ -1096,7 +1110,7 @@ fn results_are_known_everywhere() {
     });
     for i in 0..2 {
         until(|| {
-            w.pass(1);
+            w.second();
             let t = w.talk(i).records(&dave.id).unwrap();
             (t.sheets.len() == 1 && t.games.len() == 1).then_some(())
         });
@@ -1125,7 +1139,7 @@ impl World {
     /// Until these have the same line, so long.
     fn in_line(&self, all: &[usize], n: usize) -> (String, Vec<String>, String) {
         until(|| {
-            self.pass(1);
+            self.second();
             let first = self.line(all[0]).filter(|l| l.1.len() == n)?;
             let same = |i: &usize| {
                 self.line(*i)
@@ -1157,7 +1171,7 @@ fn directories_stand_in_one_line() {
     w.pilot(2, "a", "Dave");
     w.even(&[0, 1, 2]);
     until(|| {
-        w.pass(1);
+        w.second();
         (w.line(1)?.2 == "3 directories, all the same").then_some(())
     });
     // One is gone: the others say so; it comes back to its place.
@@ -1189,7 +1203,7 @@ fn networks_stay_apart_unless_one_is_alone() {
     // A stranger points his to ours: no.
     w.with(2, |d| d.link_to(&[address(0)]));
     let why = until(|| {
-        w.pass(1);
+        w.second();
         let l = w.with(2, |d| d.links_shown(unix()));
         l.into_iter().find(|l| l.why.contains("another network"))
     });
@@ -1243,4 +1257,142 @@ fn directories_from_before_find_together() {
     w.start(1, &[0]);
     w.start(0, &[]);
     assert_eq!(w.in_line(&[0, 1], 2).1, ["D0", "D1"].map(String::from));
+}
+
+impl World {
+    /// A test network of `n`, of which each points to the first, and in which the next
+    /// one takes over after a minute.
+    fn network(&self, n: usize) {
+        self.start(0, &[]);
+        self.with(0, |d| {
+            d.begin_test();
+            d.order(cluster::Order::Wait(60));
+        });
+        self.in_line(&[0], 1);
+        for i in 1..n {
+            self.start(i, &[0]);
+            let all: Vec<usize> = (0..=i).collect();
+            self.in_line(&all, i + 1);
+        }
+    }
+
+    /// Until all of these have this line.
+    fn until_line(&self, all: &[usize], line: &[&str]) {
+        let mut last = Vec::new();
+        for _ in 0..4000 {
+            self.second();
+            last = all.iter().map(|i| self.line(*i).map(|l| l.1)).collect();
+            if last.iter().all(|l| l.as_ref().is_some_and(|l| l == line)) {
+                return;
+            }
+        }
+        panic!("{last:?}, not {line:?}");
+    }
+
+    fn stays(&self, all: &[usize], line: &[&str], seconds: u64) {
+        for _ in 0..seconds {
+            self.second();
+        }
+        for i in all {
+            assert_eq!(self.line(*i).unwrap().1, line, "at {i}");
+        }
+    }
+}
+
+/// The first one is gone: the next leads, new pilots can be made again, and when it is
+/// back it stands at the end, whatever happened meanwhile.
+#[test]
+fn the_next_in_line_takes_over() {
+    let w = World::new("next", 3);
+    w.network(3);
+    w.pilot(1, "a", "Dave");
+    w.even(&[0, 1, 2]);
+    w.stop(0);
+    // Not at once.
+    w.stays(&[1, 2], &["D0", "D1", "D2"], 30);
+    let e = make(&w.pc("b"), &mut w.talk(2), ("Zoe", PASSWORD, ""), "", None);
+    assert_eq!(e.err().unwrap(), cluster::NOBODY_LEADS);
+    // Whoever has a pilot doesn't notice.
+    pilot::enter(&w.pc("c"), &mut w.talk(2), ("Dave", PASSWORD, CODE), "").unwrap();
+    w.until_line(&[1, 2], &["D1", "D2", "D0"]);
+    w.pilot(2, "b", "Zoe");
+    // Until it met them it gives out no names: they have somebody else for that.
+    w.cut(0, true);
+    w.start(0, &[]);
+    let e = make(&w.pc("d"), &mut w.talk(0), ("Zoe", PASSWORD, ""), "", None);
+    assert_eq!(e.err().unwrap(), cluster::LOOKS_AROUND);
+    w.cut(0, false);
+    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+    w.even(&[0, 1, 2]);
+    w.stays(&[0, 1, 2], &["D1", "D2", "D0"], 200);
+    // The next one, and the one after it, at the same time.
+    w.stop(1);
+    w.stop(2);
+    w.until_line(&[0], &["D0", "D1", "D2"]);
+    w.start(2, &[0]);
+    w.start(1, &[0]);
+    w.until_line(&[0, 1, 2], &["D0", "D1", "D2"]);
+}
+
+/// Two are enough for it.
+#[test]
+fn of_two_the_other_one_leads() {
+    let w = World::new("two", 2);
+    w.network(2);
+    w.stop(0);
+    w.until_line(&[1], &["D1", "D0"]);
+    w.start(0, &[]);
+    w.until_line(&[0, 1], &["D1", "D0"]);
+    w.stays(&[0, 1], &["D1", "D0"], 200);
+}
+
+/// One that is cut off thinks that the others are gone, and leads alone. Nobody
+/// follows it, and it comes back into the line.
+#[test]
+fn who_is_cut_off_changes_nothing() {
+    let w = World::new("cut", 3);
+    w.network(3);
+    w.cut(2, true);
+    w.until_line(&[2], &["D2", "D0", "D1"]);
+    w.stays(&[0, 1], &["D0", "D1", "D2"], 60);
+    w.cut(2, false);
+    w.until_line(&[0, 1, 2], &["D0", "D1", "D2"]);
+    // The same with the first one: it was alone, the others weren't.
+    w.cut(0, true);
+    w.until_line(&[1, 2], &["D1", "D2", "D0"]);
+    w.cut(0, false);
+    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+}
+
+/// Only who leads gives out names, also for those who ask elsewhere, and at the same
+/// moment.
+#[test]
+fn names_come_from_who_leads() {
+    let w = World::new("give", 3);
+    w.network(3);
+    let mut all = Vec::new();
+    for i in 0..3 {
+        let (at, mut t) = (w.pc(&format!("n{i}")), w.talk(i));
+        let later = LATER.with(|l| l.get());
+        all.push(std::thread::spawn(move || {
+            LATER.with(|l| l.set(later));
+            make(&at, &mut t, ("Dave", PASSWORD, ""), "", None).is_ok()
+        }));
+    }
+    let won: Vec<bool> = all.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(won.iter().filter(|w| **w).count(), 1, "{won:?}");
+    w.even(&[0, 1, 2]);
+    assert_eq!(w.with(1, |d| d.people.all_named("Dave").len()), 1);
+}
+
+/// In a test network an owner says who leads, and it stays so.
+#[test]
+fn an_owner_may_say_who_leads_a_test() {
+    let w = World::new("will", 3);
+    w.network(3);
+    w.with(2, |d| d.order(cluster::Order::Lead));
+    w.until_line(&[0, 1, 2], &["D2", "D0", "D1"]);
+    w.stays(&[0, 1, 2], &["D2", "D0", "D1"], 100);
+    w.with(0, |d| d.order(cluster::Order::Lead));
+    w.until_line(&[0, 1, 2], &["D0", "D1", "D2"]);
 }

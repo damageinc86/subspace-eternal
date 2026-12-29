@@ -110,6 +110,25 @@ pub enum Body {
         until: u64,
         sig: Proof,
     },
+    /// The directory is there, and follows this one ([`crate::network`]).
+    Pulse {
+        follows: Id,
+    },
+    /// To who leads: may this pilot have this name? And the answer.
+    MayName {
+        number: u32,
+        pilot: Id,
+        name: String,
+    },
+    Named {
+        number: u32,
+        yes: bool,
+    },
+    /// Of who leads: of several with this name, this one is called so.
+    First {
+        name: String,
+        pilot: Id,
+    },
 }
 
 impl Body {
@@ -160,6 +179,14 @@ impl Body {
             } => (W(vec![7]).raw(pilot).raw(device).raw(with))
                 .u64(*until)
                 .raw(sig),
+            Body::Pulse { follows } => W(vec![8]).raw(follows),
+            Body::MayName {
+                number,
+                pilot,
+                name,
+            } => W(vec![9]).u32(*number).raw(pilot).text(name),
+            Body::Named { number, yes } => W(vec![10]).u32(*number).u8(u8::from(*yes)),
+            Body::First { name, pilot } => W(vec![11]).text(name).raw(pilot),
         }
         .0
     }
@@ -210,6 +237,20 @@ impl Body {
                 with: r.take()?,
                 until: r.u64()?,
                 sig: r.take()?,
+            },
+            8 => Body::Pulse { follows: r.take()? },
+            9 => Body::MayName {
+                number: r.u32()?,
+                pilot: r.take()?,
+                name: r.text(64)?,
+            },
+            10 => Body::Named {
+                number: r.u32()?,
+                yes: r.flag()?,
+            },
+            11 => Body::First {
+                name: r.text(64)?,
+                pilot: r.take()?,
             },
             _ => return None,
         };

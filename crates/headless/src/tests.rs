@@ -649,6 +649,15 @@ fn a_directory_begins_on_the_server() {
     says(&one, "number 1 of 2 in line");
     says(&two, "number 2 of 2 in line");
     says(&two, "2 directories, all the same");
+    says(&one, "Leads: this one.");
+    // In a test the owner may say who leads.
+    let write = |at: &Path, t: &str| {
+        std::fs::write(at.join("data/directory/directories.txt"), t).unwrap();
+    };
+    write(&two, "lead\n");
+    says(&one, "number 2 of 2 in line");
+    says(&two, "number 1 of 2 in line");
+    write(&two, "WAIT 1\n");
     // The owner throws it away on the second: that one begins a new one.
     let dir = two.join("data/directory");
     std::fs::write(dir.join("directories.txt"), "new test network\n").unwrap();

@@ -2283,3 +2283,11 @@ Done (tried in the real programs on one computer; four directories in tests):
 
 SPEAKS 9, list of zones (`net::directory`) 2, PROTOCOL still 20: directories, Zone Host and games all need this build.
 Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking over, to the end of the line, names final at once).
+
+## 2026-12-29 — One network, step 2: who leads
+
+- `accounts::network`: the line has entries for "leads now", "away for too long" and the waiting time;
+  `beside` compares two lines. `desk::cluster`: pulses, taking over, giving way, names asked of the leader
+  (far messages 8 to 11), "Orders" of an owner in a test network ([Let this one lead], [After 1 minute]; Linux
+  `lead`, `wait 1`). SPEAKS 10 between directories, list of zones 3.
+- Tried with the real programs: the first one killed, the Linux one led after a minute; back, it stood second.

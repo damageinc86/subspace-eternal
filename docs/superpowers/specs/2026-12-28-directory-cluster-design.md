@@ -76,7 +76,12 @@ in its first signature (`accounts::network`), so a real one can never be turned 
 Each step is a build of its own that the owner tests. Pilots, squads and records are kept.
 
 1. (Built 2026-12-28.) One network: its identity, "point to an existing one" first, the line, the health light.
-2. Leading, passing on, taking over, going to the end of the line; names final at once.
+2. (Built 2026-12-29.) Leading, passing on, taking over, going to the end of the line; names final at once.
+   As built: each says every 10 to 60 seconds that it is there and whom it follows. Everybody decides for himself:
+   another leader counts only if the old one can't be heard either, or follows, too; who was alone or off meanwhile
+   gives way; if both halves of a split had one, the one that stood before stays. "The next two sign" wasn't needed for
+   that. A leader that was just started gives out no names until it met another one (or its waiting time is over).
+   Away for 30 days: off the list.
 3. Signed fingerprints, proof of cheating, dropping; dated copies.
 4. A pilot code for everybody.
 5. Squad chat and channels locked.

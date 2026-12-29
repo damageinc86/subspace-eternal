@@ -5,7 +5,7 @@
 pub mod list;
 pub mod lost;
 
-use accounts::desk::Desk;
+use accounts::desk::{Desk, Order};
 use accounts::mail::Sender;
 use accounts::pilot::{unix, Found, Talk};
 use list::{Info, Keeper, List};
@@ -237,6 +237,7 @@ pub struct Running {
     look: Arc<Mutex<String>>,
     copy: Arc<AtomicBool>,
     fresh: Arc<AtomicBool>,
+    orders: Arc<Mutex<Vec<Order>>>,
     failed: Arc<Mutex<Option<String>>>,
     shown: Arc<Mutex<Shown>>,
     /// Somebody looks at it: else it is only put together now and then.
@@ -280,11 +281,14 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
 /// For a server without a window: addresses of other directories, one a line,
 /// in `directories.txt` beside the settings ("remove ..." takes one away; "this
 /// is the copy" gives a copied folder a key of its own; "new test network"
-/// puts the pilots aside and begins anew). It is deleted once read.
+/// puts the pilots aside and begins anew; in a test network "lead" makes this
+/// directory the first one, and "wait 1" lets the next one take over after a
+/// minute). It is deleted once read.
 fn written(
     dir: &Path,
     s: &mut Settings,
     (copy, fresh): (&AtomicBool, &AtomicBool),
+    orders: &Mutex<Vec<Order>>,
     log: &mut Vec<String>,
 ) -> bool {
     let at = dir.join("directories.txt");
@@ -302,6 +306,18 @@ fn written(
         }
         if l.eq_ignore_ascii_case("new test network") {
             fresh.store(true, Relaxed);
+            continue;
+        }
+        if l.eq_ignore_ascii_case("lead") {
+            held(orders).push(Order::Lead);
+            continue;
+        }
+        let wait = l.to_ascii_lowercase();
+        let wait = wait
+            .strip_prefix("wait ")
+            .and_then(|m| m.trim().parse().ok());
+        if let Some(m @ 1..=15) = wait {
+            held(orders).push(Order::Wait(m * 60));
             continue;
         }
         let gone = l.strip_prefix("remove ");
@@ -387,12 +403,13 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let look = Arc::<Mutex<String>>::default();
     let copy = Arc::<AtomicBool>::default();
     let fresh = Arc::<AtomicBool>::default();
+    let orders = Arc::<Mutex<Vec<Order>>>::default();
     let failed = Arc::<Mutex<Option<String>>>::default();
     let thread = {
         let (settings, shown, stop) = (settings.clone(), shown.clone(), stop.clone());
         let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
         let (look, failed, copy) = (look.clone(), failed.clone(), copy.clone());
-        let fresh = fresh.clone();
+        let (fresh, orders) = (fresh.clone(), orders.clone());
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
         let seen = seen.clone();
         std::thread::Builder::new()
@@ -458,6 +475,9 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                                 *held(&failed) = Some(e);
                             }
                         }
+                        for o in held(&orders).drain(..) {
+                            d.order(o);
+                        }
                         if linked.as_ref() != Some(&s.links) {
                             d.link_to(&s.links);
                             linked = Some(s.links.clone());
@@ -466,7 +486,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                     if looked.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(3)) {
                         looked = Some(Instant::now());
                         let mut s = held(&settings);
-                        if written(&dir, &mut s, (&copy, &fresh), &mut list.log) {
+                        if written(&dir, &mut s, (&copy, &fresh), &orders, &mut list.log) {
                             let _ = s.write(&dir);
                         }
                     }
@@ -507,6 +527,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         look,
         copy,
         fresh,
+        orders,
         failed,
         shown,
         seen,
@@ -554,6 +575,11 @@ impl Running {
     /// Its pilots are put aside, and a new test network begins here.
     pub fn begin_anew(&self) {
         self.fresh.store(true, Relaxed);
+    }
+
+    /// In a test network: who leads, and when the next one takes over.
+    pub fn order(&self, o: Order) {
+        held(&self.orders).push(o);
     }
 
     /// What the database couldn't do, once.

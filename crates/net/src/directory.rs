@@ -11,7 +11,7 @@ use crate::cert::{sha256, Fingerprint};
 use crate::msg::{cut, R, W};
 
 /// Raised when these messages change so that old ones can't be read.
-pub const SPEAKS: u16 = 2;
+pub const SPEAKS: u16 = 3;
 /// A directory listens here (zones use 7650 to 7699).
 pub const PORT: u16 = 7700;
 /// Zones in one message.
@@ -77,18 +77,23 @@ pub struct Health {
     pub there: u8,
     /// Those have the same pilots.
     pub same: bool,
+    /// One of them leads: new names can be given out.
+    pub leads: bool,
 }
 
 impl Health {
     /// Nothing is lost if one directory is.
     pub fn is_good(&self) -> bool {
-        self.there >= 2 && self.there == self.all && self.same
+        self.there >= 2 && self.there == self.all && self.same && self.leads
     }
 
     pub fn text(&self) -> String {
         match (self.there, self.all) {
             (_, 0 | 1) => "only 1 directory!".into(),
             (1, all) => format!("only 1 of {all} directories is there!"),
+            (_, all) if !self.leads => {
+                format!("the first of {all} directories is gone, the next one takes over soon")
+            }
             (n, all) if n < all => format!("{n} of {all} directories are there"),
             (_, all) if self.same => format!("{all} directories, all the same"),
             (_, all) => format!("{all} directories, catching up"),
@@ -97,7 +102,8 @@ impl Health {
 
     fn write(&self, w: W) -> W {
         let w = w.raw(&self.network).u8(u8::from(self.test));
-        w.u8(self.all).u8(self.there).u8(u8::from(self.same))
+        let w = w.u8(self.all).u8(self.there);
+        w.u8(u8::from(self.same)).u8(u8::from(self.leads))
     }
 
     fn read(r: &mut R) -> Option<Health> {
@@ -107,6 +113,7 @@ impl Health {
             all: r.u8()?,
             there: r.u8()?,
             same: r.flag()?,
+            leads: r.flag()?,
         })
     }
 }
@@ -375,6 +382,7 @@ mod tests {
                     all: 3,
                     there: 2,
                     same: true,
+                    leads: true,
                 }),
                 zones: vec![
                     Listed {

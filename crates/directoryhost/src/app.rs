@@ -1,7 +1,7 @@
 //! What Directory Host shows and does, without drawing anything
 //! ([`look::panel`] does).
 
-use accounts::desk::Linked;
+use accounts::desk::{Linked, Order};
 use accounts::mail::{Sender, GMAIL};
 use directory::{lost, Pilots, Running, Settings, Shown, MOST_LINKS};
 use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
@@ -68,6 +68,8 @@ pub enum Hit {
     /// This folder was copied from the other's.
     IsCopy,
     Anew,
+    Lead,
+    Wait(u32),
     AboutLinks,
     /// Our pilots and those there: all together, or ours aside.
     Join(bool),
@@ -612,6 +614,8 @@ impl App {
                 self.change(|s| s.pilots = Pilots::Here);
             }
             Hit::Anew => self.ask = Some(Ask::Anew),
+            Hit::Lead => self.order(Order::Lead),
+            Hit::Wait(s) => self.order(Order::Wait(s)),
             Hit::Database(false) => self.ask = Some(Ask::NoPilots),
             Hit::Gmail => self.change_mail(|m| {
                 m.server = GMAIL.0.into();
@@ -764,6 +768,14 @@ impl App {
         self.page = Page::Pilots;
     }
 
+    /// (Test networks only.)
+    fn order(&mut self, o: Order) {
+        if let Some(r) = &self.running {
+            event(format_args!("directory: its owner wants {o:?}"));
+            r.order(o);
+        }
+    }
+
     /// The network it belongs to, and the line of its directories.
     fn network(&self, p: &accounts::desk::Shown) -> Vec<Line> {
         let label = |t: &str| Line::from(grey(format!("{t:<18}")));
@@ -786,6 +798,24 @@ impl App {
             true => bright(health),
             false => bad(health),
         }));
+        let (who, good) = n.who_leads();
+        let who = label("Leads:").and(if good { bright(who) } else { bad(who) });
+        let (here, first) = (n.line.iter().any(|m| m.here), n.line.first());
+        let first = first.is_some_and(|m| m.here);
+        out.push(match n.test && here && !first {
+            true => who.end(button("[Let this one lead]", Hit::Lead)),
+            false => who,
+        });
+        let wait = match n.wait / 60 {
+            1 => "after 1 minute".into(),
+            m => format!("after {m} minutes"),
+        };
+        let wait = label("Next takes over:").and(text(wait));
+        out.push(match (n.test && first, n.wait) {
+            (true, 0..=60) => wait.end(button("[After 15 minutes]", Hit::Wait(900))),
+            (true, _) => wait.end(button("[After 1 minute]", Hit::Wait(60))),
+            _ => wait,
+        });
         for (i, m) in n.line.iter().enumerate() {
             let name = format!("  {:>2}. {:<32} ", i + 1, m.name);
             out.push(Line::from(text(name)).and(match (m.here, m.there) {
@@ -794,7 +824,7 @@ impl App {
                 _ => bad("not there"),
             }));
         }
-        if !n.line.iter().any(|m| m.here) {
+        if !here {
             out.push(Line::from(grey(
                 "  This one gets its place in the line as soon as the first one is reached.",
             )));

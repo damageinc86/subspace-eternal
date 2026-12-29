@@ -34,6 +34,19 @@ fn sealed_words(pilot: &Id, s: &Secret) -> Vec<u8> {
 }
 
 impl Sealed {
+    /// Where none is needed.
+    pub(crate) fn nothing() -> Sealed {
+        Sealed {
+            master: [0; 32],
+            secret: Secret {
+                upload: Vec::new(),
+                locked: Vec::new(),
+                coded: false,
+            },
+            sig: [0; 64],
+        }
+    }
+
     /// That there is one, but not what is in it.
     pub fn husk(&self) -> Sealed {
         Sealed {
@@ -305,6 +318,8 @@ pub struct People {
     /// The group whose names go before others' here: of our directory now.
     /// (One that was replaced has no say; owner, 2026-12-28.)
     pub home: Option<Id>,
+    /// Of several with one name, whose it is, as the directory that leads said.
+    first: HashMap<String, Id>,
     /// Groups of which somebody is here.
     marks: std::collections::HashSet<Id>,
 }
@@ -383,6 +398,7 @@ impl People {
             doubt: false,
             near: HashMap::new(),
             home: None,
+            first: HashMap::new(),
             marks: Default::default(),
         }
     }
@@ -618,6 +634,13 @@ impl People {
         self.all.get(id).map_or(&[], |o| &o.sealed)
     }
 
+    /// This one is called so, of several (while this program runs).
+    pub fn prefer(&mut self, name: &str, id: &Id) {
+        if self.first.len() < 10_000 {
+            self.first.insert(low(name), *id);
+        }
+    }
+
     /// Whether anybody here was made in this group.
     pub fn has_of(&self, mark: &Id) -> bool {
         self.marks.contains(mark)
@@ -628,14 +651,18 @@ impl People {
     fn called(&self, name: &str) -> impl Iterator<Item = &Id> {
         let name = low(name);
         let all = self.names.get(&name).into_iter().flatten();
-        let now = move |id: &&Id| {
+        let now = |id: &&Id| {
             let o = self.all.get(*id);
             o.is_some_and(|o| low(&o.story.face().name) == name)
         };
         let mut all: Vec<&Id> = all.filter(now).collect();
         if all.len() > 1 {
             // (The order stays among equals.)
-            all.sort_by_key(|id| self.home != self.all.get(*id).map(|o| o.story.mark));
+            let first = self.first.get(&name);
+            all.sort_by_key(|id| {
+                let ours = self.home == self.all.get(*id).map(|o| o.story.mark);
+                (first != Some(*id), !ours)
+            });
         }
         all.into_iter()
     }

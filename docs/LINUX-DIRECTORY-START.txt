@@ -44,6 +44,12 @@ TO THROW A TEST NETWORK AWAY AND BEGIN A NEW ONE
 Its pilots are put aside, in a folder "pilots-old". Players' games bring their
 own pilots along again.
 
+WHO LEADS A TEST NETWORK (in a real one nobody decides that)
+      echo "lead" > data/directory/directories.txt
+makes this directory the first one. On the one that leads
+      echo "wait 1" > data/directory/directories.txt
+lets the next one take over after 1 minute instead of 15, when it is gone.
+
 TO STOP IT
       sh stop.sh
 
