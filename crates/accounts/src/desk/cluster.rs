@@ -15,7 +15,7 @@ use net::directory::Health;
 use net::msg::{R, W};
 use net::player::Id;
 use net::veil::{self, Lock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "network.bin";
@@ -90,6 +90,8 @@ pub struct Cluster {
     /// Lines of ours that went on in another way.
     parted: Vec<Network>,
     orders: Vec<Order>,
+    /// Not to be followed ([`super::watch`]).
+    bad: HashSet<Id>,
     /// New names we promised, to whom, and when.
     promised: HashMap<String, (Id, u64)>,
 }
@@ -115,6 +117,23 @@ pub struct InLine {
     /// This very directory.
     pub here: bool,
     pub there: bool,
+    /// Nobody follows it: it said two different things, or left something out.
+    pub bad: Option<Bad>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bad {
+    TwoFaced,
+    Ignores,
+}
+
+impl Bad {
+    pub fn text(self) -> &'static str {
+        match self {
+            Bad::TwoFaced => "dropped: it said two different things",
+            Bad::Ignores => "not followed: it leaves things out",
+        }
+    }
 }
 
 /// How often each says that it is there, by how long is waited.
@@ -178,6 +197,7 @@ impl Cluster {
             lone: vec![(last, start)],
             parted: Vec::new(),
             orders: Vec::new(),
+            bad: HashSet::new(),
             promised: HashMap::new(),
         })
     }
@@ -196,6 +216,7 @@ impl Cluster {
     /// Heard of, a moment ago.
     fn is_there(&self, k: &Id, now: u64) -> bool {
         let t = self.seen.get(k).filter(|t| **t >= self.start);
+        let t = t.filter(|_| !self.bad.contains(k));
         t.is_some_and(|t| now < t + 3 * beat(self.wait()))
     }
 
@@ -214,6 +235,9 @@ impl Cluster {
 
     /// So long nobody heard of it, as far as we can say.
     fn silent(&self, k: &Id, now: u64) -> u64 {
+        if self.bad.contains(k) {
+            return u64::MAX;
+        }
         let t = self.seen.get(k).copied().unwrap_or(0).max(self.start);
         match self.start {
             0 => 0,
@@ -224,6 +248,9 @@ impl Cluster {
     /// Does this one say that it leads itself, now?
     fn insists(&self, k: &Id, now: u64) -> Option<u64> {
         let p = self.pulses.get(k).filter(|p| p.follows == *k)?;
+        if self.bad.contains(k) {
+            return None;
+        }
         (now < p.at + 3 * beat(self.wait())).then(|| now.saturating_sub(p.insists))
     }
 
@@ -235,6 +262,9 @@ impl Cluster {
             Beside::New => return true,
             Beside::Parted(p) => p,
         };
+        if self.bad.contains(&p.theirs) {
+            return false;
+        }
         // (Test networks: what an owner said last.)
         if ours.willed() != theirs.willed() {
             return theirs.willed() > ours.willed();
@@ -247,7 +277,10 @@ impl Cluster {
                 from.saturating_sub(slack) <= p.since && p.since <= to + slack
             };
             if !p.theirs_is_older {
-                return self.lone.iter().any(lone);
+                // Or nobody follows us any more, whatever they have against us.
+                let left = self.is_left_by_all(me, now);
+                let stays = self.insists(&p.theirs, now).is_some_and(|t| t >= 3 * beat);
+                return self.lone.iter().any(lone) || left && stays;
             }
             // It stood before us. (Not at once: it may be just back, and about to
             // give way itself.)
@@ -268,7 +301,33 @@ impl Cluster {
         // Ours is gone, or follows somebody else, too; and that one leads right now.
         let follows = follows.is_some_and(|f| f != p.ours);
         let gone = self.silent(&p.ours, now) >= 3 * beat;
-        (follows || gone) && self.insists(&p.theirs, now).is_some()
+        let seconded = self.is_seconded(ours, &p.theirs, me, now);
+        (follows || gone || seconded) && self.insists(&p.theirs, now).is_some()
+    }
+
+    /// Whom each follows, of those that are there.
+    fn follows(&self, k: &Id, now: u64) -> Option<Id> {
+        let p = self.pulses.get(k)?;
+        (now < p.at + 3 * beat(self.wait())).then_some(p.follows)
+    }
+
+    fn is_left_by_all(&self, me: &Id, now: u64) -> bool {
+        let n = self.now.iter().flat_map(|n| n.members());
+        let mut all = n
+            .filter(|m| m.key != *me)
+            .map(|m| self.follows(&m.key, now));
+        let mut all = all.by_ref().flatten().peekable();
+        all.peek().is_some() && all.all(|f| f != *me)
+    }
+
+    /// Both that stand next behind our leader follow that one. (If we are one of
+    /// them, it is ours to say.)
+    fn is_seconded(&self, ours: &Network, by: &Id, me: &Id, now: u64) -> bool {
+        let next = ours.members().iter().skip(1).take(2);
+        let next: Vec<Id> = next.map(|m| m.key).collect();
+        next.len() == 2
+            && !next.contains(me)
+            && next.iter().all(|k| self.follows(k, now) == Some(*by))
     }
 }
 
@@ -380,6 +439,9 @@ impl Desk {
         if self.cluster.start == 0 {
             self.cluster.start = now;
         }
+        let all = self.cluster.now.iter().flat_map(|n| n.members());
+        let all = all.map(|m| m.key).filter(|k| self.watch.is_bad(k, now));
+        self.cluster.bad = all.collect();
         self.see_who_is_there(now);
         for n in std::mem::take(&mut self.cluster.parted) {
             self.compare(n, now);
@@ -473,7 +535,10 @@ impl Desk {
         let mut news = false;
         let mut on = Vec::new();
         for (w, from) in std::mem::take(&mut c.todo) {
-            if w.network != n.id() || n.is_called(&w.key) == Some(&w.name[..]) {
+            if self.watch.is_dropped(&w.key)
+                || w.network != n.id()
+                || n.is_called(&w.key) == Some(&w.name[..])
+            {
                 continue;
             }
             if leads {
@@ -494,7 +559,8 @@ impl Desk {
             for m in n.members().to_vec() {
                 // (Not heard of since we listen: then it isn't there.)
                 let last = *c.seen.entry(m.key).or_insert(c.start.saturating_sub(1));
-                if m.key != me && now >= last.saturating_add(AWAY) {
+                let out = self.watch.is_dropped(&m.key) || now >= last.saturating_add(AWAY);
+                if m.key != me && out {
                     news |= n.write_down(&self.key, What::Gone(m.key), now);
                 }
             }
@@ -572,6 +638,9 @@ impl Desk {
                 if let Some(n) = all.next() {
                     (n.asks_leader, n.until) = (false, now);
                     n.refused = (!yes).then_some(super::NAME_TAKEN);
+                }
+                if leads {
+                    self.leader_answers(by, true, now);
                 }
             }
             Body::First { name, pilot } => {
@@ -684,6 +753,10 @@ impl Desk {
                     name: m.name.clone(),
                     here,
                     there,
+                    bad: match self.watch.is_dropped(&m.key) {
+                        true => Some(Bad::TwoFaced),
+                        false => self.watch.is_bad(&m.key, now).then_some(Bad::Ignores),
+                    },
                 }
             })
             .collect();

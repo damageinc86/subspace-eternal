@@ -50,6 +50,11 @@ makes this directory the first one. On the one that leads
       echo "wait 1" > data/directory/directories.txt
 lets the next one take over after 1 minute instead of 15, when it is gone.
 
+COPIES
+The folder data/directory/copies has a copy of each of the last seven days, and one
+of each of the four weeks before. Only if a fault in the program damaged the pilots:
+      echo "go back to 2026-12-28" > data/directory/directories.txt
+
 TO STOP IT
       sh stop.sh
 

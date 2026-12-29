@@ -547,6 +547,10 @@ impl Desk {
                 let Some(mate) = &mut v.mate else {
                     return false;
                 };
+                #[cfg(test)]
+                if self.watch.deaf && b.first() == Some(&4) {
+                    return true;
+                }
                 let done = mate.hear(&b, &mut self.people, now);
                 // (Compared once, and all that was missing came.)
                 let all = mate.compared() && !mate.busy() && mate.differ == 0;
@@ -635,6 +639,10 @@ impl Desk {
             }
             return Err(COPIED.into());
         }
+        if self.watch.is_dropped(&c.key) {
+            self.show_it_out(v, &c.key);
+            return Err(super::watch::TWO_FACED.into());
+        }
         // Two lines between the same two: that of the smaller key stays.
         let ours = self.key.id();
         let old = self.visitors.iter_mut().find(|x| {
@@ -706,6 +714,7 @@ impl Desk {
             since: now,
             far: (now, 0),
         });
+        self.show_papers(v);
         // (He is to know who is here.)
         self.board.announce(now);
         self.log.push(format!(
@@ -823,6 +832,7 @@ impl Desk {
         self.people.near.insert(self.key.id(), 3);
         self.links.copied = None;
         self.cluster.start = 0;
+        self.watch.begin_anew();
         for c in &mut self.links.calls {
             c.again = 0;
         }
@@ -903,7 +913,21 @@ impl Desk {
             if f.origin == me {
                 continue;
             }
+            if self.watch.is_dropped(&f.origin) {
+                continue;
+            }
             let Some(body) = f.body() else { continue };
+            // (Before those are left out that came already: two with one number is
+            // what a cheat would send.)
+            match &body {
+                Body::Sum(s) => self.hear_sum(&f, s, now),
+                Body::Proof(a, b) => {
+                    // (It goes on in our own hand, if it was news.)
+                    self.convict((a.clone(), b.clone()));
+                    continue;
+                }
+                _ => {}
+            }
             if !self.far.is_new(&f, line, now) {
                 continue;
             }

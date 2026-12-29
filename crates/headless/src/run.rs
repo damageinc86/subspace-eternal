@@ -284,6 +284,14 @@ fn how(s: &directory::Shown) -> String {
             }
             None => "\nIn no network yet: it waits for the other directory.".into(),
         };
+        for m in p.network.iter().flat_map(|n| &n.line) {
+            if let Some(b) = m.bad {
+                out += &format!("\n\"{}\": {}", m.name, b.text());
+                if m.here {
+                    out += " (Was the folder copied? Then write \"this is the copy\" to directories.txt.)";
+                }
+            }
+        }
         for l in &p.links {
             let state = match l.linked {
                 Linked::Same => "the same pilots".into(),

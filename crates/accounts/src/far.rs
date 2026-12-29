@@ -6,6 +6,7 @@
 //! locked with that name; letters are locked for their reader anyway, and go
 //! only where he is.
 
+use crate::desk::watch::Sum;
 use crate::talk::{LetterId, There, LONGEST_CHANNEL, MOST_TEXT};
 use net::cert::{sha256, Fingerprint};
 use net::msg::{cut, R, W};
@@ -129,6 +130,10 @@ pub enum Body {
         name: String,
         pilot: Id,
     },
+    /// Of who leads, every minute.
+    Sum(Box<Sum>),
+    /// Two of those that can't both be true ([`crate::desk::watch`]).
+    Proof(Vec<u8>, Vec<u8>),
 }
 
 impl Body {
@@ -187,6 +192,8 @@ impl Body {
             } => W(vec![9]).u32(*number).raw(pilot).text(name),
             Body::Named { number, yes } => W(vec![10]).u32(*number).u8(u8::from(*yes)),
             Body::First { name, pilot } => W(vec![11]).text(name).raw(pilot),
+            Body::Sum(s) => s.write(W(vec![12])),
+            Body::Proof(a, b) => W(vec![13]).bytes(a).bytes(b),
         }
         .0
     }
@@ -252,6 +259,8 @@ impl Body {
                 name: r.text(64)?,
                 pilot: r.take()?,
             },
+            12 => Body::Sum(Box::new(Sum::read(&mut r)?)),
+            13 => Body::Proof(r.bytes(10_000)?, r.bytes(10_000)?),
             _ => return None,
         };
         r.0.is_empty().then_some(b)

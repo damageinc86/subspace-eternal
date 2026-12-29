@@ -703,6 +703,12 @@ fn an_old_pilot_gets_his_code_on_one_of_two_computers() {
     veil::write(&left, Lock::default(), b"K7QF-29XM").unwrap();
     let mut lap = crate::pilot::enter(&w.pc("lap"), &mut w.talk(), who, "").unwrap();
     assert!(lap.code().is_empty() && !lap.code_is_unknown());
+    // The same password, but nobody opens his lock with that alone any more.
+    pc.get_code(&mut w.talk(), PASSWORD).unwrap();
+    assert_eq!(pc.code(), "TEST-C0DE");
+    let e = crate::pilot::enter(&w.pc("thief"), &mut w.talk(), who, "").err();
+    assert!(e.unwrap().contains("pilot code"));
+    pc.get_code(&mut w.talk(), PASSWORD).unwrap();
     let (b, c) = ("eight blue tigers", "nine pink tigers");
     pc.change(&mut w.talk(), PASSWORD, b).unwrap();
     assert_eq!(pc.code(), "TEST-C0DE");

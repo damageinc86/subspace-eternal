@@ -3250,6 +3250,7 @@ mod tests {
         for v in [
             View::All,
             View::Words(which),
+            View::Coded(which),
             View::Email(which),
             View::ByWords(known),
         ] {

@@ -1,6 +1,7 @@
 //! What Directory Host shows and does, without drawing anything
 //! ([`look::panel`] does).
 
+use accounts::desk::cluster::{Bad, InLine};
 use accounts::desk::{Linked, Order};
 use accounts::mail::{Sender, GMAIL};
 use directory::{lost, Pilots, Running, Settings, Shown, MOST_LINKS};
@@ -70,6 +71,9 @@ pub enum Hit {
     Anew,
     Lead,
     Wait(u32),
+    /// Dated copies; and take that one.
+    Copies,
+    Back(usize),
     AboutLinks,
     /// Our pilots and those there: all together, or ours aside.
     Join(bool),
@@ -103,6 +107,9 @@ pub enum Ask {
     /// New pilots, apart from all others?
     NewPilots,
     Anew,
+    /// Of these days.
+    Copies(Vec<String>),
+    Back(String),
     /// The directory there has other pilots than ours.
     Link(String),
     Unlink(String),
@@ -614,6 +621,23 @@ impl App {
                 self.change(|s| s.pilots = Pilots::Here);
             }
             Hit::Anew => self.ask = Some(Ask::Anew),
+            Hit::Copies => {
+                let all = directory::copies::all(&self.dir());
+                self.ask = Some(match all.is_empty() {
+                    false => Ask::Copies(all),
+                    true => Ask::Note {
+                        title: "Copies of the pilots".into(),
+                        text: "There is none yet: the first one is made when this directory ran for a few \
+                               minutes, then one a day."
+                            .into(),
+                    },
+                });
+            }
+            Hit::Back(i) => {
+                if let Some(Ask::Copies(all)) = self.ask.take() {
+                    self.ask = all.get(i).cloned().map(Ask::Back);
+                }
+            }
             Hit::Lead => self.order(Order::Lead),
             Hit::Wait(s) => self.order(Order::Wait(s)),
             Hit::Database(false) => self.ask = Some(Ask::NoPilots),
@@ -694,6 +718,13 @@ impl App {
                         event("directory: a new test network, as the owner wants");
                     }
                 }
+                Some(Ask::Back(day)) => {
+                    if let Some(r) = &self.running {
+                        event(format_args!("directory: back to the pilots of {day}"));
+                        r.go_back(&day);
+                    }
+                }
+                Some(Ask::Copies(_)) => {}
                 Some(Ask::IsCopy) => {
                     if let Some(r) = &self.running {
                         r.is_the_copy();
@@ -818,11 +849,22 @@ impl App {
         });
         for (i, m) in n.line.iter().enumerate() {
             let name = format!("  {:>2}. {:<32} ", i + 1, m.name);
-            out.push(Line::from(text(name)).and(match (m.here, m.there) {
-                (true, _) => grey("this one"),
-                (_, true) => bright("there"),
+            out.push(Line::from(text(name)).and(match (m.bad, m.here, m.there) {
+                (Some(b), ..) => bad(b.text()),
+                (_, true, _) => grey("this one"),
+                (_, _, true) => bright("there"),
                 _ => bad("not there"),
             }));
+        }
+        let dropped = |m: &InLine| m.here && m.bad == Some(Bad::TwoFaced);
+        if n.line.iter().any(dropped) {
+            out.push(Line::from(bad(
+                "  The others don't take this directory any more: two different papers have its signature.",
+            )));
+            out.push(
+                Line::from(grey("  Was its folder copied to a second computer?  "))
+                    .and(button("[Begin again as a new directory]", Hit::IsCopy)),
+            );
         }
         if !here {
             out.push(Line::from(grey(
@@ -1091,7 +1133,11 @@ impl App {
             out.push(Line::from(grey("Start the directory to use it.")));
             return out;
         };
-        out.push(label("Pilots:").and(text(p.pilots.to_string())));
+        out.push(
+            label("Pilots:")
+                .and(text(p.pilots.to_string()))
+                .end(button("[Copies...]", Hit::Copies)),
+        );
         if let Some(t) = &p.trouble {
             out.push(Line::from(bad(t.clone())));
         }
@@ -1336,6 +1382,26 @@ impl Pages for App {
                     .into(),
                 yes_no(),
             ),
+            Ask::Copies(all) => (
+                "Copies of the pilots",
+                "This directory keeps a copy of each of the last seven days, and one of each of the four \
+                 weeks before. They are only for the case that the pilots here are damaged by a fault \
+                 in the program.\n\nWhich day do you want to go back to?"
+                    .into(),
+                (all.iter().enumerate())
+                    .map(|(i, day)| (format!("[{day}]"), Hit::Back(i)))
+                    .chain([("[Cancel]".to_owned(), Hit::No)])
+                    .collect(),
+            ),
+            Ask::Back(day) => (
+                "Go back to that day?",
+                format!(
+                    "The pilots here are as on {day} then. Those of now are put aside, in a folder \
+                     \"pilots-old\", not deleted. Whatever other directories know that is newer comes \
+                     back by itself, and players' games bring their own pilots.\n\nGo back to {day}?"
+                ),
+                yes_no(),
+            ),
             Ask::Link(at) => (
                 "This computer has pilots already",
                 format!(
@@ -1352,10 +1418,10 @@ impl Pages for App {
                 ],
             ),
             Ask::IsCopy => (
-                "Is this the copy?",
-                "Press [Yes] on the computer the folder was copied TO, not on the one that had it \
-                 first. This one becomes a directory of its own then, with the same pilots.\n\nIs \
-                 this the copy?"
+                "A new directory?",
+                "If the folder was copied, press [Yes] on the computer it was copied TO, not on the one \
+                 that had it first. This one becomes a new directory then, with the same pilots, at the \
+                 end of the line.\n\nIs that so?"
                     .into(),
                 yes_no(),
             ),
@@ -1779,8 +1845,44 @@ mod tests {
                 links: (0..8).map(one).collect(),
                 ready: Some((3, 12)),
                 copied: true,
+                network: Some(accounts::desk::cluster::Shown {
+                    short: "3FA9-12C4".into(),
+                    test: true,
+                    line: (0..50)
+                        .map(|i| InLine {
+                            name: "W".repeat(32),
+                            here: i == 1,
+                            there: true,
+                            bad: (i > 3).then_some([Bad::TwoFaced, Bad::Ignores][i % 2]),
+                        })
+                        .collect(),
+                    health: net::directory::Health {
+                        network: [1; 32],
+                        test: true,
+                        all: 50,
+                        there: 49,
+                        same: true,
+                        leads: false,
+                    },
+                    wait: 900,
+                    left: Some(500),
+                }),
                 ..Default::default()
             });
+            a.page = Page::Pilots;
+            for ask in [Ask::Copies(vec!["2026-12-29".into(); 12]), Ask::IsCopy] {
+                a.ask = Some(ask);
+                let (f, all) = look::panel::question(&a, size).unwrap();
+                let mut n = 0;
+                for d in all {
+                    let r = d.rect;
+                    n += usize::from(matches!(d.hit, Some(Hit::Back(_))));
+                    assert!(r.x >= f.x && r.x + r.w <= f.x + f.w, "{d:?}");
+                    assert!(r.y >= f.y && r.y + r.h <= f.y + f.h, "{d:?}");
+                }
+                assert!(n == 12 || a.ask == Some(Ask::IsCopy), "{n}");
+            }
+            a.ask = None;
             for p in [Page::Directory, Page::Zones, Page::Pilots, Page::Emails] {
                 a.page = p;
                 let mut list = List::default();

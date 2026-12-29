@@ -2291,3 +2291,11 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   (far messages 8 to 11), "Orders" of an owner in a test network ([Let this one lead], [After 1 minute]; Linux
   `lead`, `wait 1`). SPEAKS 10 between directories, list of zones 3.
 - Tried with the real programs: the first one killed, the Linux one led after a minute; back, it stood second.
+
+## 2026-12-29 — One network, steps 3 and 4
+
+- `desk::watch`: the leader's signed sum every minute (`far::Body::Sum`, 12), proofs (13), who leaves things out.
+  Each minute is signed once, also after a restart or with a folder put back (`signed.txt`).
+- `directory::copies`: folder `copies`, seven days and four weeks; [Copies...] in Directory Host, "go back to DATE" on Linux.
+- `Account::get_code`: a pilot code for older pilots, with the password they have.
+- Questions in our windows may have several rows of answers (`look::panel::question`).

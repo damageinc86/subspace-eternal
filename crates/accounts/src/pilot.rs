@@ -1115,6 +1115,20 @@ impl Account {
         self.renew(t, &m, new, keep)
     }
 
+    /// He is from before there were codes: he gets one, with the password he has.
+    /// (Not while something waits: a new lock would end that.)
+    pub fn get_code(&mut self, t: &mut Talk, password: &str) -> Result<(), String> {
+        let m = self.master(t, password)?;
+        let face = self.face(unix()).ok_or(ODD)?;
+        if !self.code().is_empty() {
+            return Ok(());
+        }
+        if !face.open.is_empty() {
+            return Err("Something you asked for still waits. Get the code when it counts.".into());
+        }
+        self.renew(t, &m, password, face.devices)
+    }
+
     /// Off his list. The password stays.
     pub fn remove(&mut self, t: &mut Talk, password: &str, device: &Id) -> Result<(), String> {
         let m = self.master(t, password)?;

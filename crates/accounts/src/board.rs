@@ -1567,6 +1567,7 @@ impl Board {
     pub fn hear_far(&mut self, by: Id, body: Body, b: &Books, now: u64) {
         match body {
             // (Of the network: [`crate::desk`].)
+            Body::Sum(_) | Body::Proof(..) => {}
             Body::Pulse { .. } | Body::MayName { .. } | Body::Named { .. } | Body::First { .. } => {
             }
             Body::On {

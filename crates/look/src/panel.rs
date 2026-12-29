@@ -292,7 +292,18 @@ pub fn question<P: Pages>(app: &P, (w, h): (f32, f32)) -> Option<(Rect, Vec<Draw
     let (title, text, answers) = (q.title, q.text, q.answers);
     let lines = wrap_text(&text, QUESTION);
     let ww = (QUESTION as f32 * BitmapFont::W + 40.0).min(w - 8.0);
-    let wh = (lines.len() as f32 + 5.0) * ROW + 16.0;
+    // (Many answers stand in several rows.)
+    let (mut at, mut row) = (0.0, 0.0);
+    let mut places = Vec::new();
+    for (label, _) in &answers {
+        let long = rect(0.0, 0.0, label).w;
+        if at > 0.0 && at + long > ww - 40.0 {
+            (at, row) = (0.0, row + 1.5);
+        }
+        places.push((at, row));
+        at += long + 24.0;
+    }
+    let wh = (lines.len() as f32 + 5.0 + row) * ROW + 16.0;
     let f = Rect::new(
         ((w - ww) / 2.0).floor(),
         ((h - wh) / 2.0).max(4.0).floor(),
@@ -321,10 +332,8 @@ pub fn question<P: Pages>(app: &P, (w, h): (f32, f32)) -> Option<(Rect, Vec<Draw
         });
         y += ROW;
     }
-    let mut at = x;
-    for (label, hit) in answers {
-        let r = rect(at, y + ROW, &label);
-        at += r.w + 24.0;
+    for ((label, hit), (at, row)) in answers.into_iter().zip(places) {
+        let r = rect(x + at, y + ROW * (1.0 + row), &label);
         out.push(Drawn {
             rect: r,
             text: label,

@@ -31,6 +31,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub mod cluster;
 mod links;
+pub mod watch;
 pub use cluster::Order;
 pub use links::{Connect, Linked, Shown as LinkShown};
 
@@ -339,6 +340,7 @@ pub struct Desk {
     mail_day: u64,
     naming: Vec<Naming>,
     links: links::Links,
+    watch: watch::Watch,
     cluster: cluster::Cluster,
     /// Pilots with something new, and the visitor it came from.
     news: Vec<(Id, u64)>,
@@ -475,6 +477,7 @@ impl Desk {
         Ok(Desk {
             links,
             cluster: cluster::Cluster::open(dir, &people, last, now)?,
+            watch: watch::Watch::open(dir),
             dir: dir.to_owned(),
             key,
             mark,
@@ -658,6 +661,7 @@ impl Desk {
             self.link_ended(n, now);
         }
         self.see_to_network(now);
+        self.see_to_sums(now);
         self.see_to_names(now);
         for (to, t) in std::mem::take(&mut self.late) {
             self.tell(to, &t);
@@ -670,6 +674,7 @@ impl Desk {
             }
         }
         for (id, from) in std::mem::take(&mut self.news) {
+            self.is_new_here(&id, now);
             for v in &mut self.visitors {
                 if let Some(m) = v.mate.as_mut().filter(|_| v.number != from) {
                     m.tell(&id);
@@ -868,6 +873,10 @@ impl Desk {
                     }
                     m
                 });
+                #[cfg(test)]
+                if self.watch.deaf && b.first() == Some(&4) {
+                    return true;
+                }
                 let done = mate.hear(&b, &mut self.people, now);
                 let fine = self.swapped(v, done);
                 self.about_names(v, now);
@@ -1408,7 +1417,12 @@ impl Desk {
             let to = n.visitor;
             let t = match (n.refused, n.asks_leader) {
                 (Some(why), _) => Tell::No(why.into()),
-                (_, true) => Tell::No(cluster::NOBODY_LEADS.into()),
+                (_, true) => {
+                    if let Ok(Some(l)) = self.names_come_from(now) {
+                        self.leader_answers(l, false, now);
+                    }
+                    Tell::No(cluster::NOBODY_LEADS.into())
+                }
                 _ => self.is_named(n, now).unwrap_or_else(Tell::No),
             };
             self.tell(to, &t);

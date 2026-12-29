@@ -2,6 +2,7 @@
 //! knows its address (`net::directory`). No screen here; the window is
 //! `directoryhost`.
 
+pub mod copies;
 pub mod list;
 pub mod lost;
 
@@ -238,6 +239,8 @@ pub struct Running {
     copy: Arc<AtomicBool>,
     fresh: Arc<AtomicBool>,
     orders: Arc<Mutex<Vec<Order>>>,
+    /// The day its pilots go back to.
+    back: Arc<Mutex<Option<String>>>,
     failed: Arc<Mutex<Option<String>>>,
     shown: Arc<Mutex<Shown>>,
     /// Somebody looks at it: else it is only put together now and then.
@@ -283,12 +286,12 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
 /// is the copy" gives a copied folder a key of its own; "new test network"
 /// puts the pilots aside and begins anew; in a test network "lead" makes this
 /// directory the first one, and "wait 1" lets the next one take over after a
-/// minute). It is deleted once read.
+/// minute; "go back to 2026-12-28" takes that day's copy of the pilots). It is deleted once read.
 fn written(
     dir: &Path,
     s: &mut Settings,
     (copy, fresh): (&AtomicBool, &AtomicBool),
-    orders: &Mutex<Vec<Order>>,
+    (orders, back): (&Mutex<Vec<Order>>, &Mutex<Option<String>>),
     log: &mut Vec<String>,
 ) -> bool {
     let at = dir.join("directories.txt");
@@ -313,6 +316,10 @@ fn written(
             continue;
         }
         let wait = l.to_ascii_lowercase();
+        if let Some(day) = wait.strip_prefix("go back to ") {
+            *held(back) = Some(day.trim().to_owned());
+            continue;
+        }
         let wait = wait
             .strip_prefix("wait ")
             .and_then(|m| m.trim().parse().ok());
@@ -404,12 +411,13 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let copy = Arc::<AtomicBool>::default();
     let fresh = Arc::<AtomicBool>::default();
     let orders = Arc::<Mutex<Vec<Order>>>::default();
+    let back = Arc::<Mutex<Option<String>>>::default();
     let failed = Arc::<Mutex<Option<String>>>::default();
     let thread = {
         let (settings, shown, stop) = (settings.clone(), shown.clone(), stop.clone());
         let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
         let (look, failed, copy) = (look.clone(), failed.clone(), copy.clone());
-        let (fresh, orders) = (fresh.clone(), orders.clone());
+        let (fresh, orders, back) = (fresh.clone(), orders.clone(), back.clone());
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
         let seen = seen.clone();
         std::thread::Builder::new()
@@ -417,6 +425,8 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
             .spawn(move || {
                 let (began, mut looked, mut linked) = (Instant::now(), None, None);
                 let mut told = None;
+                // (Not in the first minute: much goes on then.)
+                let mut kept = unix().saturating_sub(540);
                 while !stop.load(Relaxed) {
                     let wanted = held(&settings).pilots.clone();
                     if wanted != was {
@@ -461,6 +471,40 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                         }
                         linked = None;
                     }
+                    let day = held(&back).take().filter(|_| was.is_here());
+                    if let Some(day) = day {
+                        list.pilots.shut_down();
+                        list.pilots = Keeper::Off;
+                        match copies::go_back(&dir, &day) {
+                            Ok(()) => list.log.push(format!(
+                                "pilots: as they were on {day}; those of now are kept in a folder \
+                                 \"pilots-old\""
+                            )),
+                            Err(e) => {
+                                list.log.push(format!("ERROR {e}"));
+                                *held(&failed) = Some(e);
+                            }
+                        }
+                        match keeper(&dir, &was, &mail) {
+                            Ok(k) => list.pilots = k,
+                            Err(e) => *held(&failed) = Some(e),
+                        }
+                        linked = None;
+                    }
+                    let now = unix();
+                    if was.is_here() && now >= kept + 600 {
+                        kept = now;
+                        let (dir, log) = (dir.clone(), log.clone());
+                        // (It may take a while: many pilots, an old disk.)
+                        std::thread::spawn(move || {
+                            if let Some(done) = copies::make(&dir, now) {
+                                held(&log).push(match done {
+                                    Ok(day) => format!("pilots: a copy of {day} is kept"),
+                                    Err(e) => format!("ERROR {e}"),
+                                });
+                            }
+                        });
+                    }
                     let mails = held(&mail).is_set();
                     if let Keeper::Here(d) = &mut list.pilots {
                         let mut s = held(&settings);
@@ -486,7 +530,13 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                     if looked.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(3)) {
                         looked = Some(Instant::now());
                         let mut s = held(&settings);
-                        if written(&dir, &mut s, (&copy, &fresh), &orders, &mut list.log) {
+                        if written(
+                            &dir,
+                            &mut s,
+                            (&copy, &fresh),
+                            (&orders, &back),
+                            &mut list.log,
+                        ) {
                             let _ = s.write(&dir);
                         }
                     }
@@ -528,6 +578,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         copy,
         fresh,
         orders,
+        back,
         failed,
         shown,
         seen,
@@ -580,6 +631,11 @@ impl Running {
     /// In a test network: who leads, and when the next one takes over.
     pub fn order(&self, o: Order) {
         held(&self.orders).push(o);
+    }
+
+    /// Its pilots as they were on that day ([`copies::all`]).
+    pub fn go_back(&self, day: &str) {
+        *held(&self.back) = Some(day.to_owned());
     }
 
     /// What the database couldn't do, once.

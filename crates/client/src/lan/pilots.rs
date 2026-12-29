@@ -45,6 +45,8 @@ pub enum View {
     Email(Which),
     Words(Which),
     Remove(Which, Id),
+    /// A first pilot code.
+    Coded(Which),
     Stop(Which, Hash),
     /// Another name: somebody else has his where he plays.
     Rename(Which),
@@ -440,6 +442,11 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// To be said once.
+fn first_code(a: &Account) -> String {
+    format!(" Write down your pilot code: {}.", a.code())
+}
+
 /// With the pilot code, where this computer doesn't know it.
 fn open_with(dir: &Path, w: Which, code: &str) -> Result<Account, String> {
     let mut a = open(dir, w)?;
@@ -520,13 +527,14 @@ impl Window {
             View::Here(_) => &[New, Again],
             View::Change(_) => &[Password, New, Again],
             View::Email(_) => &[Password, Email],
-            View::Words(_) | View::Remove(..) | View::Stop(..) => &[Password],
+            View::Words(_) | View::Remove(..) | View::Stop(..) | View::Coded(_) => &[Password],
         };
         // Where the password was changed on another computer.
         let of = match v {
             View::Change(w)
             | View::Email(w)
             | View::Words(w)
+            | View::Coded(w)
             | View::Remove(w, _)
             | View::Rename(w)
             | View::Stop(w, _) => self.accounts.iter().find(|a| which(a) == w),
@@ -797,9 +805,14 @@ impl Window {
                 }
                 View::Enter(book) => {
                     let mut t = talk(&dir, &all, &book)?;
-                    let a = pilot::enter(&dir, &mut t, (&name, &password, &pilot_code), &label)?;
+                    let who = (&name[..], &password[..], &pilot_code[..]);
+                    let mut a = pilot::enter(&dir, &mut t, who, &label)?;
                     chosen(&dir, Some(&a.id));
-                    said("This computer knows you from now on.", View::One(which(&a)))
+                    // (From before there were codes: now he has one.)
+                    let old = a.code().is_empty() && a.get_code(&mut t, &password).is_ok();
+                    let code = if old { first_code(&a) } else { String::new() };
+                    let t = format!("This computer knows you from now on.{code}");
+                    said(&t, View::One(which(&a)))
                 }
                 View::Forgot(book) => {
                     let n = pilot::mail(&mut all_talks(&dir, &all, &book)?, &name, &email)?;
@@ -845,8 +858,16 @@ impl Window {
                     )
                 }
                 View::Change(w) => {
-                    open_with(&dir, w, &pilot_code)?.change(&mut talk(&dir, &all, &w.0)?, &password, &new)?;
-                    said("You have a new password.", View::One(w))
+                    let mut a = open_with(&dir, w, &pilot_code)?;
+                    let old = a.code().is_empty() && !a.code_is_unknown();
+                    a.change(&mut talk(&dir, &all, &w.0)?, &password, &new)?;
+                    let code = if old { first_code(&a) } else { String::new() };
+                    said(&format!("You have a new password.{code}"), View::One(w))
+                }
+                View::Coded(w) => {
+                    let mut a = open_with(&dir, w, &pilot_code)?;
+                    a.get_code(&mut talk(&dir, &all, &w.0)?, &password)?;
+                    said(first_code(&a).trim(), View::One(w))
                 }
                 View::Email(w) => {
                     let to = (!off).then_some(&email[..]);
@@ -1148,14 +1169,19 @@ impl Window {
                 .end(button("[Change]", Hit::Go(View::Change(w))))
                 .end(button("[I forgot it...]", Hit::Go(View::Here(w)))),
         );
-        out.push(label("Pilot code:").and(match a.code() {
+        let get = a.code().is_empty() && !a.code_is_unknown() && a.next_code().is_none();
+        let line = label("Pilot code:").and(match a.code() {
             "" if a.code_is_unknown() => {
                 grey("changed on another computer of yours: it is shown there")
             }
             "" if a.next_code().is_some() => grey("none until your new password counts"),
-            "" => grey("none yet: change the password, and he gets one"),
+            "" => bad("none yet: get one, it makes his lock safe"),
             c => bright(c.to_owned()),
-        }));
+        });
+        out.push(match get {
+            true => line.end(button("[Get one...]", Hit::Go(View::Coded(w)))),
+            false => line,
+        });
         if !a.code().is_empty() {
             out.push(label("").and(grey(
                 "Write it down: a new computer asks for it beside the password.",
@@ -1250,6 +1276,12 @@ impl Window {
                  your pilot back even from somebody who knows your password. Whoever has them has \
                  your pilot. They are shown only now, and count after 7 days.",
                 "[I wrote them down]",
+            ),
+            View::Coded(_) => (
+                "Your pilot is from before there were pilot codes. A code is mixed into your password, so \
+                 nobody can guess his way in, not even the owner of a directory. The password stays \
+                 the same. Only a new computer asks for the code.",
+                "[Get my pilot code]",
             ),
             View::Remove(..) => (
                 "That computer can't fly your pilot any more. If it was stolen, change your \
@@ -1370,6 +1402,7 @@ impl Pages for Window {
             View::Email(_) => "Recovery by email",
             View::Words(_) => "12 recovery words",
             View::Remove(..) => "Remove a computer",
+            View::Coded(_) => "Your pilot code",
             View::Stop(..) => "Stop this request",
             View::Delete(_) => "Delete a pilot",
             View::Rename(_) => "Another name",
@@ -1379,7 +1412,9 @@ impl Pages for Window {
         let back = match self.view {
             View::All => None,
             View::Change(w) | View::Email(w) | View::Words(w) | View::Here(w) => Some(View::One(w)),
-            View::Remove(w, _) | View::Stop(w, _) | View::Rename(w) => Some(View::One(w)),
+            View::Remove(w, _) | View::Stop(w, _) | View::Rename(w) | View::Coded(w) => {
+                Some(View::One(w))
+            }
             _ => Some(View::All),
         };
         let mut all = Vec::new();

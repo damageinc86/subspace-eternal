@@ -82,8 +82,13 @@ Each step is a build of its own that the owner tests. Pilots, squads and records
    gives way; if both halves of a split had one, the one that stood before stays. "The next two sign" wasn't needed for
    that. A leader that was just started gives out no names until it met another one (or its waiting time is over).
    Away for 30 days: off the list.
-3. Signed fingerprints, proof of cheating, dropping; dated copies.
-4. A pilot code for everybody.
+3. (Built 2026-12-29.) Signed fingerprints, proof of cheating, dropping; dated copies.
+   As built (`desk::watch`): only who leads signs sums. Two that contradict each other are flooded, and every directory
+   drops that key; with a new key it may come back at the end of the line. Who leads but leaves out for 10 minutes what
+   others brought, or doesn't answer about names, counts as gone for a day (nobody else is blamed meanwhile: then the
+   fault may be ours). Games don't compare the sums yet (L47).
+4. (Built 2026-12-29.) A pilot code for everybody: an older pilot gets one when he enters on another computer, changes
+   his password, or presses [Get one...].
 5. Squad chat and channels locked.
 
 ## Open

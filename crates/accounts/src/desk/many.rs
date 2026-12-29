@@ -1396,3 +1396,99 @@ fn an_owner_may_say_who_leads_a_test() {
     w.with(0, |d| d.order(cluster::Order::Lead));
     w.until_line(&[0, 1, 2], &["D0", "D1", "D2"]);
 }
+
+impl World {
+    fn bad(&self, i: usize) -> Vec<(String, cluster::Bad)> {
+        let now = self.now();
+        let n = self.with(i, |d| d.network(now)).unwrap();
+        let bad = n.line.into_iter().filter_map(|m| Some((m.name, m.bad?)));
+        bad.collect()
+    }
+}
+
+/// Who leads tells one this and another that: both papers together prove it, and all
+/// drop it. With a new key it may come again, at the end.
+#[test]
+fn two_faces_are_dropped() {
+    let w = World::new("faces", 3);
+    w.network(3);
+    w.pilot(1, "a", "Dave");
+    w.even(&[0, 1, 2]);
+    w.with(0, |d| {
+        let network = d.cluster.now.as_ref().unwrap().id();
+        let key = &d.key;
+        let paper = |heap: u8| {
+            let sum = watch::Sum {
+                network,
+                minute: 5,
+                before: (0, [0; 32]),
+                heaps: vec![[heap; 8]; 256],
+            };
+            Far::new(key, None, 1, &crate::far::Body::Sum(Box::new(sum))).encode()
+        };
+        for (i, v) in d
+            .visitors
+            .iter_mut()
+            .filter(|v| v.peer.is_some())
+            .enumerate()
+        {
+            v.mate.as_mut().unwrap().far(paper(i as u8));
+        }
+    });
+    w.until_line(&[1, 2], &["D1", "D2"]);
+    assert_eq!(w.bad(0), [("D0".into(), cluster::Bad::TwoFaced)]);
+    // Also after a restart.
+    w.stop(1);
+    w.start(1, &[0]);
+    w.stays(&[1, 2], &["D1", "D2"], 100);
+    w.with(0, |d| d.is_the_copy().unwrap());
+    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+    w.pilot(0, "b", "Zoe");
+    w.even(&[0, 1, 2]);
+    assert!((0..3).all(|i| w.bad(i).is_empty()));
+}
+
+/// Who leads is there and takes nothing in: after a while the next one leads.
+#[test]
+fn who_ignores_the_others_doesnt_lead() {
+    let w = World::new("deaf", 3);
+    w.network(3);
+    w.pilot(0, "a", "Dave");
+    w.even(&[0, 1, 2]);
+    w.stays(&[0, 1, 2], &["D0", "D1", "D2"], 130);
+    w.with(0, |d| d.watch.deaf = true);
+    w.pilot(2, "b", "Zoe");
+    w.even(&[1, 2]);
+    w.stays(&[0, 1, 2], &["D0", "D1", "D2"], 60);
+    w.until_line(&[0, 1, 2], &["D1", "D2", "D0"]);
+    assert_eq!(w.bad(1), [("D0".into(), cluster::Bad::Ignores)]);
+    w.stays(&[0, 1, 2], &["D1", "D2", "D0"], 300);
+    w.pilot(2, "c", "Ann");
+}
+
+/// A restart, a folder put back from last week, a busy evening: nobody is blamed.
+#[test]
+fn accidents_convict_nobody() {
+    let w = World::new("oops", 2);
+    w.network(2);
+    w.pilot(0, "a", "Dave");
+    w.stays(&[0, 1], &["D0", "D1"], 130);
+    w.stop(0);
+    super::copy_all(&w.at(0), &w.pc("kept")).unwrap();
+    w.start(0, &[]);
+    w.stays(&[0, 1], &["D0", "D1"], 100);
+    w.even(&[0, 1]);
+    for i in 0..4 {
+        w.pilot(i % 2, &format!("p{i}"), &format!("Pilot{i}"));
+        w.stays(&[0, 1], &["D0", "D1"], 100);
+    }
+    w.stop(0);
+    std::fs::remove_dir_all(w.at(0)).unwrap();
+    super::copy_all(&w.pc("kept"), &w.at(0)).unwrap();
+    w.start(0, &[]);
+    w.stays(&[0, 1], &["D0", "D1"], 100);
+    w.even(&[0, 1]);
+    w.stays(&[0, 1], &["D0", "D1"], 300);
+    assert_eq!(w.with(0, |d| d.people.len()), 5);
+    assert!((0..2).all(|i| w.bad(i).is_empty()));
+}
