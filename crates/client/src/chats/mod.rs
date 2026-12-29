@@ -1085,7 +1085,9 @@ mod tests {
         b.frame();
         assert!(b.shows("hello") && b.shows("Dave>") && b.chats.new_lines() == 0);
         // Zed goes offline; Dave writes on. It waits.
+        // (Closed as the game does it: all is on the disk then.)
         b.chats.close();
+        drop(std::mem::take(&mut b.chats));
         let him = b.flown.who.1;
         a.chats.press(Hit::Go(View::With(him)));
         until(&mut [&mut a], |s| s[0].shows("offline"));
@@ -1100,7 +1102,8 @@ mod tests {
             s[1].chats.new_lines() == 1 && !s[0].shows("currently offline")
         });
         b2.chats.press(Hit::Go(View::With(a.flown.who.1)));
-        assert!(b2.shows("hello") && b2.shows("are you there?"));
+        assert!(b2.shows("hello"), "what was said before");
+        assert!(b2.shows("are you there?"));
         // Somebody nobody knows; a channel; commands.
         a.chats.command("?message Nobody:hi").unwrap();
         until(&mut [&mut a], |s| s[0].heard("no pilot called Nobody"));
