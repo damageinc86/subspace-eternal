@@ -65,6 +65,13 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   way to begin anew with the same order. 2026-12-29.
 - **L47. Games don't compare the leader's signed sums.** Directories do, also when two of them meet for the first time. A game
   that uses directories of two halves which never meet could be the only witness. 2026-12-29.
+- **L48. Directory Host has too many choices for a real owner.** He asked on 2026-12-29 whether they are only for testing. Proposed: a real
+  directory asks one thing (the address of any directory of the network), and the rare ones (copies, go on from a copy, turn off) go behind
+  one [Advanced...]. Waiting for his answer.
+- **L49. "The same pilots but for 1", Safety "catching up"** (his first link of a PC to genesis, 2026-12-29): find out whether it goes away
+  by itself. If not: which pilot, and why neither side takes the other's.
+- **L50. The names on the Pilots page leave out a second pilot with the same name** (`People::names_like` takes the first only): 4 pilots, 3 names.
+  2026-12-29.
 - **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). Built: pilot code, directories as equals, email recovery
   by two. Rest: kick and ban in Zone Host. Then squads.
 - **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for
