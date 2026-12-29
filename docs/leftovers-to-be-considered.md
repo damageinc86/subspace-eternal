@@ -57,7 +57,7 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - **Q43. [Save my pilot to a file...]** (offered 2026-12-28 after he asked what happens when a hard drive dies). One small file for a USB stick, which
   opens only with the password; it works with an empty new directory. Until then: copy the folder
   `%APPDATA%\\Subspace Eternal`. Asked whether to build it.
-- **Q44. One network of directories.** Approved 2026-12-28, steps 1 to 4 of 5 built
+- **Q44. One network of directories.** Approved 2026-12-28, all 5 steps built 2026-12-29, not tested between two homes
   (`docs/superpowers/specs/2026-12-28-directory-cluster-design.md`). Still to come from him, before the real start: which directory is the
   genesis. The network of the real one is then built into the game, and a hidden switch begins it.
 - **L45. One directory for each internet address** isn't enforced yet (test networks may have two at home). Needed for the real network.

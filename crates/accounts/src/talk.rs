@@ -6,8 +6,10 @@
 //! the writer's. So neither the database nor a zone can read, change or
 //! invent one.
 
+use crate::book::Hash;
+use crate::far::Tag;
 use crate::results::{Been, Played, Sheet, Signed};
-use crate::story::Told;
+use crate::story::{Story, Told};
 use net::cert::{fingerprint_of, sha256, signed_by, Fingerprint, Identity};
 use net::msg::{cut, R, W};
 use net::player::{signed_words, Id, Key, Proof};
@@ -27,6 +29,14 @@ pub const MOST_WATCHED: usize = 200;
 pub const MOST_ASKED: usize = 100;
 /// Longest locked letter.
 const MOST_SEALED: usize = 700;
+/// Something said in a channel, locked.
+pub const MOST_SAID: usize = 400;
+/// Something said to a squad, with a key for each computer.
+pub const MOST_SQUAD: usize = 30_000;
+/// Computers it is locked for.
+const MOST_ONLINE: usize = 500;
+/// Pilots of a squad told of, and asked for at once.
+pub const MOST_MATES: usize = 300;
 /// Locked copies of one letter: all computers of two pilots.
 const MOST_PARTS: usize = 32;
 const MOST_ZONE: usize = 32;
@@ -233,9 +243,118 @@ pub fn open(book: &Id, mine: &StaticSecret, sealed: &[u8]) -> Option<(Letter, Id
     Some((l, device))
 }
 
+/// What somebody said to a squad.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Said {
+    pub squad: Hash,
+    pub by: Id,
+    pub time: u64,
+    pub text: String,
+}
+
+/// (Never in a log.)
+impl std::fmt::Debug for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Said(..)")
+    }
+}
+
+impl Said {
+    fn body(&self) -> Vec<u8> {
+        let w = W(b"subspace-eternal: I said to this squad\0".to_vec());
+        let w = w.raw(&self.squad).raw(&self.by).u64(self.time);
+        w.text(&self.text).0
+    }
+
+    /// Each line has a key of its own, and each of these computers gets that key in a
+    /// lock only it can open. So whoever left the squad, or was kicked, can't read the
+    /// very next line, and no directory can read any.
+    pub fn seal(&self, by: &Key, to: &[&BoxKey]) -> Option<Vec<u8>> {
+        let (once, line) = (
+            StaticSecret::from(net::player::random().ok()?),
+            net::player::random().ok()?,
+        );
+        let public = *PublicKey::from(&once).as_bytes();
+        let mut all = Vec::new();
+        for k in to.iter().take(MOST_ONLINE) {
+            let shared = once.diffie_hellman(&PublicKey::from(k.key));
+            if !shared.was_contributory() {
+                continue;
+            }
+            let mut data = line.to_vec();
+            lock(shared.as_bytes(), &public, &k.key)?
+                .seal_in_place_append_tag(nonce(), Aad::from(&self.squad), &mut data)
+                .ok()?;
+            let short: [u8; 8] = k.device[..8].try_into().ok()?;
+            all.push((short, <[u8; 48]>::try_from(data).ok()?));
+        }
+        let w = W(Vec::new())
+            .raw(&by.id())
+            .raw(&by.sign_words(&self.body()));
+        let mut data = w.u64(self.time).text(cut(&self.text, MOST_TEXT)).0;
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &line).ok()?);
+        key.seal_in_place_append_tag(nonce(), Aad::from(&self.squad), &mut data)
+            .ok()?;
+        let w = W(Vec::new()).raw(&public);
+        Some(w.list(&all, |w, (d, k)| w.raw(d).raw(k)).bytes(&data).0)
+    }
+
+    /// Opened, with the computer that signed it ([`open`]). `None`: it isn't for this
+    /// one.
+    pub fn open(
+        squad: Hash,
+        by: Id,
+        (me, mine): (&Id, &StaticSecret),
+        b: &[u8],
+    ) -> Option<(Said, Id)> {
+        let mut r = R(b);
+        let public: [u8; 32] = r.take()?;
+        let all = r.list(|r| Some((r.take::<8>()?, r.take::<48>()?)))?;
+        let mut data = r.bytes(MOST_SAID)?;
+        let shared = mine.diffie_hellman(&PublicKey::from(public));
+        let own = *PublicKey::from(mine).as_bytes();
+        let opens = |k: &([u8; 8], [u8; 48])| {
+            let mut k = k.1.to_vec();
+            let lock = lock(shared.as_bytes(), &public, &own)?;
+            let line = lock.open_in_place(nonce(), Aad::from(&squad), &mut k);
+            <[u8; 32]>::try_from(&*line.ok()?).ok()
+        };
+        let line = all.iter().filter(|k| k.0 == me[..8]).find_map(opens)?;
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &line).ok()?);
+        let inside = key
+            .open_in_place(nonce(), Aad::from(&squad), &mut data)
+            .ok()?;
+        let mut r = R(inside);
+        let (device, sig): (Id, Proof) = (r.take()?, r.take()?);
+        let mut s = Said {
+            squad,
+            by,
+            time: r.u64()?,
+            text: r.text(MOST_TEXT)?,
+        };
+        if !r.0.is_empty() || !signed_words(&device, &s.body(), &sig) {
+            return None;
+        }
+        s.text = plain(&s.text);
+        Some((s, device))
+    }
+}
+
+/// Changes when a pilot's story or his computers' keys do.
+pub fn stamp(last: &Hash, keys: &[BoxKey]) -> [u8; 8] {
+    let mut all: Vec<&Proof> = keys.iter().map(|k| &k.sig).collect();
+    all.sort();
+    let w = all.iter().fold(W(last.to_vec()), |w, s| w.raw(*s));
+    sha256(&w.0)[..8].try_into().expect("8 of 32")
+}
+
 /// A pilot as the book has him, checked by ourselves.
 #[derive(Clone, Debug)]
 pub struct Known {
+    /// All he ever did: also about squads.
+    pub story: Story,
+    /// As the directory says it ([`stamp`]).
+    pub stamp: [u8; 8],
     pub id: Id,
     pub name: String,
     devices: Vec<Id>,
@@ -259,10 +378,13 @@ impl Known {
             return None;
         }
         let f = s.view(now);
+        let stamp = stamp(&s.face().last, &keys);
         let keys = (keys.into_iter())
             .filter(|k| f.devices.contains(&k.device) && k.is_real(&s.mark, id))
             .collect();
         Some(Known {
+            stamp,
+            story: s,
             id: *id,
             name: if shown.is_empty() { f.name } else { shown },
             devices: f.devices,
@@ -401,10 +523,12 @@ pub enum Up {
         until: u64,
         sig: Proof,
     },
-    Channels(Vec<String>),
+    /// Only their marks ([`crate::far::tag`]): the names stay in the game, and what
+    /// is said there is locked with them.
+    Channels(Vec<Tag>),
     Speak {
-        channel: String,
-        text: String,
+        channel: Tag,
+        sealed: Vec<u8>,
     },
     Find(String),
     /// Empty: his own.
@@ -436,10 +560,15 @@ pub enum Up {
     /// From a zone: records it has, whose, in which arena, how new.
     Offer(Vec<(Id, Id, u64)>),
     Sheet(Box<Signed<Sheet>>),
-    /// To a squad. No name: his own.
+    /// Who is in this squad now? No name: his own.
+    Mates(String),
+    /// The stories of these.
+    Stories(Vec<Id>),
+    /// To a squad, locked for the computers of all that are online
+    /// ([`Said::seal`]).
     Squad {
-        name: String,
-        text: String,
+        squad: Hash,
+        sealed: Vec<u8>,
     },
 }
 
@@ -487,23 +616,39 @@ pub enum Down {
         until: u64,
     },
     /// His channels, and how many are in each.
-    Channels(Vec<(String, u16)>),
+    Channels(Vec<(Tag, u16)>),
     Heard {
-        channel: String,
+        channel: Tag,
         from: String,
-        text: String,
+        sealed: Vec<u8>,
     },
+    /// Who is in each of his channels.
+    Members(Vec<(Tag, Vec<String>)>),
     /// Lines for his chat.
     Say(Vec<String>),
     /// Where they are. `None`: not online; empty: in no zone.
     Places(Vec<(Id, Option<String>)>),
     /// Sessions up to this number are kept.
     GotSessions(u64),
-    /// Said to a squad; its name.
+    /// Said to a squad (its name) by this pilot.
     Squad {
+        squad: Hash,
         name: String,
-        from: String,
-        text: String,
+        by: Id,
+        sealed: Vec<u8>,
+    },
+    /// To [`Up::Mates`]. Whether that is so the game sees in their stories.
+    Mates {
+        asked: String,
+        squad: Hash,
+        /// Whoever made it or owned it; and who is online.
+        owners: Vec<(Id, [u8; 8])>,
+        online: Vec<(Id, [u8; 8])>,
+    },
+    /// There is no such squad; and why.
+    NoSquad {
+        asked: String,
+        why: String,
     },
     /// To [`Up::Have`].
     Lacks(Vec<Id>),
@@ -560,8 +705,8 @@ impl Up {
             }),
             Up::Got { all, sig } => W::new(6).list(all, |w, i| w.raw(i)).raw(sig),
             Up::Read { with, until, sig } => W::new(7).raw(with).u64(*until).raw(sig),
-            Up::Channels(all) => W::new(8).list(all, |w, c| w.text(c)),
-            Up::Speak { channel, text } => W::new(9).text(channel).text(cut(text, MOST_TEXT)),
+            Up::Channels(all) => W::new(8).list(all, |w, c| w.raw(c)),
+            Up::Speak { channel, sealed } => W::new(9).raw(channel).bytes(sealed),
             Up::Find(n) => W::new(10).text(n),
             Up::Usage(n) => W::new(11).text(n),
             Up::Watch(all) => ids(W::new(12), all),
@@ -576,7 +721,9 @@ impl Up {
             Up::Game(g) => g.write(W::new(22)),
             Up::Offer(all) => W::new(23).list(all, |w, (p, a, t)| w.raw(p).raw(a).u64(*t)),
             Up::Sheet(s) => s.write(W::new(24)),
-            Up::Squad { name, text } => W::new(19).text(name).text(cut(text, MOST_TEXT)),
+            Up::Squad { squad, sealed } => W::new(19).raw(squad).bytes(sealed),
+            Up::Mates(n) => W::new(25).text(n),
+            Up::Stories(all) => ids(W::new(26), all),
             Up::Fates(all) => W::new(16).list(all, |w, (l, to)| w.raw(l).raw(to)),
         }
         .0
@@ -622,12 +769,10 @@ impl Up {
                 until: r.u64()?,
                 sig: r.take()?,
             },
-            8 => Up::Channels(
-                (r.list(|r| r.text(LONGEST_CHANNEL))).filter(|c| c.len() <= MOST_CHANNELS)?,
-            ),
+            8 => Up::Channels((r.list(|r| r.take())).filter(|c| c.len() <= MOST_CHANNELS)?),
             9 => Up::Speak {
-                channel: r.text(LONGEST_CHANNEL)?,
-                text: plain(&r.text(MOST_TEXT)?),
+                channel: r.take()?,
+                sealed: r.bytes(MOST_SAID)?,
             },
             10 => Up::Find(r.text(64)?),
             11 => Up::Usage(r.text(64)?),
@@ -658,9 +803,11 @@ impl Up {
             ),
             24 => Up::Sheet(Box::new(Signed::read(&mut r)?)),
             19 => Up::Squad {
-                name: r.text(64)?,
-                text: plain(&r.text(MOST_TEXT)?),
+                squad: r.take()?,
+                sealed: r.bytes(MOST_SQUAD)?,
             },
+            25 => Up::Mates(r.text(64)?),
+            26 => Up::Stories(read_ids(&mut r).filter(|a| a.len() <= 2 * MOST_MATES)?),
             _ => return None,
         };
         r.0.is_empty().then_some(u)
@@ -694,23 +841,37 @@ impl Down {
                 }
             }
             Down::Read { with, until } => W::new(6).raw(with).u64(*until),
-            Down::Channels(all) => W::new(7).list(all, |w, (c, n)| w.text(c).u16(*n)),
+            Down::Channels(all) => W::new(7).list(all, |w, (c, n)| w.raw(c).u16(*n)),
             Down::Heard {
                 channel,
                 from,
-                text,
-            } => W::new(8)
-                .text(channel)
-                .text(from)
-                .text(cut(text, MOST_TEXT)),
+                sealed,
+            } => W::new(8).raw(channel).text(from).bytes(sealed),
+            Down::Members(all) => {
+                let names = |w: W, all: &[String]| w.list(all, |w, n| w.text(n));
+                W::new(17).list(all, |w, (c, n)| names(w.raw(c), n))
+            }
             Down::Say(all) => W::new(9).list(all, |w, l| w.text(cut(l, MOST_TEXT))),
             Down::Places(all) => W::new(10).list(all, |w, (i, p)| {
                 (w.raw(i).u8(u8::from(p.is_some()))).text(p.as_deref().unwrap_or_default())
             }),
             Down::GotSessions(n) => W::new(11).u64(*n),
-            Down::Squad { name, from, text } => {
-                (W::new(12).text(name).text(from)).text(cut(text, MOST_TEXT))
+            Down::Squad {
+                squad,
+                name,
+                by,
+                sealed,
+            } => (W::new(12).raw(squad).text(name)).raw(by).bytes(sealed),
+            Down::Mates {
+                asked,
+                squad,
+                owners,
+                online,
+            } => {
+                let all = |w: W, all: &[(Id, [u8; 8])]| w.list(all, |w, (i, s)| w.raw(i).raw(s));
+                all(all(W::new(18).text(asked).raw(squad), owners), online)
             }
+            Down::NoSquad { asked, why } => W::new(19).text(asked).text(why),
             Down::Lacks(all) => W::new(15).list(all, |w, k| w.raw(k)),
             Down::Wants(all) => W::new(16).list(all, |w, (p, a)| w.raw(p).raw(a)),
             Down::MySquad(None) => W::new(13),
@@ -750,12 +911,16 @@ impl Down {
                 with: r.take()?,
                 until: r.u64()?,
             },
-            7 => Down::Channels(r.list(|r| Some((r.text(LONGEST_CHANNEL)?, r.u16()?)))?),
+            7 => Down::Channels(r.list(|r| Some((r.take()?, r.u16()?)))?),
             8 => Down::Heard {
-                channel: r.text(LONGEST_CHANNEL)?,
+                channel: r.take()?,
                 from: plain(&r.text(64)?),
-                text: plain(&r.text(MOST_TEXT)?),
+                sealed: r.bytes(MOST_SAID)?,
             },
+            17 => Down::Members(r.list(|r| {
+                let names = |r: &mut R| r.list(|r| Some(plain(&r.text(64)?)));
+                Some((r.take()?, names(r)?))
+            })?),
             9 => Down::Say(r.list(|r| Some(plain(&r.text(MOST_TEXT)?)))?),
             10 => Down::Places(r.list(|r| {
                 let (i, on) = (r.take()?, r.flag()?);
@@ -764,9 +929,20 @@ impl Down {
             })?),
             11 => Down::GotSessions(r.u64()?),
             12 => Down::Squad {
+                squad: r.take()?,
                 name: plain(&r.text(64)?),
-                from: plain(&r.text(64)?),
-                text: plain(&r.text(MOST_TEXT)?),
+                by: r.take()?,
+                sealed: r.bytes(MOST_SQUAD)?,
+            },
+            18 => Down::Mates {
+                asked: r.text(64)?,
+                squad: r.take()?,
+                owners: r.list(|r| Some((r.take()?, r.take()?)))?,
+                online: r.list(|r| Some((r.take()?, r.take()?)))?,
+            },
+            19 => Down::NoSquad {
+                asked: r.text(64)?,
+                why: plain(&r.text(MOST_TEXT)?),
             },
             15 => Down::Lacks(r.list(|r| r.take())?),
             16 => Down::Wants(r.list(|r| Some((r.take()?, r.take()?)))?),
@@ -818,6 +994,57 @@ mod tests {
     }
 
     #[test]
+    fn a_squads_line_opens_only_where_it_is_meant_to() {
+        let (book, ann) = ([9; 32], key(2));
+        let mine: Vec<StaticSecret> = (3..7u8).map(|n| StaticSecret::from([n; 32])).collect();
+        let keys: Vec<BoxKey> = (mine.iter().zip(10..))
+            .map(|(s, n)| BoxKey::new(&book, &[1; 32], &key(n), (s, 1)))
+            .collect();
+        let s = Said {
+            squad: [5; 32],
+            by: ann.id(),
+            time: 7,
+            text: "they are coming".into(),
+        };
+        // The last one isn't in the squad any more.
+        let all: Vec<&BoxKey> = keys[..3].iter().collect();
+        let b = s.seal(&ann, &all).unwrap();
+        assert!(!b.windows(4).any(|w| w == b"they"));
+        let open =
+            |i: usize, b: &[u8]| Said::open([5; 32], ann.id(), (&keys[i].device, &mine[i]), b);
+        assert!((0..3).all(|i| open(i, &b) == Some((s.clone(), ann.id()))));
+        assert_eq!(open(3, &b), None);
+        // (Nor if he says he were another.)
+        assert_eq!(
+            Said::open([5; 32], ann.id(), (&keys[0].device, &mine[3]), &b),
+            None
+        );
+        let other = Said::open([6; 32], ann.id(), (&keys[0].device, &mine[0]), &b);
+        assert_eq!(other, None, "to another squad");
+        let who = Said::open([5; 32], [8; 32], (&keys[0].device, &mine[0]), &b);
+        assert_eq!(who, None, "by somebody else");
+        for i in 0..b.len() {
+            let mut bad = b.clone();
+            bad[i] ^= 1;
+            assert!(
+                (0..3).any(|k| open(k, &bad) != Some((s.clone(), ann.id()))),
+                "{i}"
+            );
+        }
+        let long = Said {
+            text: "x".repeat(MOST_TEXT),
+            ..s
+        };
+        let many = vec![&keys[0]; MOST_ONLINE];
+        let b = long.seal(&ann, &many).unwrap();
+        assert!(
+            b.len() <= MOST_SQUAD && open(0, &b).is_some(),
+            "{}",
+            b.len()
+        );
+    }
+
+    #[test]
     fn messages_survive_the_way_and_junk_does_not() {
         let k = BoxKey {
             device: [1; 32],
@@ -858,11 +1085,13 @@ mod tests {
                 until: 5,
                 sig: [1; 64],
             },
-            Up::Channels(vec!["mates".into()]),
+            Up::Channels(vec![[1; 8]]),
             Up::Speak {
-                channel: "mates".into(),
-                text: "hello".into(),
+                channel: [1; 8],
+                sealed: vec![1; 90],
             },
+            Up::Mates("The Aces".into()),
+            Up::Stories(vec![[1; 32], [2; 32]]),
             Up::Find("da".into()),
             Up::Usage(String::new()),
             Up::Watch(vec![[1; 32]]),
@@ -878,8 +1107,8 @@ mod tests {
             },
             Up::Members,
             Up::Squad {
-                name: "The Aces".into(),
-                text: "hello".into(),
+                squad: [1; 32],
+                sealed: vec![1; 900],
             },
             Up::Fates(vec![([1; 16], [2; 32])]),
             Up::Sessions(vec![Session::new(
@@ -917,19 +1146,31 @@ mod tests {
                 with: [1; 32],
                 until: 7,
             },
-            Down::Channels(vec![("mates".into(), 3)]),
+            Down::Channels(vec![([1; 8], 3)]),
             Down::Heard {
-                channel: "mates".into(),
+                channel: [1; 8],
                 from: "Dave".into(),
-                text: "hi".into(),
+                sealed: vec![1; 90],
+            },
+            Down::Members(vec![([1; 8], vec!["Dave".into(), "Ann".into()])]),
+            Down::Mates {
+                asked: "aces".into(),
+                squad: [1; 32],
+                owners: vec![([1; 32], [2; 8])],
+                online: vec![([3; 32], [4; 8])],
+            },
+            Down::NoSquad {
+                asked: "aces".into(),
+                why: "none".into(),
             },
             Down::Say(vec!["one".into()]),
             Down::Places(vec![([1; 32], None), ([2; 32], Some("Night".into()))]),
             Down::GotSessions(4),
             Down::Squad {
+                squad: [1; 32],
                 name: "The Aces".into(),
-                from: "Dave".into(),
-                text: "hi".into(),
+                by: [2; 32],
+                sealed: vec![1; 900],
             },
             Down::MySquad(None),
             Down::MySquad(Some(("The Aces".into(), 2))),

@@ -164,6 +164,8 @@ pub struct Squad {
     pub id: Hash,
     pub name: String,
     pub owner: Id,
+    /// Whoever ever owned it, the one who made it first.
+    pub owners: Vec<Id>,
     pub right: Hash,
     pub salt: Salt,
     pub gate: Id,
@@ -241,6 +243,7 @@ impl Squads {
     fn work_out<'a>(&self, q: &Hash, story: &impl Fn(&Id) -> Option<&'a Story>) -> Option<Squad> {
         let mut owner = *self.made.get(q)?;
         let mut right = *q;
+        let mut owners = vec![owner];
         let mut begun = false;
         let (mut name, mut gates) = (String::new(), Vec::<(Salt, Id)>::new());
         let mut kicked = HashSet::new();
@@ -291,7 +294,12 @@ impl Squads {
                 }
             }
             match next {
-                Some(n) => (owner, right) = n,
+                Some(n) => {
+                    (owner, right) = n;
+                    if !owners.contains(&owner) {
+                        owners.push(owner);
+                    }
+                }
                 None => break,
             }
         }
@@ -314,6 +322,7 @@ impl Squads {
             id: *q,
             name,
             owner,
+            owners,
             right,
             salt,
             gate,

@@ -1,10 +1,13 @@
 //! A game's standing line to the pilot database: letters, channels, where
 //! others are.
 
+use crate::book::Hash;
+use crate::far::{self, Tag};
 use crate::pilot::{Account, Talk};
 use crate::results::{Been, Played};
 use crate::say::{prove_computer, Say, Tell};
-use crate::talk::MOST_OFFERED;
+use crate::squads::Squads;
+use crate::talk::{channel_name, Said, MOST_MATES, MOST_OFFERED};
 use crate::talk::{
     got_words, open, read_words, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, There,
     Up, MOST_ASKED,
@@ -95,6 +98,24 @@ struct Unchecked {
     need: Vec<Id>,
 }
 
+/// Something to say to a squad, on its way.
+struct ToSquad {
+    /// No name: ours.
+    name: String,
+    text: String,
+    since: Instant,
+    /// The squad, whoever owned it, and who is online: with what their stories are
+    /// marked.
+    who: Option<(Hash, Vec<Mark>, Vec<Mark>)>,
+}
+
+type Mark = (Id, [u8; 8]);
+
+/// Somebody's stories are waited for so long.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// What a squad said is remembered: nobody is to say it twice in his name.
+const REMEMBERED: usize = 300;
+
 /// It is said again that we are there: seconds.
 const VOW: u64 = 3600;
 
@@ -116,6 +137,12 @@ pub struct Line {
     out: Vec<Outgoing>,
     /// Can't be checked yet.
     unknown: Vec<Unchecked>,
+    /// Our channels, by their marks.
+    channels: Vec<(Tag, String)>,
+    to_squads: VecDeque<ToSquad>,
+    /// Of whom we don't know this computer yet; and those we had.
+    of_squads: Vec<(Said, Id, String, Instant)>,
+    had: VecDeque<Said>,
     /// When the last letters left.
     pace: VecDeque<Instant>,
     said: Instant,
@@ -147,6 +174,10 @@ impl Line {
             asked: Vec::new(),
             out: Vec::new(),
             unknown: Vec::new(),
+            channels: Vec::new(),
+            to_squads: VecDeque::new(),
+            of_squads: Vec::new(),
+            had: VecDeque::new(),
             pace: VecDeque::new(),
             said: Instant::now(),
             ready: false,
@@ -193,14 +224,23 @@ impl Line {
     }
 
     pub fn channels(&mut self, all: Vec<String>) {
-        self.say(&Up::Channels(all));
+        self.channels.clear();
+        for c in all.iter().filter_map(|c| channel_name(c)) {
+            if !self.channels.iter().any(|x| x.1 == c) {
+                self.channels.push((far::tag(&c), c));
+            }
+        }
+        // (The names stay here.)
+        self.say(&Up::Channels(self.channels.iter().map(|c| c.0).collect()));
     }
 
     pub fn speak(&mut self, channel: &str, text: &str) {
-        self.say(&Up::Speak {
-            channel: channel.to_owned(),
-            text: text.to_owned(),
-        });
+        let c = channel_name(channel).unwrap_or_default();
+        let sealed = far::close(&c, text).filter(|_| !text.is_empty());
+        if let Some(sealed) = sealed {
+            let channel = far::tag(&c);
+            self.say(&Up::Speak { channel, sealed });
+        }
     }
 
     /// We are (or were) in this zone: it may tell what we do there.
@@ -222,10 +262,131 @@ impl Line {
 
     /// No name: to ours.
     pub fn speak_to_squad(&mut self, name: &str, text: &str) {
-        self.say(&Up::Squad {
-            name: name.to_owned(),
+        if text.is_empty() || self.to_squads.len() >= 20 {
+            return;
+        }
+        let name = cut(name.trim(), MOST_NAME).to_owned();
+        self.say(&Up::Mates(name.clone()));
+        self.to_squads.push_back(ToSquad {
+            name,
             text: text.to_owned(),
+            since: Instant::now(),
+            who: None,
         });
+    }
+
+    /// Whose stories we lack, or have an older one of.
+    fn lacks(&self, all: &[Mark]) -> Vec<Id> {
+        let new = |m: &&Mark| self.known.get(&m.0).is_none_or(|k| k.stamp != m.1);
+        all.iter().filter(new).map(|m| m.0).collect()
+    }
+
+    /// Who is in it now, and can read what is said to it.
+    fn who_hears(&mut self, name: &str, squad: Hash, owners: Vec<Mark>, online: Vec<Mark>) {
+        let mut all = self.to_squads.iter_mut();
+        let Some(t) = all.find(|t| t.who.is_none() && t.name == name) else {
+            return;
+        };
+        (t.since, t.who) = (
+            Instant::now(),
+            Some((squad, owners.clone(), online.clone())),
+        );
+        let mut lacks = self.lacks(&[owners, online].concat());
+        lacks.sort_unstable();
+        lacks.dedup();
+        for some in lacks.chunks(MOST_MATES) {
+            self.say(&Up::Stories(some.to_vec()));
+        }
+        self.speak_on();
+    }
+
+    /// What can go to squads goes.
+    fn speak_on(&mut self) {
+        while let Some(t) = self.to_squads.front() {
+            let late = t.since.elapsed() >= PATIENCE;
+            let Some((squad, owners, online)) = &t.who else {
+                if late {
+                    self.to_squads.pop_front();
+                    continue;
+                }
+                return;
+            };
+            if !late && !self.lacks(&[&owners[..], online].concat()).is_empty() {
+                return;
+            }
+            let keys = self.who_reads(&t.name, squad, owners, online);
+            let said = Said {
+                squad: *squad,
+                by: self.me,
+                time: crate::pilot::unix(),
+                text: t.text.clone(),
+            };
+            match keys {
+                Some(keys) => {
+                    let b = said.seal(&self.key, &keys).filter(|_| !keys.is_empty());
+                    if let Some(sealed) = b {
+                        let squad = *squad;
+                        self.say(&Up::Squad { squad, sealed });
+                    }
+                }
+                None => self.events.push(Event::Say(vec![
+                    "Who is in that squad can't be checked now, so nothing was sent. Try again."
+                        .into(),
+                ])),
+            }
+            self.to_squads.pop_front();
+        }
+    }
+
+    /// The computers of all in this squad that are online. Not the directory says who
+    /// is in it, but their own stories. `None`: that isn't this squad.
+    pub(crate) fn who_reads(
+        &self,
+        name: &str,
+        squad: &Hash,
+        owners: &[Mark],
+        online: &[Mark],
+    ) -> Option<Vec<&BoxKey>> {
+        let mut all = Squads::default();
+        for m in owners.iter().chain(online) {
+            all.follow(&m.0, |i| self.known.get(i).map(|k| &k.story));
+        }
+        let s = all.get(squad)?;
+        let asked = name.rsplit_once('~').map_or(name, |n| n.0);
+        let is = match name {
+            "" => s.members.contains_key(&self.me),
+            _ => [name, asked].iter().any(|n| s.name.eq_ignore_ascii_case(n)),
+        };
+        let on = online.iter().filter(|m| s.members.contains_key(&m.0));
+        let keys = on.filter_map(|m| self.known.get(&m.0));
+        let keys = keys.flat_map(|k| &k.keys);
+        is.then(|| keys.filter(|k| k.device != self.key.id()).collect())
+    }
+
+    /// Something said to our squad: did he really say it?
+    fn squad_said(&mut self, s: Said, device: Id, name: String, since: Instant) {
+        match self.known.get(&s.by) {
+            Some(k) if k.has(&device) => {
+                if self.had.contains(&s) {
+                    return;
+                }
+                if self.had.len() >= REMEMBERED {
+                    self.had.pop_front();
+                }
+                self.had.push_back(s.clone());
+                self.events.push(Event::Squad {
+                    name,
+                    from: k.name.clone(),
+                    text: s.text,
+                });
+            }
+            // (Asked for once; it may be a new computer of his.)
+            _ if since.elapsed() < PATIENCE && self.of_squads.len() < UNKNOWN => {
+                self.ask_for(s.by);
+                self.of_squads.push((s, device, name, since));
+            }
+            _ => {}
+        }
     }
 
     /// Who is in our channels? ([`Event::Say`])
@@ -354,6 +515,7 @@ impl Line {
         if self.ready && self.out.iter().any(|o| !o.left) {
             self.push_on();
         }
+        self.speak_on();
         if now >= self.vowed + VOW || now + VOW < self.vowed {
             self.vowed = now;
             let t = There::new(&self.place, &self.me, &self.key, now);
@@ -390,6 +552,16 @@ impl Line {
                     });
                 }
                 self.known.insert(id, k);
+                self.speak_on();
+                for (s, device, name, since) in std::mem::take(&mut self.of_squads) {
+                    if s.by == id {
+                        // (Once: this is the newest there is.)
+                        let long_ago = since.checked_sub(PATIENCE).unwrap_or(since);
+                        self.squad_said(s, device, name, long_ago);
+                    } else {
+                        self.of_squads.push((s, device, name, since));
+                    }
+                }
                 for mut u in std::mem::take(&mut self.unknown) {
                     // (Others' answers say nothing about this one.)
                     let ours = u.need.contains(&id);
@@ -448,18 +620,71 @@ impl Line {
                 self.events.push(Event::Fate { id, fate });
             }
             Down::Read { with, until } => self.events.push(Event::Read { with, until }),
-            Down::Channels(all) => self.events.push(Event::Channels(all)),
+            Down::Channels(all) => {
+                let all = all.into_iter();
+                let all = all.filter_map(|(c, n)| Some((self.channel(&c)?.to_owned(), n)));
+                let all = all.collect();
+                self.events.push(Event::Channels(all));
+            }
+            Down::Members(all) => {
+                let mut out = Vec::new();
+                for (c, names) in all {
+                    let Some(c) = self.channel(&c) else { continue };
+                    // (As the original's billing server told it.)
+                    let mut t = format!("{c}: ");
+                    for n in names {
+                        if t.len() + n.len() + 1 > 240 {
+                            out.push(std::mem::replace(&mut t, format!("{c}: ")));
+                        }
+                        if !t.ends_with(' ') {
+                            t.push(',');
+                        }
+                        t += &n;
+                    }
+                    out.push(t);
+                }
+                out.truncate(40);
+                self.events.push(Event::Say(out));
+            }
+            Down::Mates {
+                asked,
+                squad,
+                owners,
+                online,
+            } => self.who_hears(&asked, squad, owners, online),
+            Down::NoSquad { asked, why } => {
+                let mut all = self.to_squads.iter();
+                if let Some(i) = all.position(|t| t.who.is_none() && t.name == asked) {
+                    self.to_squads.remove(i);
+                }
+                self.events.push(Event::Say(vec![why]));
+                self.speak_on();
+            }
             Down::Heard {
                 channel,
                 from,
-                text,
-            } => self.events.push(Event::Heard {
-                channel,
-                from,
-                text,
-            }),
-            Down::Squad { name, from, text } => {
-                self.events.push(Event::Squad { name, from, text });
+                sealed,
+            } => {
+                let c = self.channel(&channel).map(str::to_owned);
+                if let Some((c, text)) = c.and_then(|c| Some((c.clone(), far::open(&c, &sealed)?)))
+                {
+                    self.events.push(Event::Heard {
+                        channel: c,
+                        from,
+                        text,
+                    });
+                }
+            }
+            Down::Squad {
+                squad,
+                name,
+                by,
+                sealed,
+            } => {
+                let me = self.key.id();
+                if let Some((s, device)) = Said::open(squad, by, (&me, &self.secret), &sealed) {
+                    self.squad_said(s, device, name, Instant::now());
+                }
             }
             Down::MySquad(s) => self.events.push(Event::MySquad(s)),
             Down::Lacks(all) => self.events.push(Event::Lacks(all)),
@@ -467,6 +692,11 @@ impl Line {
             Down::Places(all) => self.events.push(Event::Places(all)),
             Down::GotSessions(_) | Down::Wants(_) => {}
         }
+    }
+
+    fn channel(&self, tag: &Tag) -> Option<&str> {
+        let c = self.channels.iter().find(|c| c.0 == *tag);
+        c.map(|c| &c.1[..])
     }
 
     /// Did its writer really write it? `ask`: look him up if need be.

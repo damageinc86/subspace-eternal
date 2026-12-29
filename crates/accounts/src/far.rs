@@ -3,11 +3,13 @@
 //!
 //! Anybody can run a directory and hears this too. So a channel travels
 //! under a mark only who knows its name can make, and what is said in it is
-//! locked with that name; letters are locked for their reader anyway, and go
+//! locked with that name by the game that says it; so is a squad's chat, for the
+//! computers of those in it; letters are locked for their reader anyway, and go
 //! only where he is.
 
+use crate::book::Hash;
 use crate::desk::watch::Sum;
-use crate::talk::{LetterId, There, LONGEST_CHANNEL, MOST_TEXT};
+use crate::talk::{LetterId, There, MOST_SAID, MOST_SQUAD, MOST_TEXT};
 use net::cert::{sha256, Fingerprint};
 use net::msg::{cut, R, W};
 use net::player::{random, signed_words, Id, Key, Proof};
@@ -36,10 +38,17 @@ fn lock(channel: &str) -> Option<LessSafeKey> {
     Some(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &k).ok()?))
 }
 
-/// Something said there, and by whom.
-pub fn close(channel: &str, from: &str, text: &str) -> Option<Vec<u8>> {
+/// The mark a directory knows a channel by, from what a game says. (So nobody can
+/// make one that looks like a squad's.)
+pub fn place(tag: &Tag) -> Tag {
+    let h = sha256(&[b"subspace-eternal: channel\0place\0", &tag[..]].concat());
+    h[..8].try_into().expect("8 of 32")
+}
+
+/// Something said there. (By whom the directory says.)
+pub fn close(channel: &str, text: &str) -> Option<Vec<u8>> {
     let once: [u8; 12] = random().ok()?[..12].try_into().ok()?;
-    let mut data = W(Vec::new()).text(from).text(cut(text, MOST_TEXT)).0;
+    let mut data = W(Vec::new()).text(cut(text, MOST_TEXT)).0;
     let n = Nonce::assume_unique_for_key(once);
     lock(channel)?
         .seal_in_place_append_tag(n, Aad::empty(), &mut data)
@@ -47,7 +56,7 @@ pub fn close(channel: &str, from: &str, text: &str) -> Option<Vec<u8>> {
     Some([&once[..], &data].concat())
 }
 
-pub fn open(channel: &str, b: &[u8]) -> Option<(String, String)> {
+pub fn open(channel: &str, b: &[u8]) -> Option<String> {
     let once: [u8; 12] = b.get(..12)?.try_into().ok()?;
     let mut data = b[12..].to_vec();
     let n = Nonce::assume_unique_for_key(once);
@@ -55,10 +64,7 @@ pub fn open(channel: &str, b: &[u8]) -> Option<(String, String)> {
         .open_in_place(n, Aad::empty(), &mut data)
         .ok()?;
     let mut r = R(b);
-    Some((
-        net::directory::plain(&r.text(64)?, 64),
-        crate::talk::plain(&r.text(MOST_TEXT)?),
-    ))
+    Some(crate::talk::plain(&r.text(MOST_TEXT)?))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +92,13 @@ pub enum Body {
     },
     Speak {
         tag: Tag,
+        by: Id,
+        sealed: Vec<u8>,
+    },
+    /// To a squad ([`crate::talk::Said`]).
+    Squad {
+        squad: Hash,
+        by: Id,
         sealed: Vec<u8>,
     },
     /// For that computer of his, which is on the line there.
@@ -160,7 +173,8 @@ impl Body {
                 let w = (W(vec![3]).raw(print)).text(cut(name, MOST_ZONE));
                 ids(ids(w.u8(u8::from(*all)), here), gone)
             }
-            Body::Speak { tag, sealed } => W(vec![4]).raw(tag).bytes(sealed),
+            Body::Speak { tag, by, sealed } => W(vec![4]).raw(tag).raw(by).bytes(sealed),
+            Body::Squad { squad, by, sealed } => W(vec![14]).raw(squad).raw(by).bytes(sealed),
             Body::Letter {
                 pilot,
                 device,
@@ -224,7 +238,13 @@ impl Body {
             },
             4 => Body::Speak {
                 tag: r.take()?,
-                sealed: r.bytes(MOST_TEXT + 64 + LONGEST_CHANNEL + 64)?,
+                by: r.take()?,
+                sealed: r.bytes(MOST_SAID)?,
+            },
+            14 => Body::Squad {
+                squad: r.take()?,
+                by: r.take()?,
+                sealed: r.bytes(MOST_SQUAD)?,
             },
             5 => Body::Letter {
                 pilot: r.take()?,
@@ -347,8 +367,14 @@ mod tests {
                 here: vec![[1; 32]],
                 gone: vec![],
             },
+            Body::Squad {
+                squad: [1; 32],
+                by: [2; 32],
+                sealed: vec![1; 900],
+            },
             Body::Speak {
                 tag: [1; 8],
+                by: [2; 32],
                 sealed: vec![1; 90],
             },
             Body::Letter {
@@ -382,10 +408,10 @@ mod tests {
 
     #[test]
     fn a_channel_is_for_who_knows_its_name() {
-        let b = close("mates", "Dave", "hi").unwrap();
-        assert_eq!(open("mates", &b), Some(("Dave".into(), "hi".into())));
+        let b = close("mates", "hi all").unwrap();
+        assert_eq!(open("mates", &b), Some("hi all".into()));
         assert_eq!(open("Mates", &b), None);
-        assert!(!b.windows(4).any(|w| w == b"Dave"));
+        assert!(!b.windows(4).any(|w| w == b"hi a"));
         assert_ne!(tag("mates"), tag("mate"));
     }
 }

@@ -2299,3 +2299,9 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - `directory::copies`: folder `copies`, seven days and four weeks; [Copies...] in Directory Host, "go back to DATE" on Linux.
 - `Account::get_code`: a pilot code for older pilots, with the password they have.
 - Questions in our windows may have several rows of answers (`look::panel::question`).
+
+## 2026-12-29 — One network, step 5: nobody reads along
+
+- `talk::{Said, Up::Mates, Up::Stories, Up::Squad, Down::Mates}`: a game asks who of a squad is online, checks it in their stories, and
+  locks the line for their computers. Channels: only marks and locked text leave the game.
+- Next: he and his friend test all five steps (`docs/NETWORK-TEST-GUIDE.md`); then which directory is the real genesis.

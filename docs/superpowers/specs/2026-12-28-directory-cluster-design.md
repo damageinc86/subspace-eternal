@@ -89,7 +89,8 @@ Each step is a build of its own that the owner tests. Pilots, squads and records
    fault may be ours). Games don't compare the sums yet (L47).
 4. (Built 2026-12-29.) A pilot code for everybody: an older pilot gets one when he enters on another computer, changes
    his password, or presses [Get one...].
-5. Squad chat and channels locked.
+5. (Built 2026-12-29.) Squad chat and channels locked. As built: every line to a squad has a key of its own, given to the computers of
+   the members that are online, so there is no key to be renewed. Channels are locked by the game, not by the directory any more.
 
 ## Open
 

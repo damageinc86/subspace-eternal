@@ -651,6 +651,7 @@ fn invented_directories_keep_no_room() {
         seed[..4].copy_from_slice(&i.to_le_bytes());
         let b = crate::far::Body::Speak {
             tag: [0; 8],
+            by: [0; 32],
             sealed: vec![],
         };
         Far::new(&Key::from_seed(&seed), None, 5, &b)
@@ -775,6 +776,17 @@ fn letter(n: u8, a: &Account, to: &Account, text: &str) -> Letter {
         time: unix(),
         text: text.into(),
     }
+}
+
+/// (The one who speaks has to ask who hears it.)
+fn heard_by(from: &mut Line, l: &mut Line) -> String {
+    until(|| {
+        from.poll(unix());
+        l.poll(unix());
+        let has = |e: &Event| matches!(e, Event::Squad { .. } | Event::Heard { .. });
+        l.events.iter().any(has).then_some(())
+    });
+    heard(l)
 }
 
 fn heard(l: &mut Line) -> String {
@@ -1037,17 +1049,56 @@ fn a_squad_talks_across_directories() {
     is(&mut d, Some(2));
     is(&mut z, Some(2));
     d.speak_to_squad("", "hi all");
-    assert_eq!(heard(&mut z), "(#The Aces)Dave: hi all");
+    assert_eq!(heard_by(&mut d, &mut z), "(#The Aces)Dave: hi all");
     // Somebody who isn't in it: he may speak to it, but hears nothing.
     a.speak_to_squad("the aces", "any room?");
-    assert_eq!(heard(&mut d), "(#The Aces)Ann: any room?");
+    assert_eq!(heard_by(&mut a, &mut d), "(#The Aces)Ann: any room?");
     assert_eq!(heard(&mut z), "(#The Aces)Ann: any room?");
     a.speak_to_squad("", "x");
     assert_eq!(said(&mut a), ["You are not on a squad."]);
     squad(&w, 0, &mut dave, "?squadkick=zed");
     is(&mut z, None);
     is(&mut d, Some(1));
-    d.speak_to_squad("", "he is gone");
+    // A directory that says somebody else were in it, or that it were another squad:
+    // the game sees in the stories that it isn't so.
+    a.who("Dave");
+    until(|| {
+        a.poll(unix());
+        let is = |e: &Event| matches!(e, Event::Is { id, .. } if *id == dave.id);
+        a.events.iter().any(is).then_some(())
+    });
+    let squad_id = w.with(0, |d| d.people.squad_of(&dave.id).unwrap().id);
+    let all = [(dave.id, [0; 8]), (zed.id, [0; 8]), (ann.id, [0; 8])];
+    let owners = &all[..1];
+    let n = |name: &str, q: &[u8; 32]| Some(a.who_reads(name, q, owners, &all)?.len());
+    assert_eq!(
+        n("The Aces", &squad_id),
+        Some(1),
+        "Dave's, and nobody else's"
+    );
+    assert_eq!(n("Others", &squad_id), None);
+    assert_eq!(n("", &squad_id), None, "she isn't in it");
+    assert_eq!(n("The Aces", &[1; 32]), None);
+    // One more of his computers, and somebody new: both read what comes now.
+    let lap = pilot::enter(&w.pc("a2"), &mut w.talk(1), ("Dave", PASSWORD, CODE), "").unwrap();
+    let mut d2 = line(&w, 1, &lap);
+    let mut bob = w.pilot(0, "e", "Bob");
+    w.even(&[0, 1]);
+    let mut b = line(&w, 0, &bob);
+    squad(&w, 0, &mut bob, "?squadjoin=the aces:tiger");
+    is(&mut b, Some(2));
+    until(|| {
+        // (Until his directory knows of both.)
+        d.speak_to_squad("", "he is gone");
+        for _ in 0..200 {
+            d.poll(unix());
+            b.poll(unix());
+            d2.poll(unix());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let has = |l: &Line| l.events.iter().any(|e| matches!(e, Event::Squad { .. }));
+        (has(&b) && has(&d2)).then_some(())
+    });
     d.speak_to_squad("nobodies", "x");
     assert_eq!(said(&mut d), ["This squad does not exist."]);
     a.poll(unix());

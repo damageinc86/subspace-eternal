@@ -6,7 +6,7 @@ use crate::far::{self, Body, Tag};
 use crate::people::People;
 use crate::say::{proven_computer, PAGE};
 use crate::talk::{
-    channel_name, got_words, read_words, BoxKey, Down, Fate, LetterId, Session, There, Up,
+    got_words, read_words, BoxKey, Down, Fate, LetterId, Session, There, Up, MOST_MATES,
 };
 use net::cert::{fingerprint_of, signed_by, Fingerprint};
 use net::msg::{R, W};
@@ -179,9 +179,10 @@ struct Game {
     device: Id,
     there: There,
     at: Option<Fingerprint>,
-    channels: Vec<String>,
-    /// The channel of his squad ([`squad_channel`]), and its name.
-    squad: Option<(String, String)>,
+    /// As his game says them ([`far::tag`]).
+    channels: Vec<Tag>,
+    /// The mark of his squad ([`squad_tag`]), and its name.
+    squad: Option<(Tag, String)>,
 }
 
 struct Zone {
@@ -231,13 +232,14 @@ pub struct Board {
     /// Lines of a pilot's games.
     games: HashMap<Id, Vec<LineId>>,
     zones: HashMap<Fingerprint, LineId>,
-    channels: HashMap<String, BTreeSet<LineId>>,
+    /// By [`far::place`], and [`squad_tag`].
+    channels: HashMap<Tag, BTreeSet<LineId>>,
     watchers: HashMap<Id, HashSet<LineId>>,
     /// Where each was when his watchers were told last.
     told: HashMap<Id, Option<String>>,
     /// Whose place may have changed; whose channels.
     moved: HashSet<Id>,
-    stirred: HashSet<String>,
+    stirred: HashSet<Tag>,
     out: Vec<(LineId, Down)>,
     rates: HashMap<(Id, u8), (u64, u32)>,
     /// Sessions of each zone up to this number are counted.
@@ -260,10 +262,10 @@ pub struct Board {
     pub log: Vec<String>,
 }
 
-/// A squad's lines go like a channel's, but nobody can join this one: no
-/// channel's name is that long.
-fn squad_channel(id: &crate::book::Hash) -> String {
-    format!("#{}", hex(id))
+/// Who of a squad is online is counted like a channel's people, but nobody can join
+/// this one ([`far::place`]).
+fn squad_tag(id: &crate::book::Hash) -> Tag {
+    far::tag(&format!("#{}", hex(id)))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -553,7 +555,11 @@ impl Board {
         }
         for c in std::mem::take(&mut self.stirred) {
             for l in self.channels.get(&c).cloned().unwrap_or_default() {
-                let d = if c.starts_with('#') {
+                let squad = match self.lines.get(&l) {
+                    Some(Line::Game(g)) => g.squad.as_ref().is_some_and(|s| s.0 == c),
+                    _ => false,
+                };
+                let d = if squad {
                     self.his_squad(l)
                 } else {
                     self.his_channels(l)
@@ -591,20 +597,19 @@ impl Board {
             return Down::Channels(Vec::new());
         };
         let all = g.channels.iter();
-        Down::Channels(all.map(|c| (c.clone(), self.count(c))).collect())
+        Down::Channels(all.map(|c| (*c, self.count(&far::place(c)))).collect())
     }
 
     /// How many are in a channel.
-    fn count(&self, c: &str) -> u16 {
-        let all = self.channels.get(c).into_iter().flatten();
+    fn count(&self, tag: &Tag) -> u16 {
+        let all = self.channels.get(tag).into_iter().flatten();
         let who = all.filter_map(|l| match self.lines.get(l) {
             Some(Line::Game(g)) => Some(g.pilot),
             _ => None,
         });
         let mut who = who.collect::<HashSet<_>>();
-        let tag = far::tag(c);
         let away = self.far.iter();
-        let there = away.filter(|f| f.1.values().any(|a| a.tags.contains(&tag)));
+        let there = away.filter(|f| f.1.values().any(|a| a.tags.contains(tag)));
         who.extend(there.map(|f| *f.0));
         who.len().min(9999) as u16
     }
@@ -632,7 +637,7 @@ impl Board {
             return;
         };
         let s = b.people.squad_of(&g.pilot);
-        let now = s.map(|s| (squad_channel(&s.id), b.people.squads.shown(s)));
+        let now = s.map(|s| (squad_tag(&s.id), b.people.squads.shown(s)));
         if g.squad == now {
             return;
         }
@@ -641,7 +646,7 @@ impl Board {
             self.quit(l, c);
         }
         if let Some((c, _)) = now {
-            self.channels.entry(c.clone()).or_default().insert(l);
+            self.channels.entry(c).or_default().insert(l);
             self.stirred.insert(c);
         }
         let d = self.his_squad(l);
@@ -649,7 +654,7 @@ impl Board {
         self.say_on(l);
     }
 
-    fn quit(&mut self, l: LineId, c: String) {
+    fn quit(&mut self, l: LineId, c: Tag) {
         if let Some(all) = self.channels.get_mut(&c) {
             all.remove(&l);
             if all.is_empty() {
@@ -664,7 +669,7 @@ impl Board {
             return;
         };
         for c in std::mem::take(&mut g.channels) {
-            self.quit(l, c);
+            self.quit(l, far::place(&c));
         }
     }
 
@@ -1088,11 +1093,12 @@ impl Board {
                     return Ok(());
                 }
                 self.leave_channels(l);
-                let mut mine: Vec<String> = Vec::new();
-                for c in all.iter().filter_map(|c| channel_name(c)) {
+                let mut mine: Vec<Tag> = Vec::new();
+                for c in all {
                     if !mine.contains(&c) {
-                        self.channels.entry(c.clone()).or_default().insert(l);
-                        self.stirred.insert(c.clone());
+                        let at = far::place(&c);
+                        self.channels.entry(at).or_default().insert(l);
+                        self.stirred.insert(at);
                         mine.push(c);
                     }
                 }
@@ -1113,81 +1119,89 @@ impl Board {
                 };
                 let mut out = Vec::new();
                 for c in &g.channels {
-                    let all = self.channels.get(c).into_iter().flatten();
+                    let tag = far::place(c);
+                    let all = self.channels.get(&tag).into_iter().flatten();
                     let mut names: BTreeSet<String> = all
                         .filter_map(|l| match self.lines.get(l) {
                             Some(Line::Game(g)) => Some(g.name.clone()),
                             _ => None,
                         })
                         .collect();
-                    let tag = far::tag(c);
                     let there = self.far.iter();
                     let there = there.filter(|f| f.1.values().any(|a| a.tags.contains(&tag)));
                     names.extend(there.filter_map(|f| b.people.shown(f.0)));
-                    // (As the original's billing server told it.)
-                    let mut t = format!("{c}: ");
-                    for n in names {
-                        if t.len() + n.len() + 1 > 240 {
-                            out.push(std::mem::replace(&mut t, format!("{c}: ")));
-                        }
-                        if !t.ends_with(' ') {
-                            t.push(',');
-                        }
-                        t += &n;
-                    }
-                    out.push(t);
-                    if out.len() > 40 {
-                        break;
-                    }
+                    // (In one message: so many at most.)
+                    out.push((*c, names.into_iter().take(500).collect()));
                 }
-                self.out.push((l, Down::Say(out)));
+                self.out.push((l, Down::Members(out)));
             }
-            Up::Speak { channel, text } => {
+            Up::Speak { channel, sealed } => {
                 if self.over(me, 3, 15, now) {
                     say(self, SLOWLY.into());
                     return Ok(());
                 }
-                let c = channel_name(&channel).unwrap_or_default();
-                let all = self.channels.get(&c).cloned().unwrap_or_default();
-                if !all.contains(&l) || text.is_empty() {
+                let here = self.channels.get(&far::place(&channel));
+                let all = here.cloned().unwrap_or_default();
+                if !all.contains(&l) {
                     return Ok(());
-                }
-                if let Some(sealed) = far::close(&c, name, &text) {
-                    let tag = far::tag(&c);
-                    self.to_far.push((None, Body::Speak { tag, sealed }));
                 }
                 let d = Down::Heard {
-                    channel: c,
+                    channel,
                     from: name.to_owned(),
-                    text,
+                    sealed: sealed.clone(),
                 };
-                self.out
-                    .extend(all.into_iter().filter(|x| *x != l).map(|x| (x, d.clone())));
+                let others = all.into_iter().filter(|x| *x != l);
+                self.out.extend(others.map(|x| (x, d.clone())));
+                let (tag, by) = (channel, me);
+                self.to_far.push((None, Body::Speak { tag, by, sealed }));
             }
-            // (To any squad, as in the original.)
-            Up::Squad { name: to, text } => {
-                if self.over(me, 3, 15, now) {
+            // (Of any squad, as in the original: one may talk to it.)
+            Up::Mates(asked) => {
+                if self.over(me, 7, 15, now) {
                     say(self, SLOWLY.into());
                     return Ok(());
                 }
-                let to = to.trim();
-                let (s, not) = match to {
+                let (s, not) = match asked.trim() {
                     "" => (b.people.squad_of(&me), "You are not on a squad."),
                     n => (b.people.squads.named(n), "This squad does not exist."),
                 };
-                let Some(s) = s else {
-                    say(self, not.into());
-                    return Ok(());
+                let d = match s {
+                    Some(s) => {
+                        let stamped = |id: &Id| Some((*id, self.stamp(id, b, now)?));
+                        let on = |m: &&Id| self.games.contains_key(*m) || self.far.contains_key(*m);
+                        let online = s.members.keys().filter(on).filter_map(stamped);
+                        Down::Mates {
+                            asked,
+                            squad: s.id,
+                            owners: s.owners.iter().filter_map(stamped).collect(),
+                            online: online.take(MOST_MATES).collect(),
+                        }
+                    }
+                    None => Down::NoSquad {
+                        asked,
+                        why: not.into(),
+                    },
                 };
-                if text.is_empty() {
+                self.out.push((l, d));
+            }
+            Up::Stories(all) => {
+                if all.len() > 2 * MOST_MATES || self.over(me, 8, 30, now) {
                     return Ok(());
                 }
-                let c = squad_channel(&s.id);
-                if let Some(sealed) = far::close(&c, name, &text) {
-                    let tag = far::tag(&c);
-                    self.to_far.push((None, Body::Speak { tag, sealed }));
+                for id in all {
+                    if let Some(d) = self.pilot("", &id, b, now) {
+                        self.out.push((l, d));
+                    }
                 }
-                self.tell_squad(&c, Some(l), name, &text);
+            }
+            Up::Squad { squad, sealed } => {
+                if self.over(me, 3, 15, now) {
+                    say(self, SLOWLY.into());
+                    return Ok(());
+                }
+                self.tell_squad(&squad, Some(l), me, &sealed);
+                let by = me;
+                self.to_far.push((None, Body::Squad { squad, by, sealed }));
             }
             Up::Find(who) => {
                 let t = if self.over(me, 4, 20, now) {
@@ -1479,8 +1493,8 @@ impl Board {
             pilot: g.pilot,
             there: g.there.clone(),
             at: g.at,
-            tags: (g.channels.iter().chain(g.squad.iter().map(|s| &s.0)))
-                .map(|c| far::tag(c))
+            tags: (g.channels.iter().map(far::place))
+                .chain(g.squad.iter().map(|s| s.0))
                 .collect(),
         })
     }
@@ -1689,26 +1703,19 @@ impl Board {
                     }
                 }
             }
-            Body::Speak { tag, sealed } => {
-                let Some(c) = self.channels.keys().find(|c| far::tag(c) == tag).cloned() else {
-                    return;
-                };
-                let Some((from, text)) = far::open(&c, &sealed) else {
-                    return;
-                };
-                if c.starts_with('#') {
-                    self.tell_squad(&c, None, &from, &text);
-                    return;
-                }
-                for l in self.channels.get(&c).into_iter().flatten() {
+            Body::Speak { tag, by, sealed } => {
+                let from = b.people.shown(&by).unwrap_or_default();
+                let all = self.channels.get(&far::place(&tag));
+                for l in all.into_iter().flatten() {
                     let d = Down::Heard {
-                        channel: c.clone(),
+                        channel: tag,
                         from: from.clone(),
-                        text: text.clone(),
+                        sealed: sealed.clone(),
                     };
                     self.out.push((*l, d));
                 }
             }
+            Body::Squad { squad, by, sealed } => self.tell_squad(&squad, None, by, &sealed),
             Body::Letter {
                 pilot,
                 device,
@@ -1767,27 +1774,36 @@ impl Board {
         his && signed_words(device, words, sig)
     }
 
-    fn tell_squad(&mut self, c: &str, but: Option<LineId>, from: &str, text: &str) {
-        for l in self.channels.get(c).into_iter().flatten() {
+    fn tell_squad(&mut self, squad: &crate::book::Hash, but: Option<LineId>, by: Id, b: &[u8]) {
+        let all = self.channels.get(&squad_tag(squad));
+        for l in all.into_iter().flatten().filter(|l| Some(**l) != but) {
             let Some(Line::Game(g)) = self.lines.get(l) else {
                 continue;
             };
-            let Some((_, name)) = g.squad.as_ref().filter(|_| Some(*l) != but) else {
-                continue;
-            };
+            let Some((_, name)) = &g.squad else { continue };
             let d = Down::Squad {
+                squad: *squad,
                 name: name.clone(),
-                from: from.to_owned(),
-                text: text.to_owned(),
+                by,
+                sealed: b.to_vec(),
             };
             self.out.push((*l, d));
         }
     }
 
+    /// So a game knows whether it has the newest of him.
+    fn stamp(&self, id: &Id, b: &Books, now: u64) -> Option<[u8; 8]> {
+        let (_, devices) = b.pilot(id, now)?;
+        let last = b.people.story(id)?.face().last;
+        let mut keys = b.people.boxes(id).to_vec();
+        keys.retain(|k| devices.contains(&k.device));
+        Some(crate::talk::stamp(&last, &keys))
+    }
+
     /// Channels with other people in them than before.
     fn stir(&mut self, tags: &[Tag]) {
-        let all = self.channels.keys().filter(|c| tags.contains(&far::tag(c)));
-        self.stirred.extend(all.cloned().collect::<Vec<_>>());
+        let all = tags.iter().filter(|c| self.channels.contains_key(*c));
+        self.stirred.extend(all.copied().collect::<Vec<_>>());
     }
 
     /// Seconds he played in zones that report here.

@@ -3052,7 +3052,9 @@ original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its o
 - A squad lasts as long as its owner is in it: he gives it away (`?squadgrant`) or dissolves it. Alone in it, `?squadleave` does. Its name is free
   then.
 - Two groups of directories meet, each with an "Aces": the one known later is shown as `Aces~2`, as with pilots.
-- What a squad writes goes through the directories like channels: their owners could read it. Private chats they can't.
+- What a squad writes is locked by the writer's game, each line with a key of its own, for the computers of all members that are online
+  (`talk::Said`). So nobody else reads it, from the first line after somebody left or was kicked, and no directory ever does. Who is in the
+  squad the game sees in the pilots' own stories, not from the directory (`Line::who_reads`).
 
 ### A directory for a Linux server, by itself (owner, 2026-12-28)
 
@@ -3116,6 +3118,21 @@ official set of pilots (`2026-12-26-keepers-design.md` is history).
 - Chats, whereabouts and letters go between directories (`accounts::far`): signed, numbered, passed on once.
 - A folder of the build before is taken over at the first start and kept as `pilots-before`. No way back.
 - A server without a window: `directories.txt` beside its settings, one address a line; "remove ADDRESS" takes one away.
+
+### One network of directories (owner, 2026-12-28; built 2026-12-29)
+
+Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In short:
+
+- One leads (it gives out names), all others copy it and each other, in the order they came. Gone for 15 minutes: the next one leads. Back: at
+  the end. Nobody votes, and nobody can be asked for a favour (`accounts::network`, `desk::cluster`).
+- Who leads signs a short sum of all pilots every minute. Two that contradict each other are proof, and that directory is dropped by every
+  other one for itself (`desk::watch`). Leaving things out for 10 minutes counts as being gone.
+- Dated copies in the folder `copies` (`directory::copies`). No message can make a directory delete pilots.
+- Every pilot gets a pilot code (`Account::get_code`).
+- No owner of a directory reads any chat. Channels are locked with their name by the game, and directories only know a mark of it
+  (`far::tag`); a name that is easy to guess can be guessed. An owner still sees who writes to whom and when, and he could keep it from
+  a game that somebody was just kicked from a squad.
+- Test networks only: throw away, who leads, the waiting time.
 
 ### Progress bars (owner, 2026-12-27)
 

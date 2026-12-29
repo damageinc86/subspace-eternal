@@ -115,7 +115,7 @@ fn a_thousand_lines() {
         let w = ids[..50].to_vec();
         board.hear(l, Up::Watch(w), &c, &b, now).unwrap();
         board
-            .hear(l, Up::Channels(vec!["all".into()]), &c, &b, now)
+            .hear(l, Up::Channels(vec![[1; 8]]), &c, &b, now)
             .unwrap();
     }
     board.tick(now);
@@ -154,11 +154,9 @@ fn a_thousand_lines() {
     assert_eq!(n(|d| matches!(d, Down::Letter { .. })), N);
     took("1,000 letters", t, out);
     let t = Instant::now();
-    let channel = "all".to_owned();
-    let text = "hello all".into();
-    board
-        .hear(0, Up::Speak { channel, text }, &c, &b, now)
-        .unwrap();
+    let (channel, sealed) = ([1; 8], vec![1; 60]);
+    let up = Up::Speak { channel, sealed };
+    board.hear(0, up, &c, &b, now).unwrap();
     took("one line to 1,000", t, board.take());
     let t = Instant::now();
     for i in 0..N {
