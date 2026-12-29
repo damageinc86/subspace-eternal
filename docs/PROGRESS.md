@@ -2263,3 +2263,9 @@ Both went well (still with the builds before the merge). His three findings, fix
 
 Network version still 20, **SPEAKS 8: directory, Zone Host and games all need this build**, the Linux directory too.
 Next: he updates all, takes the old directory out of Zone Host and the games, and looks again. Open: Q42, Q43, Q44.
+
+## 2026-12-28, night — Brainstorming: one network of directories
+
+No code. One leader, automatic backups, a line of succession, signed fingerprints, no chat readable by owners:
+`docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. Waits for the owner's yes. Player-to-player was looked at and dropped; no other
+websites; Zone Host stays as it is. His test of a new squad at the new directory (build of run 52429416066) is still to come.

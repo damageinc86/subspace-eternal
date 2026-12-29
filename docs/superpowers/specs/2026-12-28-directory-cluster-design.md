@@ -1,0 +1,80 @@
+# One network of directories that keep each other in check
+
+Brainstormed with the owner on 2026-12-28. **Not approved for building yet.** It changes
+`2026-12-27-equal-directories-design.md` (all equal, any number of separate groups) into one
+network with one leader and automatic backups.
+
+## Why
+
+The pilot database must survive negligence, a corrupt operator and catastrophe, as the billing
+server of today's community would not. The community is, in the owner's words, power hungry and
+toxic: nothing may depend on votes, on anybody's goodwill or on who is friends with whom. The lead
+is a chore for the good of all, and losing it costs nobody anything.
+
+Not wanted: votes of owners; other websites (Discord etc.); player-to-player storage; zone hosts
+as helpers (Zone Host only hosts zones).
+
+## Agreed
+
+1. **One leads, all others back it up** and each other. The first one is the genesis. A new
+   directory points to an existing one, copies all, stays the same. No waiting period.
+2. **The program has no way to start a separate network**, but for a hidden switch for tests. The
+   game has the network's identity built in and takes only directories that prove they belong to
+   it. Somebody who changes the program can make his own network, but only reaches players who
+   type his address.
+3. **The next in line takes over** when the leader is gone for about 15 minutes. The line is the
+   order of joining, signed and known to all (not uptime: that can be faked).
+4. **Who comes back goes to the end of the line**, the genesis too.
+5. **Backups serve players all the time**: passwords, letters, who is where. They pass on what
+   changes something. While nobody leads, only new pilots and new names wait.
+6. **Signed fingerprints, every minute.** The leader signs a short sum of all it has, each naming
+   the one before. The others and the games compare. Two that contradict each other are the proof
+   of cheating: that directory is dropped, by every program for itself.
+7. **Ignoring counts as being gone.** A backup that passed on a valid, signed request which isn't
+   in the leader's sums ten minutes later treats the leader as silent.
+8. **A name is final once a backup has it too**, normally within seconds. No week of waiting.
+9. **Every pilot has a pilot code**; older ones get one at the next password change or entry. All
+   backups must have the locked keys, or none could take over; with the code they are of no use to
+   their owners.
+10. **No owner of a directory reads any chat.** Private messages are locked already. Squad chat gets
+    a key only members have, a new one whenever somebody leaves or is kicked. Channels are locked
+    with their name.
+11. **Everybody sees how it is**: "4 directories, all the same", in red "Only 1 directory left!".
+12. As built: pilots sign their own changes; passwords, codes and words stay with the player; a game
+    keeps only its own pilots; kicks and bans belong to the zones.
+
+## Proposed here, to be looked at
+
+- **No false alarm by a single one.** A directory that says "the leader is gone" could mean that it
+  is cut off itself, or lie. A program follows a new leader only if it can't reach the old one
+  either, or if the next *two* in the line both sign that it was gone (with two directories in all:
+  the one next in line). Whoever starts ten directories is at the end of the line: they count for
+  nothing here.
+- **The network was split** and both halves had a leader: the older place in the line keeps the names
+  given meanwhile. The other pilot of that name keeps everything and picks another name.
+- **Limits:** one directory for each internet address, 50 in all. Away for 30 days: off the list.
+- **Each keeps dated copies** of its own (seven days, four weeks) against a fault in our own program.
+  No message can make a directory delete pilots.
+
+## What it can't do
+
+- All directories lost at once: zones still know who everybody is, each game has its own pilot; both
+  bring that to a new one. The network's identity must then come from a kept copy, or a new build.
+- Fewer than two directories is no safety; three run by different people in different places is good.
+- An owner still sees who writes to whom, and when. He can join a channel whose name he knows.
+- Whoever publishes the program sets its rules. Against that: the code is public, and no directory is
+  made to update.
+
+## In which order
+
+Each step is a build of its own that the owner tests. Pilots, squads and records are kept.
+
+1. One network: its identity, "point to an existing one" first, the line, the health light.
+2. Leading, passing on, taking over, going to the end of the line; names final at once.
+3. Signed fingerprints, proof of cheating, dropping; dated copies.
+4. A pilot code for everybody.
+5. Squad chat and channels locked.
+
+## Open
+
+- Which directory becomes the real genesis, and when (until then: test networks).
