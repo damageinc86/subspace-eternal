@@ -115,7 +115,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir "try it" && tar xzf alone/*.tar.gz -C "try it" && cd "try it/subspace-eternal-directory"
-          printf 'Night list\n\n' | sh start.sh
+          printf 'test\nNight list\n' | sh start.sh
           sleep 15; cat status.txt
           grep -q 'The directory "Night list" runs on port 7700' status.txt
           grep -q "Pilots: 0" status.txt
@@ -134,7 +134,7 @@ jobs:
           # Without systemd, and nothing installed.
           cd ../..
           for i in alpine:3.12 debian:9; do
-            docker run --rm -v "$PWD/alone:/s:ro" "$i" sh -c 'cd /tmp && tar xzf /s/*.tar.gz && cd subspace-eternal-directory && printf "x\n127.0.0.1\n" | sh start.sh && sleep 12 && cat status.txt && grep -q "Pilots: 0" status.txt && sh stop.sh'
+            docker run --rm -v "$PWD/alone:/s:ro" "$i" sh -c 'cd /tmp && tar xzf /s/*.tar.gz && cd subspace-eternal-directory && printf "127.0.0.1\nx\n" | sh start.sh && sleep 12 && cat status.txt && grep -q "Pilots: 0" status.txt && sh stop.sh'
           done
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'

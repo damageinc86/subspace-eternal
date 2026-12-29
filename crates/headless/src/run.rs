@@ -276,7 +276,7 @@ fn how(s: &directory::Shown) -> String {
                     format!("number {} of {} in line", i + 1, n.line.len())
                 });
                 format!(
-                    "\n{kind} {}: {}. This directory is {place}.",
+                    "\n{kind} {}: {}\nThis directory is {place}.",
                     n.short,
                     n.health.text()
                 )
