@@ -2242,3 +2242,24 @@ protocol number plus one.
 
 Next: the owner's results of the squads test and internet test 9, both with
 this build.
+
+## 2026-12-28, evening — The owner's squads and records tests, and what they found
+
+Both went well (still with the builds before the merge). His three findings, fixed:
+- The Squad column (F2) stayed empty. Cause, reproduced here: two directories that both have the pilots but aren't linked. `?squad...` goes to the
+  first that answers, the zone asks another. Now every game tells all of the player's own directories about its own pilots, when it starts, each
+  hour and after every squad command (`lan::pilots::bring`). His zone's log fits; his directories themselves weren't looked at.
+- Commands (`?...`) work in the window Chats too; the answer to `?squad...` stands there. They are never sent to the others (one may hold a password).
+- What a zone says (kick, full, shut down...) stands under the zone's name, not "Local VS.". A reason that ends with a full stop no longer gets two.
+
+- "Altec~2": his friend deleted his pilots (that only takes them off the computer) and made one of the same name at the new Linux directory; the zone still
+  knew the old one. The owner's rule (2026-12-28): a directory that was replaced has no bearing on making a pilot again or getting an old one back.
+  Now: names of the zone's directory go first (`People::home`); left-over pilots who never came themselves don't keep a name at a directory
+  that is linked with none (`Desk::is_free`); each game brings its own pilots to a new directory (`accounts::pilot::bring`), with what
+  passwords of their group are proven with (`Desk::learn_from_copy`), so name and password work there.
+- **Who keeps what** (owner, 2026-12-28, after "every other player has my 12 words!?": nobody had, but everybody's game had everybody's locked
+  key, on which passwords could be tried). A game keeps its own pilots only; the copy older builds left is deleted. Zones keep who
+  everybody is, without locked keys (`People::open_copy`, `swap::Kind`). Directories keep all.
+
+Network version still 20, **SPEAKS 8: directory, Zone Host and games all need this build**, the Linux directory too.
+Next: he updates all, takes the old directory out of Zone Host and the games, and looks again. Open: Q42, Q43, Q44.

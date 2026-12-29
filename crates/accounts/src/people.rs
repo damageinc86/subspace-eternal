@@ -34,6 +34,19 @@ fn sealed_words(pilot: &Id, s: &Secret) -> Vec<u8> {
 }
 
 impl Sealed {
+    /// That there is one, but not what is in it.
+    pub fn husk(&self) -> Sealed {
+        Sealed {
+            master: self.master,
+            secret: Secret {
+                upload: Vec::new(),
+                locked: Vec::new(),
+                coded: self.secret.coded,
+            },
+            sig: [0; 64],
+        }
+    }
+
     pub fn new(pilot: &Id, master: &Key, secret: Secret) -> Sealed {
         Sealed {
             master: master.id(),
@@ -226,12 +239,14 @@ impl One {
         f.master == *master || f.open.iter().any(asks)
     }
 
-    /// The same wherever the same is known of him.
-    fn print(&self) -> [u8; 16] {
+    /// The same wherever the same is known of him. `sealed`: with what his
+    /// passwords are proven with, which only directories tell each other.
+    fn print(&self, sealed: bool) -> [u8; 16] {
         let f = self.story.face();
         let mut all = f.last.to_vec();
         all.push(u8::from(self.story.has_work()));
-        let mut s: Vec<_> = self.sealed.iter().map(Sealed::hash).collect();
+        let some = self.sealed.iter().filter(|_| sealed);
+        let mut s: Vec<_> = some.map(Sealed::hash).collect();
         s.sort();
         all.extend(s.concat());
         let mut b: Vec<_> = self
@@ -275,7 +290,9 @@ pub struct People {
     names: HashMap<String, Vec<Id>>,
     /// Every computer that is or was somebody's.
     computers: HashMap<Id, Vec<Id>>,
+    /// With and without what passwords are proven with ([`One::print`]).
     sums: Sums,
+    bare: Sums,
     pub squads: crate::squads::Squads,
     file: Option<Growing>,
     /// It couldn't be written: nothing is taken any more.
@@ -285,6 +302,11 @@ pub struct People {
     /// Directories whose word on time played goes before strangers', and how
     /// far. (Of so many only the time of [`MOST_PLAYED`] is kept.)
     pub near: HashMap<Id, u8>,
+    /// The group whose names go before others' here: of our directory now.
+    /// (One that was replaced has no say; owner, 2026-12-28.)
+    pub home: Option<Id>,
+    /// Groups of which somebody is here.
+    marks: std::collections::HashSet<Id>,
 }
 
 const BEGIN: u8 = 1;
@@ -294,6 +316,40 @@ const WORK: u8 = 4;
 const SEALED: u8 = 5;
 const BOX: u8 = 6;
 const PLAYED: u8 = 7;
+
+/// Writes the file anew without what passwords are proven with.
+fn strip(path: &Path) -> std::io::Result<()> {
+    let (file, found) =
+        Growing::open(path, Lock::default(), Some(&path.with_extension("damaged")))?;
+    drop(file);
+    let tmp = path.with_extension("new");
+    let _ = std::fs::remove_file(&tmp);
+    let (mut new, _) = Growing::open(&tmp, Lock::default(), None)?;
+    for piece in &found.pieces {
+        let mut r = R(piece);
+        let mut out = Vec::new();
+        while let Some(one) = (!r.0.is_empty())
+            .then(|| r.bytes(usize::from(u16::MAX)))
+            .flatten()
+        {
+            if one.first() != Some(&SEALED) {
+                record(&mut out, W(one));
+            }
+        }
+        if !out.is_empty() {
+            new.add(&out, false)?;
+        }
+    }
+    drop(new);
+    std::fs::File::options()
+        .write(true)
+        .open(&tmp)?
+        .sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    // (What was put aside as damaged may hold them too.)
+    let _ = std::fs::remove_file(path.with_extension("damaged"));
+    Ok(())
+}
 
 /// Several of these are one piece in the file: all of them are on the disk,
 /// or none.
@@ -320,12 +376,31 @@ impl People {
             names: HashMap::new(),
             computers: HashMap::new(),
             sums: vec![[0; 16]; 256],
+            bare: vec![[0; 16]; 256],
             squads: Default::default(),
             file: None,
             broken: None,
             doubt: false,
             near: HashMap::new(),
+            home: None,
+            marks: Default::default(),
         }
+    }
+
+    /// A copy as zones keep one: nobody's password can be tried on it (owner,
+    /// 2026-12-28). What builds before left in it goes, once.
+    pub fn open_copy(path: &Path) -> Result<(People, Option<String>), String> {
+        let done = path.with_extension("bare");
+        if !done.exists() {
+            if path.exists() {
+                strip(path).map_err(|e| format!("{} can't be written ({e})", path.display()))?;
+            }
+            if let Some(d) = path.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(&done, b"");
+        }
+        People::open(path)
     }
 
     /// Those in this file, or a new one. Also what was wrong with it: what
@@ -387,6 +462,7 @@ impl People {
                     boxes: Vec::new(),
                     played: Vec::new(),
                 };
+                self.marks.insert(one.story.mark);
                 self.all.insert(id, one);
                 self.sum(&id);
                 id
@@ -441,9 +517,13 @@ impl People {
     /// only ours.)
     fn sum(&mut self, id: &Id) {
         if let Some(o) = self.all.get(id).filter(|o| o.story.has_work()) {
-            let p = o.print();
-            let s = &mut self.sums[usize::from(id[0])];
-            s.iter_mut().zip(p).for_each(|(a, b)| *a ^= b);
+            for (p, sums) in [
+                (o.print(true), &mut self.sums),
+                (o.print(false), &mut self.bare),
+            ] {
+                let s = &mut sums[usize::from(id[0])];
+                s.iter_mut().zip(p).for_each(|(a, b)| *a ^= b);
+            }
         }
     }
 
@@ -538,7 +618,13 @@ impl People {
         self.all.get(id).map_or(&[], |o| &o.sealed)
     }
 
-    /// Those who are called so now, in the order they were known here.
+    /// Whether anybody here was made in this group.
+    pub fn has_of(&self, mark: &Id) -> bool {
+        self.marks.contains(mark)
+    }
+
+    /// Those who are called so now: of our own group first, then in the order
+    /// they were known here.
     fn called(&self, name: &str) -> impl Iterator<Item = &Id> {
         let name = low(name);
         let all = self.names.get(&name).into_iter().flatten();
@@ -546,7 +632,12 @@ impl People {
             let o = self.all.get(*id);
             o.is_some_and(|o| low(&o.story.face().name) == name)
         };
-        all.filter(now)
+        let mut all: Vec<&Id> = all.filter(now).collect();
+        if all.len() > 1 {
+            // (The order stays among equals.)
+            all.sort_by_key(|id| self.home != self.all.get(*id).map(|o| o.story.mark));
+        }
+        all.into_iter()
     }
 
     /// What letters to him are locked with.
@@ -701,18 +792,22 @@ impl People {
         self.all.keys()
     }
 
-    pub fn sums(&self) -> &Sums {
-        &self.sums
+    /// `sealed`: as between directories, else as with a copy.
+    pub fn sums(&self, sealed: bool) -> &Sums {
+        match sealed {
+            true => &self.sums,
+            false => &self.bare,
+        }
     }
 
     /// Of all in this heap that others take: who, and what is known of them.
-    pub fn heap(&self, n: u8) -> Vec<(Id, [u8; 16])> {
+    pub fn heap(&self, n: u8, sealed: bool) -> Vec<(Id, [u8; 16])> {
         let of = (self.all.iter()).filter(|o| o.0[0] == n && o.1.story.has_work());
-        of.map(|(id, o)| (*id, o.print())).collect()
+        of.map(|(id, o)| (*id, o.print(sealed))).collect()
     }
 
-    pub fn print(&self, id: &Id) -> Option<[u8; 16]> {
-        self.all.get(id).map(One::print)
+    pub fn print(&self, id: &Id, sealed: bool) -> Option<[u8; 16]> {
+        self.all.get(id).map(|o| o.print(sealed))
     }
 
     /// All of him, also without the work.
@@ -944,6 +1039,7 @@ impl People {
                 boxes,
                 played,
             };
+            self.marks.insert(one.story.mark);
             self.all.insert(id, one);
             self.sum(&id);
             self.claim(&id);

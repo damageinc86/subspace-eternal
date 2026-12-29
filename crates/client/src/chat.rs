@@ -309,6 +309,13 @@ impl Chat {
         }
     }
 
+    /// As if this line had been typed here (a command from the window Chats).
+    pub fn say(&mut self, line: &str, me: &str) {
+        let typing = std::mem::replace(&mut self.input, line.to_owned());
+        self.send(me);
+        self.input = typing;
+    }
+
     /// Send the typed line (shown locally until the server exists).
     pub fn send(&mut self, me: &str) {
         let line = std::mem::take(&mut self.input);

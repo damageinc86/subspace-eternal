@@ -586,6 +586,102 @@ fn the_pilot_code_is_needed_on_a_new_computer() {
     assert_eq!(l.code(), "TEST-C0DE");
 }
 
+/// A copy of an older build has everybody's: they go, once, and all else stays.
+#[test]
+fn an_old_copy_loses_what_passwords_are_proven_with() {
+    let mut w = World::new("strip");
+    let dave = w.dave();
+    let zoe = make(&w.pc("z"), &mut w.talk(), ("Zoe", PASSWORD, ""), "", None).unwrap();
+    drop(w.halt());
+    // (The directory's own file: as a copy was.)
+    let at = w.pc("old/people.bin");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::copy(w.dir.join("db/people.bin"), &at).unwrap();
+    let was = People::open(&at).unwrap().0;
+    assert!(!was.sealed(&zoe.id).is_empty());
+    let sums = was.sums(false).clone();
+    drop(was);
+    for _ in 0..2 {
+        let (p, wrong) = People::open_copy(&at).unwrap();
+        assert!(wrong.is_none() && p.sums(false) == &sums && p.len() == 2);
+        assert!(p.sealed(&zoe.id).is_empty() && p.sealed(&dave.id).is_empty());
+    }
+}
+
+/// A directory is gone, and a new one is there that never heard of it. A game
+/// brings its own pilot: he is himself again, by name and password also on another
+/// computer. Whoever starts anew instead gets the name as well.
+#[test]
+fn a_directory_that_was_replaced_has_no_say() {
+    let old = World::new("replaced");
+    let mut dave = old.dave();
+    pilot::bring(&old.pc("home"), &mut dave, &mut old.talk()).unwrap();
+    let who = ("Zoe", PASSWORD, "");
+    let mut zoe = make(&old.pc("zoe"), &mut old.talk(), who, "", None).unwrap();
+    let words = crate::lock::make_words().unwrap();
+    zoe.words(&mut old.talk(), PASSWORD, &words).unwrap();
+    // (They count after a week.)
+    old.pass(WAIT + 5);
+    zoe.refresh(&mut old.talk()).unwrap();
+    // A zone's copy has no more than who they are; nor does anybody get more
+    // who asks the directory.
+    let copy = old.pc("zone/people.bin");
+    pilot::keep_copy(&copy, &mut old.talk()).unwrap();
+    let c = People::open(&copy).unwrap().0;
+    assert!(c.len() == 2 && c.sealed(&zoe.id).is_empty() && c.sealed(&dave.id).is_empty());
+    let told = old.talk().story(&zoe.id).unwrap().unwrap();
+    assert!(told.sealed.len() == 1 && told.sealed[0].secret.upload.is_empty());
+    drop(c);
+    let new = World::new("instead");
+    assert!(enter(&new.pc("l"), &mut new.talk(), ("Dave", PASSWORD), "").is_err());
+    pilot::bring(&old.pc("home"), &mut dave, &mut new.talk()).unwrap();
+    let d = enter(&new.pc("l"), &mut new.talk(), ("Dave", PASSWORD), "").unwrap();
+    assert!(d.is_in(unix()) && d.name == "Dave" && d.id == dave.id);
+    // Of Zoe a zone tells. Her words are enough (after a week, as anywhere they
+    // are new), her password isn't.
+    pilot::keep_copy(&copy, &mut new.talk()).unwrap();
+    new.pass(WAIT + 5);
+    pilot::keep_copy(&copy, &mut new.talk()).unwrap();
+    let e = enter(&new.pc("z"), &mut new.talk(), ("Zoe", PASSWORD), "");
+    assert!(e.err().unwrap().contains("12 words"));
+    let who = ("Zoe", &words[..], "eight blue whales");
+    let z = recover_by_words(&new.pc("z"), &mut new.talk(), who, "").unwrap();
+    assert!(z.is_in(unix()) && z.id == zoe.id);
+    // Another new one, where she begins anew instead.
+    let new = World::new("anew");
+    pilot::keep_copy(&copy, &mut new.talk()).unwrap();
+    // Zoe doesn't know her password any more.
+    let mut e = make(
+        &new.pc("e"),
+        &mut new.talk(),
+        ("Zoe", "nine pink tigers", ""),
+        "",
+        None,
+    )
+    .unwrap();
+    e.refresh(&mut new.talk()).unwrap();
+    let all = new.talk().who("Zoe").unwrap();
+    let names: Vec<_> = all.iter().map(|n| (n.id == e.id, &n.name[..])).collect();
+    assert_eq!(names, [(true, "Zoe"), (false, "Zoe~2")]);
+    // A name somebody has at the new one itself stays his.
+    let r = make(
+        &new.pc("x"),
+        &mut new.talk(),
+        ("Zoe", "other words here", ""),
+        "",
+        None,
+    );
+    assert!(r.is_err());
+    // A zone that knew the old ones first, and now asks the new directory.
+    let mut z = old.zone();
+    z.home = Some(new.talk().mark);
+    z.take(&new.zone().parcel(&e.id).unwrap(), Word::None, unix())
+        .unwrap();
+    assert_eq!(z.shown(&e.id).as_deref(), Some("Zoe"));
+    z.home = Some(old.talk().mark);
+    assert_eq!(z.shown(&e.id).as_deref(), Some("Zoe~2"));
+}
+
 /// A pilot from before there were codes gets one with his next password, and
 /// his other computer can say so.
 #[test]

@@ -571,9 +571,8 @@ impl App {
                     Some(c) => Ask::Lost(c),
                     None => Ask::Note {
                         title: "No copy here".into(),
-                        text: "This computer has no copy of the pilots. The game keeps one for \
-                               everybody who has a pilot, and Zone Host one for every zone: start \
-                               Directory Host on a computer where one of them was used."
+                        text: "This computer has no copy of the pilots. Zone Host keeps one for every zone: start \
+                               Directory Host on a computer where a zone ran."
                             .into(),
                     },
                 });
@@ -1282,12 +1281,12 @@ impl Pages for App {
             Ask::Lost(c) => (
                 "Go on from a copy?",
                 format!(
-                    "This computer has a copy with {}, up to {}, as every game and zone has one. If \
+                    "This computer has a copy with {}, up to {}, as every zone has one. If \
                      another directory with these pilots still runs, have the same pilots as that \
                      one instead.\n\nPilots that are on this computer's directory now are put \
                      aside. Players and zone owners need this directory's address, if they don't \
                      have it yet. Email recovery must be turned on again, and private messages that \
-                     waited are sent again by those who wrote them.\n\nGo on with it?",
+                     waited are sent again by those who wrote them. A pilot's password works again once his own game was started.\n\nGo on with it?",
                     many(c.pilots, "pilot"),
                     accounts::board::date(c.last)
                 ),
@@ -1629,7 +1628,7 @@ mod tests {
         let who = ("Dave", password, d.code());
         enter(&a.data.join("other"), &mut here(29472), who, "Laptop").unwrap();
         // The first is gone, its folder too; then all are.
-        let copy = home.join("pilots/people.bin");
+        let copy = home.join("zone/pilots/people.bin");
         assert_eq!(keep_copy(&copy, &mut here(29472)), Ok(1));
         press(&mut a, Hit::Go(Page::Directory));
         press(&mut a, Hit::Stop);
@@ -1645,7 +1644,7 @@ mod tests {
         assert!(c.question().unwrap().text.contains("1 pilot"));
         press(&mut c, Hit::Yes);
         until(&mut [&mut c], 0, "Pilots:            1");
-        // His password works as before, from a game's copy alone.
+        // His password works as before, from a zone's copy, once his game brought what it is proven with.
         let mut dave = Account::all(&c.data.join("online")).remove(0);
         dave.refresh(&mut here(29473)).unwrap();
         let who = ("Dave", password, d.code());

@@ -752,8 +752,17 @@ impl Chats {
         if text.trim().is_empty() {
             return;
         }
+        // A command is one here too, never something the others read (a
+        // squad's password; owner, 2026-12-28).
+        let mut signs = text.trim_start().chars();
+        let is_command = signs.next() == Some('?') && signs.next().is_some_and(char::is_alphabetic);
         let done = match self.window.view.clone() {
             View::List => Ok(()),
+            v if is_command && v != View::New => {
+                self.typed.push(text.trim().to_owned());
+                self.typed_in = Some(v);
+                Ok(())
+            }
             View::New => self.begin(&text),
             View::With(id) => {
                 let c = self.store.as_ref().and_then(|s| s.chat(&id));

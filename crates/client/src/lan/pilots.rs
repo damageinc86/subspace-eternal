@@ -319,23 +319,60 @@ pub struct News {
     pub places: Vec<String>,
 }
 
+/// Our own pilots, and nobody else's, to each of the player's own directories:
+/// also to one that never heard of them, because the one before was replaced,
+/// and to several that aren't linked with each other (a squad is told to one, but
+/// the zone may ask another). Owner, 2026-12-28.
+pub fn bring(dir: &Path, directories: &[String]) {
+    let _one = BRINGING.lock();
+    let mut mine = Account::all(dir);
+    if mine.is_empty() {
+        return;
+    }
+    let own = talks(dir, directories).0.into_iter();
+    for (_, mut t) in own.filter(|(d, _)| directories.contains(d)) {
+        for a in &mut mine {
+            let new = !t.marks.contains(&a.book);
+            match pilot::bring(dir, a, &mut t) {
+                Ok(()) if new => event("online: a pilot of ours brought to a directory"),
+                Ok(()) => {}
+                Err(e) => event(format_args!(
+                    "ERROR online: a pilot of ours, to a directory: {e}"
+                )),
+            }
+        }
+    }
+}
+
+/// Builds before kept a copy of everybody's pilots in every game: it goes
+/// (owner, 2026-12-28).
+fn forget_others(dir: &Path) {
+    for f in ["bin", "bare", "damaged", "new"] {
+        let at = dir.join("pilots").join("people").with_extension(f);
+        if at.exists() {
+            match std::fs::remove_file(&at) {
+                Ok(()) => event("online: the copy of others' pilots is gone from this computer"),
+                Err(e) => event(format_args!(
+                    "ERROR online: a copy of others' pilots stays: {e}"
+                )),
+            }
+        }
+    }
+}
+
+/// One at a time.
+static BRINGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// News about the accounts on this computer: of each the requests that
 /// wait. For a thread in the background.
 pub fn news(dir: &Path, directories: &[String]) -> News {
     let (mut out, mut must) = (Vec::new(), false);
-    let mut copied = Vec::new();
+    forget_others(dir);
+    bring(dir, directories);
     for mut a in Account::all(dir) {
         if let Ok(mut t) = talk(dir, directories, &a.book) {
             if let Err(e) = a.refresh(&mut t) {
                 event(format_args!("ERROR online: news about a pilot: {e}"));
-            }
-            if !copied.contains(&t.key) {
-                copied.push(t.key);
-                let to = dir.join("pilots").join("people.bin");
-                match pilot::keep_copy(&to, &mut t) {
-                    Ok(n) => event(format_args!("online: our copy has {n} pilots")),
-                    Err(e) => event(format_args!("ERROR online: our copy of the pilots: {e}")),
-                }
             }
         }
         let own = a.key.id();

@@ -3047,6 +3047,8 @@ original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its o
   somebody, a weak one can be guessed by a computer that has the pilots: whoever does is in the squad until he is kicked, no more.
 - A kicked pilot can come back with today's password. Once the password is changed after that, he needs the new one, even if he was let in
   in between. The others needn't type it.
+- A command goes to one directory. So that a zone at another one knows of it even if the two aren't linked, each game tells all of the
+  player's own directories about its own pilots (`lan::pilots::bring`; 2026-12-28).
 - A squad lasts as long as its owner is in it: he gives it away (`?squadgrant`) or dissolves it. Alone in it, `?squadleave` does. Its name is free
   then.
 - Two groups of directories meet, each with an "Aces": the one known later is shown as `Aces~2`, as with pilots.
@@ -3089,11 +3091,25 @@ official set of pilots (`2026-12-26-keepers-design.md` is history).
 - **A pilot is a story** (`accounts::story`): his signed steps, each naming the one before. Whether a step counts depends on
   the story alone, so every program comes to the same end in any order: twelve words before password before computer.
   What is known for 7 days is never undone.
-- `accounts::people` keeps all pilots of a computer in one growing file; `accounts::swap` compares two of them (256 sums,
-  then what differs) and is used by directories, zones and games alike. So every one of them is a whole copy:
-  what passwords are proven with (`lodges`) and time played are in it too.
+- `accounts::people` keeps pilots in one growing file; `accounts::swap` compares two of them (256 sums, then what differs).
+- **Who keeps what** (owner, 2026-12-28; before, every game and zone was a whole copy):
+
+  | | keeps |
+  |---|---|
+  | game | its own pilots only, and what passwords of their group are proven with (`lodges.bin`); nothing about others |
+  | zone | who everybody is: name, public keys, squad, time played; no locked keys |
+  | directory | all, with each pilot's key, locked with his password and pilot code |
+
+  Passwords, pilot codes and the 12 words are nowhere but with the player. A directory gives a locked key only to other directories and to
+  whoever proves the password.
 - **Names:** each directory stays with the pilot it knew first; the other is `Dave~2` there and may take a new name
   (`Rename`). Passwords are proven under a pilot's *first* name, so a new name changes nothing about them.
+- **A directory that was replaced has no say** (owner, 2026-12-28). Where names meet, those of the group of the directory asked go first, also in
+  its zones. A game brings its own pilots to a directory that doesn't know their group, so an old pilot goes on there. (12 words, and new
+  passwords without the old one, count there after a week, as anywhere they are heard of for the first time.) At a directory linked with
+  no other, a left-over pilot who never came himself keeps nobody from his name. The price: after a directory is replaced, somebody else can
+  take a name before its old owner comes back; he then keeps his pilot as `Dave~2`. Linking the new one with the old one, or making it
+  from a copy, avoids that.
 - **Work:** a new name costs 10 to 30 seconds of a computer (`lock::work`), which all check. For pilots of older builds their
   directory does it in the background.
 - **Email recovery** needs the word of the two directories the pilot named, if he knew two.

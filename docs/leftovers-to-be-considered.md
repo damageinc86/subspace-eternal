@@ -51,6 +51,15 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - **Q36. Renaming a pilot** (asked 2026-12-26 after he wondered why a new name didn't count). Now a name is
   for good and a new name is a new pilot, as in the original. Should a pilot be able to take a new name and
   keep record, squad and chats, with the old one reserved for him?
+- **Q42. Giving a pilot up for good.** [Delete...] only takes a pilot off this computer. At the *same* directory the name stays his, so it can't be made
+  anew there (at a new directory it can, since 2026-12-28). Should there be a [Give up for good...] (with the password) that frees
+  the name? Every directory would need the new build (SPEAKS goes up).
+- **Q43. [Save my pilot to a file...]** (offered 2026-12-28 after he asked what happens when a hard drive dies). One small file for a USB stick, which
+  opens only with the password; it works with an empty new directory. Until then: copy the folder
+  `%APPDATA%\\Subspace Eternal`. Asked whether to build it.
+- **Q44. Who may link a directory with yours?** (asked 2026-12-28.) Now anybody (owner, 2026-12-27: no [Accept]), and linked directories get all pilots with their
+  locked keys. A stranger could link one only to try passwords on them; the pilot code stops that, except for pilots without one.
+  Should a new link need the owner's yes, or should the locked keys go only to directories he approved?
 - **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). Built: pilot code, directories as equals, email recovery
   by two. Rest: kick and ban in Zone Host. Then squads.
 - **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for

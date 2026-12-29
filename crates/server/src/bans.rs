@@ -171,6 +171,8 @@ impl Bans {
         now: u64,
     ) -> Result<String, String> {
         let reason = net::directory::plain(reason, net::control::MAX_REASON);
+        // (Ours ends the sentence.)
+        let reason = reason.trim_end_matches(['.', ' ']).to_owned();
         if secs == 0 {
             return Ok(match &reason[..] {
                 "" => "You have been kicked from this zone.".into(),
@@ -363,7 +365,7 @@ mod tests {
         let t = b.add(&eve, 0, "spam", T).unwrap();
         assert_eq!(t, "You have been kicked from this zone for spam.");
         assert_eq!(b.keeps_out(&eve, T), None);
-        b.add(&eve, 10, "spam", T).unwrap();
+        b.add(&eve, 10, "spam.", T).unwrap();
         // (After a restart of the zone, too.)
         let b = Bans::open(&dir).unwrap();
         assert_eq!(

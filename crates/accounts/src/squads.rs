@@ -532,6 +532,13 @@ pub fn is_command(word: &str) -> bool {
         .is_some_and(|w| all.contains(&w))
 }
 
+/// Whether this one changes something (the others only ask).
+pub fn changes(line: &str) -> bool {
+    let word = line.trim().split(['=', ' ']).next().unwrap_or("");
+    let word = word.to_ascii_lowercase();
+    is_command(&word) && !matches!(&word[..], "?squad" | "?squadlist" | "?squadowner")
+}
+
 /// All `?squad…` commands; what to tell him. (It waits for the directory: not
 /// on the drawing thread.) Nobody ever sees the password but he.
 pub fn command(a: &mut Account, t: &mut Talk, line: &str) -> Result<String, String> {

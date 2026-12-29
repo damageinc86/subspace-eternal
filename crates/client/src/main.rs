@@ -1669,7 +1669,7 @@ async fn main() {
                     if let Some(why) = &lan_over {
                         arena_warp_spot = None;
                         if let Some(why) = why {
-                            lan.dialog = Some(lan::dialog::Dialog::note("Local VS.", why));
+                            lan.dialog = Some(lan.zone_says(why));
                         }
                         menu.set_mode(ui::BarMode::Hangar);
                         sounds.hold(sound::Sfx::Thrust, false);
@@ -2486,7 +2486,7 @@ async fn main() {
         if let Some(why) = over {
             freeze_log::event(format_args!("lan: over: {why}"));
             lan.session = None;
-            lan.dialog = Some(lan::dialog::Dialog::note("Local VS.", &why));
+            lan.dialog = Some(lan.zone_says(&why));
             menu.set_mode(ui::BarMode::Hangar);
             sounds.hold(sound::Sfx::Thrust, false);
             chat.me = None;

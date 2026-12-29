@@ -218,7 +218,7 @@ impl World {
             self.pass(1);
             let all: Vec<_> = which
                 .iter()
-                .map(|i| self.with(*i, |d| (d.people.sums().clone(), d.people.len())))
+                .map(|i| self.with(*i, |d| (d.people.sums(true).clone(), d.people.len())))
                 .collect();
             all.iter().all(|s| *s == all[0]).then_some(())
         });

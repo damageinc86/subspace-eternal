@@ -103,7 +103,11 @@ fn whoever_was_known_first_keeps_the_name() {
     assert_eq!(b.named("Dave"), Some(y.id()));
     assert_eq!(a.shown(&y.id()).unwrap(), "dave~2");
     assert_eq!(b.shown(&x.id()).unwrap(), "Dave~2");
-    assert_eq!(a.sums(), b.sums(), "they know the same all the same");
+    assert_eq!(
+        a.sums(true),
+        b.sums(true),
+        "they know the same all the same"
+    );
     // One takes another name: then the other has his everywhere.
     y.rename(&mut b, "Rex", T + 20);
     give(&b, &mut a, &y.id(), T + 20);
@@ -120,14 +124,14 @@ fn nobody_takes_names_without_the_work() {
     let mut me = Me::new(MARK, "Dave");
     let work = std::mem::take(&mut me.work);
     me.begin(&mut a, T);
-    assert!(a.parcel(&me.id()).is_none() && a.sums() == b.sums());
+    assert!(a.parcel(&me.id()).is_none() && a.sums(true) == b.sums(true));
     let mut p = Parcel::only(a.story(&me.id()).unwrap().told());
     assert!(b.take(&p, Word::None, T).is_err() && b.is_empty());
     p.told.work = work;
     assert!(b.take(&p, Word::None, T).unwrap().news);
     // At home it can be done later: nothing else changes.
     assert!(a.take(&p, Word::None, T).unwrap().news);
-    assert_eq!(a.sums(), b.sums());
+    assert_eq!(a.sums(true), b.sums(true));
 }
 
 #[test]
@@ -159,7 +163,7 @@ fn nobody_swaps_a_password() {
     me.renew(&mut a, T + 5);
     assert!(a.sealed(&id).is_empty());
     give(&a, &mut b, &id, T + 5);
-    assert_eq!(a.sums(), b.sums());
+    assert_eq!(a.sums(true), b.sums(true));
 }
 
 #[test]
@@ -185,12 +189,12 @@ fn all_is_there_after_a_new_start() {
         all.sort_by(|a, b| a.0.cmp(&b.0));
         format!("{all:?}")
     };
-    let (was, sums) = (seen(&p), p.sums().clone());
+    let (was, sums) = (seen(&p), p.sums(true).clone());
     drop(p);
     let (p, wrong) = People::open(&at).unwrap();
     assert!(wrong.is_none(), "{wrong:?}");
     assert_eq!(seen(&p), was);
-    assert_eq!(p.sums(), &sums);
+    assert_eq!(p.sums(true), &sums);
     assert_eq!(p.named("ann"), Some(y.id()));
     drop(p);
     // The power went while something was written.
@@ -228,7 +232,7 @@ fn the_end_that_gave_way_is_gone_from_the_file() {
     let (p, wrong) = People::open(&at).unwrap();
     assert!(wrong.is_none());
     assert_eq!((p.named("rex"), p.named("max")), (None, Some(x.id())));
-    assert_eq!(p.sums(), q.sums());
+    assert_eq!(p.sums(true), q.sums(true));
     let _ = std::fs::remove_dir_all(at.parent().unwrap());
 }
 

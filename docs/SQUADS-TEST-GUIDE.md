@@ -13,7 +13,7 @@ Both of you are in the zone, each with his pilot.
 2. Your friend types `?squadjoin=The Aces:tiger`.
 3. Press **F2** until the wide list shows: both of you have "The Aces" in the column **Squad**.
 4. Type `#hello`. He sees `(#The Aces)(YourName)>hello` in green, whatever zone he is in.
-5. Click **Chats**: your squad has its own line, with how many are online. Click it to write there.
+5. Click **Chats**: your squad has its own line, with how many are online. Click it to write there. Commands (`?squadlist`) work there too.
 6. `?squadlist` lists everybody, `?squad HISNAME` tells his squad.
 7. `?squadkick=HISNAME` puts him out. He can come back with the password, so after a kick change it: `?squadpassword=lion`. The others don't have to do anything.
 8. `?squadgrant=HISNAME` gives him the squad (he has to be in it). Then you can leave: `?squadleave`. `?squaddissolve` ends a squad.

@@ -19,7 +19,7 @@ impl World {
     }
 
     fn join(&mut self, a: usize, b: usize) {
-        let mate = || Mate::new(Word::None);
+        let mate = || Mate::new(Word::None, Kind::Equals);
         self.lines.push((a, b, mate(), mate()));
     }
 
@@ -100,7 +100,7 @@ fn a_copy_and_news_both_ways() {
     // A third one that only knows the second.
     w.join(2, 1);
     w.run(1000, T + 2);
-    assert_eq!(w.all[2].sums(), w.all[0].sums());
+    assert_eq!(w.all[2].sums(true), w.all[0].sums(true));
     // From either end to the other, at once.
     some[3].renew(&mut w.all[2], T + 3);
     w.told(2, &some[3].id());
@@ -109,7 +109,7 @@ fn a_copy_and_news_both_ways() {
     w.told(0, &new.id());
     w.sent = 0;
     w.run(1000, T + 3);
-    assert_eq!(w.all[0].sums(), w.all[2].sums());
+    assert_eq!(w.all[0].sums(true), w.all[2].sums(true));
     assert_eq!(w.all[2].named("zed"), Some(new.id()));
     println!("two changes for three directories: {} bytes", w.sent);
     assert!(w.sent < 12_000);
@@ -170,7 +170,7 @@ fn lines_break_and_come_back_and_all_know_the_same() {
             _ => w.run(1 + to(5), now),
         }
     }
-    assert!(w.all.iter().any(|p| p.sums() != w.all[0].sums()));
+    assert!(w.all.iter().any(|p| p.sums(true) != w.all[0].sums(true)));
     // Each is reached in the end, though only by way of the others.
     w.lines.clear();
     for i in 1..5 {
@@ -178,7 +178,7 @@ fn lines_break_and_come_back_and_all_know_the_same() {
     }
     w.run(100_000, now + 1);
     for p in &w.all {
-        assert_eq!(p.sums(), w.all[0].sums());
+        assert_eq!(p.sums(true), w.all[0].sums(true));
         assert_eq!(p.len(), made.iter().filter(|m| **m).count());
     }
 }
@@ -194,7 +194,7 @@ fn junk_and_lies() {
     for i in 0..good.len() {
         let mut b = good.clone();
         b[i] ^= 0x41;
-        let mut m = Mate::new(Word::None);
+        let mut m = Mate::new(Word::None, Kind::Equals);
         let part = Say::Part {
             id: me.id(),
             last: true,
@@ -203,12 +203,12 @@ fn junk_and_lies() {
         let r = m.hear(&part.encode(), &mut other, T);
         // (The times a stranger tells don't matter to anybody.)
         if matches!(r, Ok(Some(_))) {
-            assert_eq!(other.sums(), p.sums(), "byte {i}");
+            assert_eq!(other.sums(true), p.sums(true), "byte {i}");
             other = People::new();
         }
     }
     assert!(other.is_empty());
-    let mut m = Mate::new(Word::None);
+    let mut m = Mate::new(Word::None, Kind::Equals);
     assert!(m.hear(b"\x09hello", &mut other, T).is_err());
     let wrong = Say::Heap {
         heap: 1,
@@ -227,7 +227,7 @@ fn junk_and_lies() {
 /// Whoever brings only what is of no use keeps nobody busy for long.
 #[test]
 fn useless_things_are_looked_at_only_so_long() {
-    let mut m = Mate::new(Word::None);
+    let mut m = Mate::new(Word::None, Kind::Equals);
     m.waste = (T, WASTE);
     let mut p = People::new();
     let me = Me::new(MARK, "Dave");
@@ -257,7 +257,7 @@ fn time_played_reaches_every_copy() {
     w.all[0]
         .take_played(vec![(me.id(), p.clone())], T + 1)
         .unwrap();
-    assert_eq!(w.all[0].sums(), w.all[2].sums());
+    assert_eq!(w.all[0].sums(true), w.all[2].sums(true));
     w.run(1000, T + COMPARE);
     w.run(1000, T + 2 * COMPARE);
     assert_eq!(w.all[2].played(&me.id()), [p]);

@@ -10,7 +10,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 7;
+pub const SPEAKS: u16 = 8;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;

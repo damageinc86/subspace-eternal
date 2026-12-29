@@ -370,6 +370,11 @@ impl Board {
         self.dir.join(hex(id))
     }
 
+    /// Whether this pilot ever came here himself (or somebody wrote to him).
+    pub fn was_here(&self, id: &Id) -> bool {
+        self.people.contains_key(id) || self.file(id).exists()
+    }
+
     /// `Err`: his file is there, but can't be read.
     fn person(&mut self, id: &Id) -> Result<&mut Person, String> {
         if !self.people.contains_key(id) {

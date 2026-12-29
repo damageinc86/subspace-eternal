@@ -13,7 +13,7 @@ use crate::say::{
 };
 use crate::squads::SquadDeed;
 use crate::story::{Face, Step, Story, Told};
-use crate::swap::{self, Mate};
+use crate::swap::{self, Kind, Mate};
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
 use net::player::{Id, Key};
@@ -280,11 +280,69 @@ impl Drop for Talk {
     }
 }
 
-/// Every game keeps all pilots too, in this file: from any copy everything
-/// can go on. (Nothing in it is secret.) How many there are.
+/// The player's own pilot, at a directory that may never have heard of him or
+/// his group (the one he was made at was replaced; owner, 2026-12-28). A game
+/// keeps nothing about anybody else. `dir`: the folder of online play.
+pub fn bring(dir: &Path, a: &mut Account, t: &mut Talk) -> Result<(), String> {
+    let to = dir.join("pilots");
+    let kept = crate::desk::kept_lodges(&to);
+    let has = kept.iter().any(|l| l.0 == a.book);
+    if t.marks.contains(&a.book) {
+        if !has {
+            keep_lodges(&to, &a.book, t)?;
+        }
+    } else {
+        // (Without it his password couldn't be proven there.)
+        for (mark, lodge, sig) in kept.into_iter().filter(|l| l.0 == a.book) {
+            let l = swap::Say::Lodge { mark, lodge, sig };
+            t.link.send(true, Say::Swap(l.encode()).encode());
+        }
+        if has {
+            t.marks.push(a.book);
+        }
+    }
+    a.refresh(t).map(|_| ())
+}
+
+/// What passwords of this group are proven with, for the day its directories
+/// are gone.
+fn keep_lodges(to: &Path, mark: &Id, t: &mut Talk) -> Result<(), String> {
+    // (Whoever swaps is told them first.)
+    let hello = swap::Say::Times(Vec::new());
+    t.link.send(true, Say::Swap(hello.encode()).encode());
+    let (began, mut all) = (Instant::now(), Vec::new());
+    while began.elapsed() < QUIET {
+        match t.link.poll() {
+            Some(LinkEvent::Message(m)) => {
+                if let Some(Tell::Swap(b)) = Tell::decode(&m) {
+                    if let Some(swap::Say::Lodge { mark, lodge, sig }) = swap::Say::decode(&b) {
+                        all.push((mark, lodge, sig));
+                    }
+                }
+                if all.iter().any(|l| l.0 == *mark) {
+                    all.retain(|l| l.0 == *mark);
+                    crate::desk::keep_lodges(to, all);
+                    return Ok(());
+                }
+            }
+            Some(LinkEvent::Closed(why)) => return Err(why),
+            None => std::thread::sleep(Duration::from_millis(3)),
+        }
+    }
+    Err(LATE.into())
+}
+
+/// A copy as every zone keeps one ([`People::open_copy`]), brought to the same
+/// as the directory's. How many pilots there are.
 pub fn keep_copy(at: &Path, t: &mut Talk) -> Result<usize, String> {
-    let (mut all, _) = People::open(at)?;
-    let mut mate = Mate::new(Word::Good { from: 0, to: 0 });
+    let (mut all, _) = People::open_copy(at)?;
+    let mut mate = Mate::new(Word::Good { from: 0, to: 0 }, Kind::Copy);
+    // (A new directory can't take pilots in without that.)
+    for (mark, bytes, sig) in crate::desk::kept_lodges(at.parent().unwrap_or(at)) {
+        if !t.marks.contains(&mark) {
+            mate.lodge(mark, bytes, sig);
+        }
+    }
     let mut heard = Instant::now();
     loop {
         let now = unix();
@@ -313,6 +371,9 @@ pub fn keep_copy(at: &Path, t: &mut Talk) -> Result<usize, String> {
             if let Some(d) = at.parent() {
                 crate::desk::keep_lodges(d, std::mem::take(&mut mate.lodges));
             }
+            // (Its answer comes after all we sent: hanging up sooner might
+            // lose the last of it.)
+            t.ask(&Say::Which)?;
             return Ok(all.len());
         }
         if heard.elapsed() > QUIET {

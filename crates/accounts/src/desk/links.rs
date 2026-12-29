@@ -8,7 +8,7 @@ use crate::far::Far;
 use crate::people::{has_name, Word};
 use crate::say::{prove_directory, proven_directory, Card, Say, Tell, MOST_KNOWN};
 use crate::story::Told;
-use crate::swap::Mate;
+use crate::swap::{Kind, Mate};
 use net::directory::plain;
 use net::link::Link;
 use net::player::{random, Id, Key};
@@ -201,6 +201,11 @@ pub struct Links {
 }
 
 impl Links {
+    /// No other directory is linked with ours.
+    pub(super) fn is_alone(&self) -> bool {
+        self.calls.is_empty()
+    }
+
     pub fn open(dir: &Path, now: u64) -> Result<Links, String> {
         let read = |f: &str| veil::read_text(&dir.join(f), Lock::default()).unwrap_or_default();
         let last = read("on.txt").trim().parse().unwrap_or(now);
@@ -654,7 +659,7 @@ impl Desk {
             call.why.clear();
         }
         self.links.save();
-        v.mate = Some(Mate::new(word));
+        v.mate = Some(Mate::new(word, Kind::Equals));
         v.peer = Some(Peer {
             key: Some(c.key),
             run: c.run,
@@ -849,7 +854,10 @@ impl Desk {
         let chosen = m.is_chosen();
         let lodges = match v.peer {
             Some(_) => std::mem::take(&mut m.lodges),
-            None => Vec::new(),
+            None => {
+                self.learn_from_copy(&mut m.lodges);
+                Vec::new()
+            }
         };
         for (number, name, id) in std::mem::take(&mut m.asks) {
             let known = self.people.named(&name).filter(|x| *x != id);

@@ -9,7 +9,7 @@ use accounts::book::{Deed, WAIT};
 use accounts::people::{Parcel, People, Word};
 use accounts::pilot::{unix, Pass};
 use accounts::say::{proven_directory, Say, Tell};
-use accounts::swap::Mate;
+use accounts::swap::{Kind, Mate};
 use accounts::talk::{Down, Up, MOST_OFFERED};
 use net::cert::Identity;
 use net::directory::PORT;
@@ -158,7 +158,7 @@ impl Roll {
         };
         let at = dir.join("people.bin");
         let old = id("database.txt").filter(|_| !at.exists());
-        let people = People::open(&at).map(|(p, wrong)| {
+        let people = People::open_copy(&at).map(|(p, wrong)| {
             log.extend(wrong);
             p
         });
@@ -173,6 +173,7 @@ impl Roll {
             mark = Some(old);
             let _ = veil::write(&dir.join("mark.txt"), Lock::default(), hex(&old).as_bytes());
         }
+        people.home = mark;
         let last = veil::read_text(&dir.join("on.txt"), Lock::default());
         // (Unknown: then nobody's word counts for the time before.)
         let last = last.ok().and_then(|t| t.trim().parse().ok()).unwrap_or(now);
@@ -361,6 +362,7 @@ impl Roll {
             hex(&mark).as_bytes(),
         )?;
         i.mark = Some(mark);
+        i.people.home = Some(mark);
         i.now.knows = true;
         Ok(())
     }
@@ -800,6 +802,7 @@ impl Clerk {
                     key,
                     proof,
                     mark,
+                    marks,
                     known,
                     ..
                 }),
@@ -827,7 +830,14 @@ impl Clerk {
                     },
                     false => Word::None,
                 };
-                self.step = Step::Swap(Box::new(Mate::new(word)));
+                let mut mate = Mate::new(word, Kind::Copy);
+                // (A new directory can take our pilots in only with these.)
+                for (mark, bytes, sig) in accounts::desk::kept_lodges(&self.roll.dir) {
+                    if !marks.contains(&mark) {
+                        mate.lodge(mark, bytes, sig);
+                    }
+                }
+                self.step = Step::Swap(Box::new(mate));
                 let hello = zone_line(&self.id, &c, &self.name)?;
                 self.say(&hello);
             }

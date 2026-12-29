@@ -157,8 +157,21 @@ impl Say {
     }
 }
 
+/// Who talks with whom. What passwords are proven with only directories have,
+/// and the player himself (owner, 2026-12-28).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Two directories.
+    Equals,
+    /// We are a directory; the other end keeps a copy: a game or a zone.
+    ToCopy,
+    /// We keep the copy.
+    Copy,
+}
+
 /// The directory at the other end.
 pub struct Mate {
+    kind: Kind,
     word: Word,
     /// To be sent, small things only: stories are made when there is room.
     out: VecDeque<Vec<u8>>,
@@ -213,8 +226,9 @@ pub struct Mate {
 const JUNK: &str = "That didn't look like a directory.";
 
 impl Mate {
-    pub fn new(word: Word) -> Mate {
+    pub fn new(word: Word, kind: Kind) -> Mate {
         Mate {
+            kind,
             word,
             out: VecDeque::new(),
             heaps: VecDeque::new(),
@@ -338,7 +352,7 @@ impl Mate {
         if self.compared.is_none_or(|t| now >= t + wait || now < t) {
             (self.compared, self.moved, self.ask_times) = (Some(now), false, true);
             self.barren.retain(|_, until| now < *until);
-            return Some(Say::Sums(p.sums().clone()).encode());
+            return Some(Say::Sums(p.sums(self.kind == Kind::Equals).clone()).encode());
         }
         if let Some(m) = self.out.pop_front() {
             return Some(m);
@@ -351,7 +365,9 @@ impl Mate {
                 };
                 self.waits.remove(&id);
                 // (Perhaps he came from somebody else meanwhile.)
-                if p.print(&id) != Some(print) && self.asked.insert(id, print).is_none() {
+                if p.print(&id, self.kind == Kind::Equals) != Some(print)
+                    && self.asked.insert(id, print).is_none()
+                {
                     ids.push(id);
                 }
             }
@@ -361,7 +377,12 @@ impl Mate {
         }
         if self.rest.is_none() {
             if let Some(id) = self.due.pop_front() {
-                let b = p.parcel(&id).map_or(Vec::new(), |p| p.write());
+                let b = p.parcel(&id).map_or(Vec::new(), |mut p| {
+                    if self.kind == Kind::ToCopy {
+                        p.sealed.clear();
+                    }
+                    p.write()
+                });
                 self.rest = Some((id, b));
             }
         }
@@ -390,7 +411,7 @@ impl Mate {
             return Some(Say::Times(p.times()).encode());
         }
         let heap = self.heaps.pop_front()?;
-        let all = p.heap(heap);
+        let all = p.heap(heap, self.kind == Kind::Equals);
         let n = all.chunks(LINES).count().max(1);
         for i in 0..n {
             let all = all.chunks(LINES).nth(i).unwrap_or_default().to_vec();
@@ -410,7 +431,7 @@ impl Mate {
                 }
                 (self.told, self.differ) = (Some(now), 0);
                 self.heap.clear();
-                let ours = p.sums();
+                let ours = p.sums(self.kind == Kind::Equals);
                 let other = (0..=255u8).filter(|n| {
                     let n = usize::from(*n);
                     ours[n] != theirs[n]
@@ -442,7 +463,8 @@ impl Mate {
                     self.heard |= self.coming.remove(&heap) && self.coming.is_empty();
                     let all = std::mem::take(&mut self.heap);
                     for (id, print) in all {
-                        let known = p.print(&id) == Some(print) || self.waits.contains(&id);
+                        let known = p.print(&id, self.kind == Kind::Equals) == Some(print)
+                            || self.waits.contains(&id);
                         let barren = self.barren.get(&(id, print)).is_some_and(|t| now < *t);
                         self.differ += usize::from(!known && barren);
                         if !known && !barren && self.wants.len() < MOST_WANTS {
@@ -512,7 +534,10 @@ impl Mate {
                     return Ok(None);
                 }
                 let parcel = Parcel::read(&all).filter(|p| p.id() == Some(id));
-                let parcel = parcel.ok_or(JUNK)?;
+                let mut parcel = parcel.ok_or(JUNK)?;
+                if self.kind == Kind::Copy {
+                    parcel.sealed.clear();
+                }
                 if self.is_wasting(now) {
                     return Ok(None);
                 }

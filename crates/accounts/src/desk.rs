@@ -16,7 +16,7 @@ use crate::say::{
     PAGE, SPEAKS,
 };
 use crate::story::{not_numbered, Step, Told, TOO_EARLY};
-use crate::swap::Mate;
+use crate::swap::{Kind, Mate};
 use crate::talk::{Down, Up};
 use net::directory::plain;
 use net::link::{Link, LinkEvent};
@@ -446,6 +446,7 @@ impl Desk {
         };
         let mut people = from_before(dir, mark, now, &mut log)?;
         people.near.insert(key.id(), 3);
+        people.home = Some(mark);
         let (results, wrong) = Results::open(&dir.join("results.bin"));
         log.extend(wrong);
         let lodges = open_lodges(dir, mark, &key, &people)?;
@@ -842,7 +843,7 @@ impl Desk {
                 let mate = v.mate.get_or_insert_with(|| {
                     // (In every copy: with it passwords go on working when
                     // all directories are gone.)
-                    let mut m = Mate::new(Word::None);
+                    let mut m = Mate::new(Word::None, Kind::ToCopy);
                     for (mark, l) in lodges {
                         m.lodge(*mark, l.bytes.clone(), l.sig);
                     }
@@ -1012,7 +1013,12 @@ impl Desk {
             },
             Say::Story(id, from) => {
                 // (Also one without the work: he is to see to that.)
-                let b = self.people.whole(&id).map_or(Vec::new(), |p| p.write());
+                // What his password is proven with nobody gets who can't prove
+                // that he knows it; only whether there is something.
+                let b = self.people.whole(&id).map_or(Vec::new(), |mut p| {
+                    p.sealed = p.sealed.iter().map(Sealed::husk).collect();
+                    p.write()
+                });
                 page(&b, from)
             }
             Say::Records(id, from) => {
@@ -1196,9 +1202,21 @@ impl Desk {
     fn is_free(&self, name: &str) -> Result<(), String> {
         good_name(name)?;
         not_numbered(name)?;
-        match self.people.named(name) {
-            Some(_) => Err(NAME_TAKEN.into()),
-            None => Ok(()),
+        let Some(first) = self.people.named(name) else {
+            return Ok(());
+        };
+        // Left over from a directory that is no more, brought by some game's
+        // copy, and never here himself: he keeps nobody from the name (owner,
+        // 2026-12-28). Linked ones have the same pilots: there all count.
+        let mut all = self.people.all_named(name);
+        all.push(first);
+        let gone = |id: &Id| {
+            let of = self.people.story(id).map(|s| s.mark);
+            of != Some(self.mark) && !self.board.was_here(id)
+        };
+        match self.links.is_alone() && all.iter().all(gone) {
+            true => Ok(()),
+            false => Err(NAME_TAKEN.into()),
         }
     }
 
@@ -1234,8 +1252,9 @@ impl Desk {
             return Err(SLOWLY.into());
         }
         let kept = self.sealed(&id, now)?.ok_or(
-            "This directory doesn't have what this pilot's password is proven with. Try the one he \
-             was made at, or change the password on a computer that knows him.",
+            "This directory knows this pilot only from somebody's copy, and a copy doesn't have what \
+             his password is proven with. Your 12 words work, or start the game once on a computer \
+             that knows him.",
         )?;
         let l = &self.lodges.get(&mark).ok_or(ELSEWHERE)?.lodge;
         let (asked, answer) = l.ask(&root, Some(&kept.secret.upload), b).ok_or(JUNK)?;
@@ -1555,6 +1574,16 @@ fn learn(
     true
 }
 
+/// What passwords are proven with, of the copy in this folder: of the groups
+/// whose own hand is under it.
+pub fn kept_lodges(dir: &Path) -> Vec<(Id, Vec<u8>, Proof)> {
+    let b = veil::read(&dir.join("lodges.bin"), Lock::default()).unwrap_or_default();
+    let all = read_lodges(&b).unwrap_or_default().into_iter();
+    all.filter(|(_, l)| l.trust == 2)
+        .map(|(m, l)| (m, l.bytes, l.sig))
+        .collect()
+}
+
 /// What another directory told of passwords, beside a copy of its pilots.
 pub fn keep_lodges(dir: &Path, new: Vec<(Id, Vec<u8>, Proof)>) {
     keep(dir, new, false);
@@ -1629,6 +1658,27 @@ fn open_lodges(
 }
 
 impl Desk {
+    /// The same from a game or a zone, whose copy may be all that is left of a
+    /// directory: only with the group's own hand under it, and only once one
+    /// of its pilots is here. The others stay in `all`.
+    fn learn_from_copy(&mut self, all: &mut Vec<(Id, Vec<u8>, Proof)>) {
+        if all.is_empty() {
+            return;
+        }
+        let (now, later) =
+            (std::mem::take(all).into_iter()).partition(|l| self.people.has_of(&l.0));
+        *all = later;
+        let now: Vec<(Id, Vec<u8>, Proof)> = now;
+        for (mark, bytes, sig) in now {
+            let known = self.lodges.get(&mark).is_some_and(|l| l.trust == 2);
+            if !known && signed_words(&mark, &lodge_words(&mark, &bytes), &sig) {
+                self.learn_lodge((mark, bytes, sig), false);
+                self.log
+                    .push("pilots of another directory can fly here now".into());
+            }
+        }
+    }
+
     /// What passwords of a group are proven with, from another directory.
     fn learn_lodge(&mut self, l: (Id, Vec<u8>, Proof), chosen: bool) {
         let (mark, ours) = (l.0, self.mark);

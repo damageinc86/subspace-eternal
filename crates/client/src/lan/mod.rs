@@ -413,7 +413,7 @@ impl Lan {
             Some("address") => Some(Dialog::address()),
             Some("firewall") => Some(Dialog::firewall(Then::Nothing)),
             Some("quit") => Some(Dialog::Quit { inside: 2 }),
-            Some("note") => Some(Dialog::note("Local VS.", server::SHUT_DOWN)),
+            Some("note") => Some(self.zone_says(server::SHUT_DOWN)),
             _ => self.dialog.take(),
         };
         let to = read_address(&var("SSR_LAN_JOIN")?).ok()?;
@@ -1272,11 +1272,21 @@ impl Lan {
             Then::Join(to, print, way, ship) => match self.join(to, print, way, ship) {
                 Ok(()) => Some(Next::Fly),
                 Err(e) => {
-                    self.dialog = Some(Dialog::note("Local VS.", &e));
+                    self.dialog = Some(self.zone_says(&e));
                     None
                 }
             },
         }
+    }
+
+    /// What a zone, or the way to it, has to say, under the zone's name
+    /// (owner, 2026-12-28).
+    pub fn zone_says(&self, text: &str) -> Dialog {
+        let title = match &self.zone_name[..] {
+            "" => "Local VS.",
+            name => name,
+        };
+        Dialog::note(title, text)
     }
 
     /// The dialog was answered.
@@ -1540,6 +1550,12 @@ impl Lan {
         let mine = self.beacons.iter().find(|d| d.beacon.port() == port);
         self.zone = mine.filter(|_| own).map(|d| d.zone.clone());
         let own = self.zone.is_some();
+        // (Until it says itself how it is called.)
+        self.zone_name = match (&self.zone, way) {
+            (Some(z), _) => z.name().to_owned(),
+            (None, Way::Online(_)) => "Online Zones".into(),
+            _ => String::new(),
+        };
         let stage = if own {
             Stage::Connecting
         } else {
@@ -2165,6 +2181,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert_eq!(why, server::SHUT_DOWN);
+        assert_eq!(l.zone_says(&why), Dialog::note("SVS", &why));
         l.leave();
         // The name is remembered.
         // (Not `Lan::new`: that reads this computer's own player.)

@@ -117,7 +117,13 @@ pub struct Chats {
     /// Ours, once the directory told of it.
     pub squad: Option<Channel>,
     /// `?squad...` typed, done one after the other.
-    orders: VecDeque<String>,
+    orders: VecDeque<Order>,
+    /// The one being done now: where its answer goes, too.
+    asked_in: Option<(String, window::View)>,
+    /// Commands typed in the window, for the zone's chat to do.
+    typed: Vec<String>,
+    /// Where in the window the last of them was typed.
+    typed_in: Option<window::View>,
     doing: Option<JoinHandle<Result<String, String>>>,
     /// Where the others are. Not in it: we don't know.
     pub places: HashMap<Id, Option<String>>,
@@ -136,6 +142,9 @@ pub struct Chats {
     pub keepers: bool,
     pub window: window::Window,
 }
+
+/// A command, and where in the window it was typed, if it was.
+type Order = (String, Option<window::View>);
 
 /// What is to be done once we know who a name is.
 #[derive(Clone, PartialEq, Eq)]
@@ -175,6 +184,9 @@ impl Default for Chats {
             games: Vec::new(),
             squad: None,
             orders: VecDeque::new(),
+            asked_in: None,
+            typed: Vec::new(),
+            typed_in: None,
             doing: None,
             places: HashMap::new(),
             wire: Wire::No,
@@ -363,6 +375,11 @@ impl Chats {
             let t = format!("(#{squad})({me})>{text}");
             chat.add_quiet(Kind::Squad, "", &t);
         }
+        // (Before the zone's chat is looked through for commands.)
+        for t in std::mem::take(&mut self.typed) {
+            let me = chat.me.clone();
+            chat.say(&t, me.as_deref().unwrap_or("You"));
+        }
         self.see_to_orders(chat);
         for n in std::mem::take(&mut self.wrote) {
             chat.wrote(&n);
@@ -413,18 +430,43 @@ impl Chats {
                 };
                 event(format_args!("chats: ?squad command done ({kind:?})"));
                 chat.add_quiet(kind, "", &t);
+                if let Some((word, view)) = self.asked_in.take() {
+                    self.answer(&word, &view, &t);
+                }
             }
             None => {}
         }
-        let (Some(f), Some(line)) = (&self.flown, self.orders.pop_front()) else {
+        let (Some(f), Some((line, view))) = (&self.flown, self.orders.pop_front()) else {
             return;
         };
         let f = f.clone();
+        self.asked_in = view.map(|v| (crate::commands::word(&line), v));
         self.doing = Some(std::thread::spawn(move || {
             let mut a = pilots::open(&f.folder, f.who)?;
             let mut t = pilots::talk(&f.folder, &f.directories, &f.who.0)?;
-            accounts::squads::command(&mut a, &mut t, &line)
+            let done = accounts::squads::command(&mut a, &mut t, &line)?;
+            if accounts::squads::changes(&line) {
+                // (He needn't wait for that.)
+                std::thread::spawn(move || {
+                    pilots::bring(&f.folder, &f.directories);
+                });
+            }
+            Ok(done)
         }));
+    }
+
+    /// What a command typed in the window came to, where it was typed.
+    fn answer(&mut self, word: &str, view: &window::View, text: &str) {
+        let c = match view {
+            window::View::Channel(n) => self.channels.iter_mut().find(|c| c.name == *n),
+            window::View::Squad => self.squad.as_mut(),
+            _ => None,
+        };
+        match c {
+            Some(c) => c.hear(word, text, false),
+            None if self.window.view == *view => self.window.note = Some(text.to_owned()),
+            None => {}
+        }
     }
 
     /// A match we were in is over: our word on it goes to the directory, now
@@ -884,10 +926,11 @@ impl Chats {
             return Some(vec![format!("{word}: {}", self.window.missing.text())]);
         }
         let mut say = Vec::new();
+        let view = self.typed_in.take();
         match &word[..] {
             w if w.starts_with("?squad") => {
                 if self.orders.len() < ASKED {
-                    self.orders.push_back(line.to_owned());
+                    self.orders.push_back((line.to_owned(), view));
                 }
             }
             "?messages" => {
@@ -1110,6 +1153,16 @@ mod tests {
         until(&mut [&mut a, &mut b2], |s| {
             s[0].heard("(#The Aces)(Zed)>hello Dave")
         });
+        // Commands work in the window as well, and nobody else reads them.
+        b2.chats.write("?squadlist");
+        until(&mut [&mut a, &mut b2], |s| {
+            for l in std::mem::take(&mut s[1].chat.local_commands) {
+                s[1].chats.command(&l).unwrap();
+            }
+            s[1].shows("Members: Dave, Zed")
+        });
+        assert!(b2.heard("Members: Dave, Zed") && b2.shows("?squadlist>"));
+        assert!(!a.shows("?squadlist") && !a.heard("?squadlist"));
         a.chats.command("?squadkick zed").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[1].chats.squad.is_none());
         // A match both were in: each one's word on it reaches the directory.
@@ -1166,6 +1219,77 @@ mod tests {
         until(&mut [&mut a, &mut b2], |s| s[1].heard("later"));
         a.chats.close();
         b2.chats.close();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Two directories with the same pilots that aren't linked: the squad is
+    /// told to one, and the other, which the zone asks, knows it too.
+    #[test]
+    fn a_squad_reaches_directories_that_are_not_linked() {
+        accounts::lock::light_work();
+        let base = std::env::temp_dir().join(format!("sse-unlinked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let start = |dir: &str, port| {
+            let set = directory::Settings {
+                port,
+                pilots: directory::Pilots::Here,
+                ..Default::default()
+            };
+            directory::start(&base.join(dir), &set).unwrap()
+        };
+        let book = |at: &str| {
+            let to = net::quic::Target::read(at, 1).unwrap();
+            let link = net::quic::connect_to(to, None, net::quic::Reach::Anywhere).unwrap();
+            match accounts::pilot::Talk::begin(Box::new(link)).unwrap() {
+                accounts::pilot::Found::Here(t) => t.mark,
+                _ => panic!(),
+            }
+        };
+        let one = start("one", 47424);
+        let at = format!("127.0.0.1:{}", one.port());
+        let mut a = Seat::new(&base, &at, book(&at), "Dave");
+        drop(one);
+        // The other one got a copy of the pilots, once.
+        for f in ["people.bin", "lodges.bin"] {
+            std::fs::create_dir_all(base.join("two/pilots")).unwrap();
+            let from = base.join("one/pilots").join(f);
+            std::fs::copy(from, base.join("two/pilots").join(f)).unwrap();
+        }
+        let (_one, two) = (start("one", 47424), start("two", 47425));
+        let other = format!("127.0.0.1:{}", two.port());
+        a.flown.directories.push(other.clone());
+        until(&mut [&mut a], |s| s[0].chats.is_up());
+        a.chats.press(Hit::Go(View::List));
+        a.chats.command("?squadcreate=The Aces:tiger");
+        until(&mut [&mut a], |s| s[0].shows("1 online"));
+        let began = Instant::now();
+        let squad = || {
+            let mut t = pilots::talk(
+                &base.join("x"),
+                std::slice::from_ref(&other),
+                &a.flown.who.0,
+            )
+            .unwrap();
+            let mut me = pilots::open(&a.flown.folder, a.flown.who).unwrap();
+            accounts::squads::command(&mut me, &mut t, "?squad").unwrap()
+        };
+        while squad() != "Squad: The Aces" {
+            assert!(began.elapsed().as_secs() < 20, "it never heard of it");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        a.chats.close();
+        // Both are gone, and a new one is there that knows nobody: his game
+        // brings him along, and his squad.
+        drop((_one, two));
+        let _three = start("three", 47426);
+        let new = ["127.0.0.1:47426".to_owned()];
+        let (folder, his) = (&a.flown.folder, &a.flown.who.0);
+        assert!(pilots::talk(folder, &new, his).is_err());
+        pilots::news(folder, &new);
+        let mut t = pilots::talk(folder, &new, his).unwrap();
+        let mut me = pilots::open(folder, a.flown.who).unwrap();
+        let s = accounts::squads::command(&mut me, &mut t, "?squad").unwrap();
+        assert_eq!(s, "Squad: The Aces");
         let _ = std::fs::remove_dir_all(&base);
     }
 
