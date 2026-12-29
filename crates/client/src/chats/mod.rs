@@ -442,6 +442,7 @@ impl Chats {
         let f = f.clone();
         self.asked_in = view.map(|v| (crate::commands::word(&line), v));
         self.doing = Some(std::thread::spawn(move || {
+            let _one = pilots::one_at_a_time();
             let mut a = pilots::open(&f.folder, f.who)?;
             let mut t = pilots::talk(&f.folder, &f.directories, &f.who.0)?;
             let done = accounts::squads::command(&mut a, &mut t, &line)?;
@@ -1029,6 +1030,7 @@ mod tests {
         }
     }
 
+    #[track_caller]
     fn until(all: &mut [&mut Seat], mut f: impl FnMut(&mut [&mut Seat]) -> bool) {
         for _ in 0..4000 {
             for s in all.iter_mut() {
@@ -1038,6 +1040,10 @@ mod tests {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        for s in all.iter() {
+            let said = s.chat.messages.iter().map(|m| &m.text[..]);
+            println!("{:?}", said.collect::<Vec<_>>());
         }
         panic!("that never came");
     }

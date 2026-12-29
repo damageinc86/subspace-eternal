@@ -324,12 +324,10 @@ pub struct News {
 /// and to several that aren't linked with each other (a squad is told to one, but
 /// the zone may ask another). Owner, 2026-12-28.
 pub fn bring(dir: &Path, directories: &[String]) {
-    let _one = BRINGING.lock();
-    let mut mine = Account::all(dir);
-    if mine.is_empty() {
-        return;
-    }
+    // (Asked first: one that is gone keeps nobody waiting.)
     let own = talks(dir, directories).0.into_iter();
+    let _one = one_at_a_time();
+    let mut mine = Account::all(dir);
     for (_, mut t) in own.filter(|(d, _)| directories.contains(d)) {
         for a in &mut mine {
             let new = !t.marks.contains(&a.book);
@@ -360,8 +358,12 @@ fn forget_others(dir: &Path) {
     }
 }
 
-/// One at a time.
-static BRINGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// What changes our pilots' files goes one after the other: Windows lets
+/// nobody read a file that is just being put in place.
+pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// News about the accounts on this computer: of each the requests that
 /// wait. For a thread in the background.
@@ -371,6 +373,7 @@ pub fn news(dir: &Path, directories: &[String]) -> News {
     bring(dir, directories);
     for mut a in Account::all(dir) {
         if let Ok(mut t) = talk(dir, directories, &a.book) {
+            let _one = one_at_a_time();
             if let Err(e) = a.refresh(&mut t) {
                 event(format_args!("ERROR online: news about a pilot: {e}"));
             }
