@@ -67,7 +67,8 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   that uses directories of two halves which never meet could be the only witness. 2026-12-29.
 - **L48. Directory Host has too many choices for a real owner.** He asked on 2026-12-29 whether they are only for testing. Proposed: a real
   directory asks one thing (the address of any directory of the network), and the rare ones (copies, go on from a copy, turn off) go behind
-  one [Advanced...]. Waiting for his answer.
+  one [Advanced...]. "Pilot database: here" is unclear, too (he asked): better "Pilots: this
+  computer keeps a full copy". Waiting for his answer.
 - **L49. A change that only counts at one of two directories.** Shown calmly now, and named in the log. A request that waited its 7 days at one
   directory waits again at a new one (it can't know that they passed). Two changes older than a week in two places stay apart until the
   pilot changes something again. Should his game settle that by itself? 2026-12-29.
