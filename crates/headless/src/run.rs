@@ -243,7 +243,7 @@ fn run_zone(root: &Path, m: &Made, quit: &AtomicBool) -> Result<String, String> 
 }
 
 /// This folder becomes a new directory with pilots; `other`: the address of
-/// one whose pilots it has too, or nothing.
+/// one in the network it is to join, or nothing: a test network of its own.
 pub fn new_directory(root: &Path, name: &str, other: &str) -> Result<String, String> {
     let mut s = directory::Settings {
         pilots: directory::Pilots::Here,
@@ -258,6 +258,7 @@ pub fn new_directory(root: &Path, name: &str, other: &str) -> Result<String, Str
             .map_err(|e| format!("\"{}\" is no address ({e}). Start again.", other.trim()))?;
         s.links.push(at.text());
     }
+    s.begin = s.links.is_empty();
     zones::away::begin_directory(root, &s.name, |dir| directory::prepare(dir, &s))?;
     Ok(format!("The directory \"{}\" is made.", s.name))
 }
@@ -267,6 +268,21 @@ fn how(s: &directory::Shown) -> String {
     let mut out = format!("Zones: {}. Games: {}.", s.zones.len(), s.games);
     if let Some(p) = &s.pilots {
         out += &format!("\nPilots: {}, {} of them online.", p.pilots, p.online);
+        out += &match &p.network {
+            Some(n) => {
+                let kind = if n.test { "Test network" } else { "Network" };
+                let place = n.line.iter().position(|m| m.here);
+                let place = place.map_or("not in its line yet".into(), |i| {
+                    format!("number {} of {} in line", i + 1, n.line.len())
+                });
+                format!(
+                    "\n{kind} {}: {}. This directory is {place}.",
+                    n.short,
+                    n.health.text()
+                )
+            }
+            None => "\nIn no network yet: it waits for the other directory.".into(),
+        };
         for l in &p.links {
             let state = match l.linked {
                 Linked::Same => "the same pilots".into(),

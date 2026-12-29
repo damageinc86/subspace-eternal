@@ -62,6 +62,8 @@ pub struct Settings {
     pub pilots: Pilots,
     /// Other directories whose pilots are the same as ours: their addresses.
     pub links: Vec<String>,
+    /// To begin a test network of its own, once, at the next start.
+    pub begin: bool,
 }
 
 /// Addresses of other directories.
@@ -76,6 +78,7 @@ impl Default for Settings {
             address: String::new(),
             pilots: Pilots::Off,
             links: Vec::new(),
+            begin: false,
         }
     }
 }
@@ -101,6 +104,9 @@ impl Settings {
         for l in &self.links {
             out += &format!("link = {l}\n");
         }
+        if self.begin {
+            out += "network = new test\n";
+        }
         out
     }
 
@@ -113,6 +119,7 @@ impl Settings {
                 "name" if !v.is_empty() => s.name = plain(v, MAX_NAME),
                 "port" => s.port = v.parse().ok().filter(|p| *p >= 1024).unwrap_or(s.port),
                 "relay" => s.relay = v == "yes",
+                "network" => s.begin = v == "new test",
                 "pilots" if v == "here" => s.pilots = Pilots::Here,
                 "pilots" => {
                     // (Of before directories were equals.)
@@ -229,6 +236,7 @@ pub struct Running {
     mail: Arc<Mutex<Sender>>,
     look: Arc<Mutex<String>>,
     copy: Arc<AtomicBool>,
+    fresh: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<String>>>,
     shown: Arc<Mutex<Shown>>,
     /// Somebody looks at it: else it is only put together now and then.
@@ -271,9 +279,14 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
 
 /// For a server without a window: addresses of other directories, one a line,
 /// in `directories.txt` beside the settings ("remove ..." takes one away; "this
-/// is the copy" gives a copied folder a key of its own). It
-/// is deleted once read.
-fn written(dir: &Path, s: &mut Settings, copy: &AtomicBool, log: &mut Vec<String>) -> bool {
+/// is the copy" gives a copied folder a key of its own; "new test network"
+/// puts the pilots aside and begins anew). It is deleted once read.
+fn written(
+    dir: &Path,
+    s: &mut Settings,
+    (copy, fresh): (&AtomicBool, &AtomicBool),
+    log: &mut Vec<String>,
+) -> bool {
     let at = dir.join("directories.txt");
     let Ok(t) = std::fs::read_to_string(&at) else {
         return false;
@@ -285,6 +298,10 @@ fn written(dir: &Path, s: &mut Settings, copy: &AtomicBool, log: &mut Vec<String
     for l in t.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if l.eq_ignore_ascii_case("this is the copy") {
             copy.store(true, Relaxed);
+            continue;
+        }
+        if l.eq_ignore_ascii_case("new test network") {
+            fresh.store(true, Relaxed);
             continue;
         }
         let gone = l.strip_prefix("remove ");
@@ -369,11 +386,13 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let stop = Arc::<AtomicBool>::default();
     let look = Arc::<Mutex<String>>::default();
     let copy = Arc::<AtomicBool>::default();
+    let fresh = Arc::<AtomicBool>::default();
     let failed = Arc::<Mutex<Option<String>>>::default();
     let thread = {
         let (settings, shown, stop) = (settings.clone(), shown.clone(), stop.clone());
         let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
         let (look, failed, copy) = (look.clone(), failed.clone(), copy.clone());
+        let fresh = fresh.clone();
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
         let seen = seen.clone();
         std::thread::Builder::new()
@@ -401,9 +420,38 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                         }
                         (was, linked) = (wanted, None);
                     }
+                    if fresh.swap(false, Relaxed) && was.is_here() {
+                        // (Its files are let go of first.)
+                        list.pilots.shut_down();
+                        list.pilots = Keeper::Off;
+                        let done = put_aside(&dir);
+                        let mut s = held(&settings);
+                        if done.is_ok() {
+                            (s.links, s.begin) = (Vec::new(), true);
+                            let _ = s.write(&dir);
+                            list.log
+                                .push("pilots: put aside, for a new test network".into());
+                        }
+                        drop(s);
+                        let new = done.and_then(|()| keeper(&dir, &was, &mail));
+                        match new.or_else(|e| {
+                            *held(&failed) = Some(e.clone());
+                            list.log.push(format!("ERROR {e}"));
+                            keeper(&dir, &was, &mail)
+                        }) {
+                            Ok(k) => list.pilots = k,
+                            Err(e) => *held(&failed) = Some(e),
+                        }
+                        linked = None;
+                    }
                     let mails = held(&mail).is_set();
                     if let Keeper::Here(d) = &mut list.pilots {
-                        let s = held(&settings);
+                        let mut s = held(&settings);
+                        if s.begin {
+                            s.begin = false;
+                            d.begin_test();
+                            let _ = s.write(&dir);
+                        }
                         d.is_at(&s.address, port, &s.name);
                         if copy.swap(false, Relaxed) {
                             if let Err(e) = d.is_the_copy() {
@@ -418,7 +466,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                     if looked.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(3)) {
                         looked = Some(Instant::now());
                         let mut s = held(&settings);
-                        if written(&dir, &mut s, &copy, &mut list.log) {
+                        if written(&dir, &mut s, (&copy, &fresh), &mut list.log) {
                             let _ = s.write(&dir);
                         }
                     }
@@ -458,6 +506,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         mail,
         look,
         copy,
+        fresh,
         failed,
         shown,
         seen,
@@ -500,6 +549,11 @@ impl Running {
     /// own.
     pub fn is_the_copy(&self) {
         self.copy.store(true, Relaxed);
+    }
+
+    /// Its pilots are put aside, and a new test network begins here.
+    pub fn begin_anew(&self) {
+        self.fresh.store(true, Relaxed);
     }
 
     /// What the database couldn't do, once.

@@ -133,6 +133,14 @@ impl Keeper {
         }
     }
 
+    /// How it is with the network of directories.
+    fn health(&self) -> Option<net::directory::Health> {
+        match self {
+            Keeper::Here(d) => d.network(accounts::pilot::unix()).map(|n| n.health),
+            _ => None,
+        }
+    }
+
     /// Pilots whose name begins so.
     pub fn names(&self, start: &str) -> Vec<String> {
         let Keeper::Here(d) = self else {
@@ -601,6 +609,7 @@ impl List {
                 z.card.name.to_lowercase(),
             )
         });
+        let health = self.pilots.health();
         let pages = all.len().div_ceil(PAGE).max(1);
         for p in 0..pages {
             let zones = all.iter().skip(p * PAGE).take(PAGE).cloned().collect();
@@ -608,6 +617,7 @@ impl List {
                 directory: self.name.clone(),
                 first: p == 0,
                 last: p + 1 == pages,
+                health,
                 zones,
             };
             self.visitors[i].link.send(true, m.encode());

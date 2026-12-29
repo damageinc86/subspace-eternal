@@ -26,11 +26,13 @@ fi
 if [ -f new-directory.txt ] && [ ! -f made.txt ]; then
     echo
     echo "This makes a new directory here. Two questions:"
+    echo "Which directory shall it back up? Type the address of any one of the network."
+    printf '(Only for trying things out: type TEST for a network of its own.) '
+    while read -r other && [ -z "$other" ]; do printf 'Its address, or TEST: '; done
+    [ -n "$other" ] || exit 1
+    case "$other" in [Tt][Ee][Ss][Tt]) other= ;; esac
     printf 'What is it called, for players? (Enter: My directory) '
     read -r called || called=
-    echo "Is there another directory whose pilots it should have too? Type its address,"
-    printf 'or only press Enter if this is the first one: '
-    read -r other || other=
     ./"$program" --new-directory "${called:-My directory}" "$other" || exit 1
     # (Whoever put the folder here runs it, not the administrator.)
     [ "$(id -u)" != 0 ] || chown -R "$(stat -c %u:%g "$program")" made.txt data

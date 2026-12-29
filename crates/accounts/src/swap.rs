@@ -85,6 +85,10 @@ pub enum Say {
         lodge: Vec<u8>,
         sig: Proof,
     },
+    /// The network of directories ([`crate::network`]), and who wants to stand in
+    /// its line.
+    Network(Vec<u8>),
+    Wish(Vec<u8>),
 }
 
 impl Say {
@@ -106,6 +110,8 @@ impl Say {
             }
             Say::Far(b) => W(vec![8]).raw(b).0,
             Say::Results(b) => W(vec![12]).raw(b).0,
+            Say::Network(b) => W(vec![13]).raw(b).0,
+            Say::Wish(b) => W(vec![14]).raw(b).0,
             Say::Lodge { mark, lodge, sig } => W(vec![7]).raw(mark).bytes(lodge).raw(sig).0,
             Say::Part { id, last, data } => (W(vec![4]).raw(id).u8(u8::from(*last))).bytes(data).0,
         }
@@ -146,6 +152,8 @@ impl Say {
             },
             8 => Say::Far(std::mem::take(&mut r.0).to_vec()),
             12 => Say::Results(std::mem::take(&mut r.0).to_vec()),
+            13 => Say::Network(std::mem::take(&mut r.0).to_vec()),
+            14 => Say::Wish(std::mem::take(&mut r.0).to_vec()),
             7 => Say::Lodge {
                 mark: r.take()?,
                 lodge: r.bytes(1024)?,
@@ -198,6 +206,8 @@ pub struct Mate {
     pub lodges: Vec<(Id, Vec<u8>, Proof)>,
     pub far: Vec<Vec<u8>>,
     pub results: Vec<Vec<u8>>,
+    pub networks: Vec<Vec<u8>>,
+    pub wishes: Vec<Vec<u8>>,
     /// Other directories, as he told last.
     pub places: Option<Vec<String>>,
     /// The same of ours, as we told him.
@@ -247,6 +257,8 @@ impl Mate {
             lodges: Vec::new(),
             far: Vec::new(),
             results: Vec::new(),
+            networks: Vec::new(),
+            wishes: Vec::new(),
             places: None,
             told_places: Vec::new(),
             same: None,
@@ -307,6 +319,14 @@ impl Mate {
             self.out.push_back(Say::Places(all.clone()).encode());
             self.told_places = all;
         }
+    }
+
+    pub fn network(&mut self, b: &[u8]) {
+        self.out.push_back(Say::Network(b.to_vec()).encode());
+    }
+
+    pub fn wish(&mut self, w: &crate::network::Wish) {
+        self.out.push_back(Say::Wish(w.write()).encode());
     }
 
     pub fn lodge(&mut self, mark: Id, lodge: Vec<u8>, sig: Proof) {
@@ -503,6 +523,16 @@ impl Mate {
             Say::Results(b) => {
                 if self.results.len() < 1000 {
                     self.results.push(b);
+                }
+            }
+            Say::Network(b) => {
+                if self.networks.len() < 4 && b.len() <= crate::network::LONGEST {
+                    self.networks.push(b);
+                }
+            }
+            Say::Wish(b) => {
+                if self.wishes.len() < 50 {
+                    self.wishes.push(b);
                 }
             }
             Say::Places(all) => self.places = Some(all),

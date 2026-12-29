@@ -57,8 +57,10 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - **Q43. [Save my pilot to a file...]** (offered 2026-12-28 after he asked what happens when a hard drive dies). One small file for a USB stick, which
   opens only with the password; it works with an empty new directory. Until then: copy the folder
   `%APPDATA%\\Subspace Eternal`. Asked whether to build it.
-- **Q44. One network of directories** (brainstormed 2026-12-28; answers who may link one). Written up in
-  `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`; waits for his yes, and for which directory is the real genesis.
+- **Q44. One network of directories.** Approved 2026-12-28, step 1 of 5 built
+  (`docs/superpowers/specs/2026-12-28-directory-cluster-design.md`). Still to come from him, before the real start: which directory is the
+  genesis. The network of the real one is then built into the game, and a hidden switch begins it.
+- **L45. One directory for each internet address** isn't enforced yet (test networks may have two at home). Needed for the real network.
 - **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). Built: pilot code, directories as equals, email recovery
   by two. Rest: kick and ban in Zone Host. Then squads.
 - **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for

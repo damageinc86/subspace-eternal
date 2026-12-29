@@ -11,7 +11,7 @@ use crate::cert::{sha256, Fingerprint};
 use crate::msg::{cut, R, W};
 
 /// Raised when these messages change so that old ones can't be read.
-pub const SPEAKS: u16 = 1;
+pub const SPEAKS: u16 = 2;
 /// A directory listens here (zones use 7650 to 7699).
 pub const PORT: u16 = 7700;
 /// Zones in one message.
@@ -64,6 +64,53 @@ pub struct Listed {
     pub card: Card,
 }
 
+/// How it is with the network of directories one belongs to, for everybody to
+/// see (owner, 2026-12-28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Health {
+    /// The key of whoever began it.
+    pub network: [u8; 32],
+    /// Only for trying things out.
+    pub test: bool,
+    pub all: u8,
+    /// Of them, there now.
+    pub there: u8,
+    /// Those have the same pilots.
+    pub same: bool,
+}
+
+impl Health {
+    /// Nothing is lost if one directory is.
+    pub fn is_good(&self) -> bool {
+        self.there >= 2 && self.there == self.all && self.same
+    }
+
+    pub fn text(&self) -> String {
+        match (self.there, self.all) {
+            (_, 0 | 1) => "only 1 directory!".into(),
+            (1, all) => format!("only 1 of {all} directories is there!"),
+            (n, all) if n < all => format!("{n} of {all} directories are there"),
+            (_, all) if self.same => format!("{all} directories, all the same"),
+            (_, all) => format!("{all} directories, catching up"),
+        }
+    }
+
+    fn write(&self, w: W) -> W {
+        let w = w.raw(&self.network).u8(u8::from(self.test));
+        w.u8(self.all).u8(self.there).u8(u8::from(self.same))
+    }
+
+    fn read(r: &mut R) -> Option<Health> {
+        Some(Health {
+            network: r.take()?,
+            test: r.flag()?,
+            all: r.u8()?,
+            there: r.u8()?,
+            same: r.flag()?,
+        })
+    }
+}
+
 /// How a zone stands with a directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
@@ -92,6 +139,8 @@ pub enum Answer {
         directory: String,
         first: bool,
         last: bool,
+        /// None: it keeps no pilots.
+        health: Option<Health>,
         zones: Vec<Listed>,
     },
 }
@@ -224,11 +273,13 @@ impl Answer {
                 directory,
                 first,
                 last,
+                health,
                 zones,
             } => W::new(3)
                 .text(cut(directory, MAX_NAME))
                 .u8(u8::from(*first))
                 .u8(u8::from(*last))
+                .list(health.as_slice(), |w, h| h.write(w))
                 .list(zones, |w, z| {
                     let w = w.text(cut(&z.address, MAX_ADDRESS)).u16(z.port);
                     z.card.write(w.raw(&z.fingerprint))
@@ -246,6 +297,7 @@ impl Answer {
                 directory: plain(&r.text(MAX_NAME)?, MAX_NAME),
                 first: r.flag()?,
                 last: r.flag()?,
+                health: r.list(Health::read)?.pop(),
                 zones: r.list(|r| {
                     Some(Listed {
                         address: r.text(MAX_ADDRESS)?,
@@ -317,6 +369,13 @@ mod tests {
                 directory: "Dave's".into(),
                 first: true,
                 last: false,
+                health: Some(Health {
+                    network: [9; 32],
+                    test: true,
+                    all: 3,
+                    there: 2,
+                    same: true,
+                }),
                 zones: vec![
                     Listed {
                         address: String::new(),

@@ -3,7 +3,7 @@
 //! [`super::Lan`]'s.
 
 use net::cert::Fingerprint;
-use net::directory::{plain, Answer, Ask, Card, Listed, MAX_ADDRESS, MAX_NAME, PORT};
+use net::directory::{plain, Answer, Ask, Card, Health, Listed, MAX_ADDRESS, MAX_NAME, PORT};
 use net::link::{Link, LinkEvent};
 use net::msg::{ToServer, PROTOCOL};
 use net::quic::{connect_to, is_outside, Reach, Target};
@@ -48,6 +48,7 @@ struct Directory {
     /// Not in the player's list: the pilots' database is there, or would go
     /// on there. (Where it may lead.)
     extra: Option<Reach>,
+    health: Option<Health>,
 }
 
 impl Directory {
@@ -62,6 +63,7 @@ impl Directory {
             wrong: None,
             other: None,
             extra: None,
+            health: None,
         }
     }
 }
@@ -104,6 +106,8 @@ pub struct Shown {
     pub state: Result<bool, String>,
     /// Another one answers there now: the player may trust it.
     pub changed: bool,
+    /// Of its network, as it said last.
+    pub health: Option<Health>,
 }
 
 pub struct Online {
@@ -403,6 +407,7 @@ impl Online {
                 None => Ok(d.answered),
             },
             changed: d.other.is_some(),
+            health: d.health.filter(|_| d.wrong.is_none()),
         })
         .collect()
     }
@@ -533,6 +538,7 @@ impl Directory {
                 directory,
                 first,
                 last,
+                health,
                 zones,
             }) = Answer::decode(&m)
             else {
@@ -549,6 +555,7 @@ impl Directory {
                 news.zones |= zones != self.zones;
                 self.zones = zones;
                 (self.answered, self.wrong) = (true, None);
+                self.health = health;
             }
             if self.known.fingerprint != who || self.known.name != directory {
                 (self.known.fingerprint, self.known.name) = (who, directory);

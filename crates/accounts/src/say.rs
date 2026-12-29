@@ -10,7 +10,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 8;
+pub const SPEAKS: u16 = 9;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;
@@ -67,6 +67,10 @@ pub struct Card {
     pub lodges: Vec<(Id, Vec<u8>, Proof)>,
     /// Other directories it reached lately.
     pub known: Vec<String>,
+    /// Its owner pointed it to the one it talks to.
+    pub chosen: bool,
+    /// The network it belongs to ([`crate::network`]); none yet: it takes ours.
+    pub network: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -303,7 +307,9 @@ impl Card {
         let w = w.text(&self.address).u16(self.port).text(&self.name);
         let w = w.u64(self.time).raw(&self.mark);
         let w = w.list(&self.lodges, |w, (m, l, p)| w.raw(m).bytes(l).raw(p));
-        w.list(&self.known, |w, a| w.text(a))
+        let w = w.list(&self.known, |w, a| w.text(a));
+        let w = w.u8(u8::from(self.chosen));
+        w.bytes(self.network.as_deref().unwrap_or_default())
     }
 
     fn read(r: &mut R) -> Option<Card> {
@@ -319,6 +325,8 @@ impl Card {
             lodges: (r.list(|r| Some((r.take()?, r.bytes(MAX_PART)?, r.take()?))))
                 .filter(|l| l.len() <= MOST_MARKS)?,
             known: r.list(address).filter(|k| k.len() <= MOST_KNOWN)?,
+            chosen: r.flag()?,
+            network: Some(r.bytes(crate::network::LONGEST)?).filter(|b| !b.is_empty()),
         })
     }
 }

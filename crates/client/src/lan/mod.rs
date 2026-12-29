@@ -704,7 +704,17 @@ impl Lan {
             }));
             picks.push(Pick::Nothing);
         }
+        let first = directories.iter().find_map(|d| d.health).map(|h| h.network);
         for (i, d) in directories.into_iter().enumerate() {
+            let network = d.health.map(|h| {
+                let kind = if h.test { "Test network" } else { "Network" };
+                let other = match first == Some(h.network) {
+                    true => "",
+                    false => ". ANOTHER ONE than above: other pilots, other squads",
+                };
+                let name = accounts::network::short(&h.network);
+                format!("    {kind} {name}: {}{other}", h.text())
+            });
             let state = match d.state {
                 Ok(true) if d.zones == 1 => "1 zone".into(),
                 Ok(true) => format!("{} zones", d.zones),
@@ -723,6 +733,10 @@ impl Lan {
             }
             rows.push(row);
             picks.push(Pick::Directory(i));
+            if let Some(t) = network {
+                rows.push(Row::off(t));
+                picks.push(Pick::Nothing);
+            }
         }
         rows.push(Row::on(if self.pilots.is_empty() {
             "Your pilot...  (your own name and record in online zones)".into()

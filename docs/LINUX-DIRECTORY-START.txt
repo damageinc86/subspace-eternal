@@ -16,10 +16,11 @@ TO START IT
       sh start.sh
 
 4. It asks two questions, only this once:
+   - Which directory it shall back up: the address of any one of the network.
+     It copies all pilots then and keeps them safe, by itself. (Only for
+     trying things out: type TEST for a network of its own, apart from all
+     others.)
    - What the directory is called.
-   - The address of another directory whose pilots it should have too. If you
-     have one already (say, on a Windows server), type its address: both then
-     always have the same pilots. If this is the first one, just press Enter.
 5. It runs now, and by itself whenever the server starts.
 
 IF IT CAN'T BE REACHED
@@ -28,14 +29,20 @@ port 7700, kind UDP, through.
 
 HOW IS IT?
       cat status.txt
-It says how many zones, games and pilots there are, and for each other directory
-"the same pilots" once both have the same.
+It says how many zones, games and pilots there are, which network this directory
+is in, its place in the line, and whether all directories have the same pilots.
 
-TO HAVE THE PILOTS OF ANOTHER DIRECTORY LATER
+TO POINT IT TO A DIRECTORY LATER
 In this folder (with the other one's address):
       echo "203.0.113.5" > data/directory/directories.txt
 To end that:
       echo "remove 203.0.113.5" > data/directory/directories.txt
+It can only leave a network in which it is alone.
+
+TO THROW A TEST NETWORK AWAY AND BEGIN A NEW ONE
+      echo "new test network" > data/directory/directories.txt
+Its pilots are put aside, in a folder "pilots-old". Players' games bring their
+own pilots along again.
 
 TO STOP IT
       sh stop.sh

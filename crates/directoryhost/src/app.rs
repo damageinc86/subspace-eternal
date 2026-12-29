@@ -67,6 +67,7 @@ pub enum Hit {
     Unlink(usize),
     /// This folder was copied from the other's.
     IsCopy,
+    Anew,
     AboutLinks,
     /// Our pilots and those there: all together, or ours aside.
     Join(bool),
@@ -99,6 +100,7 @@ pub enum Ask {
     Quit,
     /// New pilots, apart from all others?
     NewPilots,
+    Anew,
     /// The directory there has other pilots than ours.
     Link(String),
     Unlink(String),
@@ -609,6 +611,7 @@ impl App {
             Hit::Database(true) => {
                 self.change(|s| s.pilots = Pilots::Here);
             }
+            Hit::Anew => self.ask = Some(Ask::Anew),
             Hit::Database(false) => self.ask = Some(Ask::NoPilots),
             Hit::Gmail => self.change_mail(|m| {
                 m.server = GMAIL.0.into();
@@ -668,19 +671,25 @@ impl App {
                     Err(e) => self.tell(e),
                 },
                 Some(Ask::NewPilots) => {
-                    self.change(|s| s.pilots = Pilots::Here);
+                    self.change(|s| (s.pilots, s.begin) = (Pilots::Here, true));
                     self.ask = Some(Ask::Note {
-                        title: "Your pilot database".into(),
+                        title: "Your test network".into(),
                         text: format!(
                             "Players can now make pilots here, and their names belong to them in \
-                             every zone of your directory.\n\nIf this computer breaks, every \
-                             game still has a copy. Better is a second directory: [What is that?] \
-                             on this page. Never give this folder to anybody: {}",
+                             every zone of this network.\n\nPoint a second directory to this one, \
+                             on another computer: then nothing is lost if one of them is. Never \
+                             give this folder to anybody: {}",
                             self.dir().join("pilots").display()
                         ),
                     });
                 }
                 Some(Ask::Link(at)) => self.link(at, false),
+                Some(Ask::Anew) => {
+                    if let Some(r) = &self.running {
+                        r.begin_anew();
+                        event("directory: a new test network, as the owner wants");
+                    }
+                }
                 Some(Ask::IsCopy) => {
                     if let Some(r) = &self.running {
                         r.is_the_copy();
@@ -755,6 +764,44 @@ impl App {
         self.page = Page::Pilots;
     }
 
+    /// The network it belongs to, and the line of its directories.
+    fn network(&self, p: &accounts::desk::Shown) -> Vec<Line> {
+        let label = |t: &str| Line::from(grey(format!("{t:<18}")));
+        let Some(n) = &p.network else {
+            let t = "none yet: it waits for the other directory";
+            return vec![label("Network:").and(bad(t))];
+        };
+        let kind = if n.test {
+            "test network"
+        } else {
+            "the network"
+        };
+        let line = label("Network:").and(text(format!("{kind} {}", n.short)));
+        let mut out = vec![match n.test {
+            true => line.end(button("[Throw it away...]", Hit::Anew)),
+            false => line,
+        }];
+        let health = n.health.text();
+        out.push(label("Safety:").and(match n.health.is_good() {
+            true => bright(health),
+            false => bad(health),
+        }));
+        for (i, m) in n.line.iter().enumerate() {
+            let name = format!("  {:>2}. {:<32} ", i + 1, m.name);
+            out.push(Line::from(text(name)).and(match (m.here, m.there) {
+                (true, _) => grey("this one"),
+                (_, true) => bright("there"),
+                _ => bad("not there"),
+            }));
+        }
+        if !n.line.iter().any(|m| m.here) {
+            out.push(Line::from(grey(
+                "  This one gets its place in the line as soon as the first one is reached.",
+            )));
+        }
+        out
+    }
+
     /// Other directories with the same pilots.
     fn links(&self, p: &accounts::desk::Shown) -> Vec<Line> {
         let label = |t: &str| Line::from(grey(format!("{t:<18}")));
@@ -805,9 +852,11 @@ impl App {
             out.push(Line::from(text("  ")).and(button("[This is the copy]", Hit::IsCopy)));
         }
         if p.links.is_empty() {
-            out.push(Line::from(grey(
-                "  None yet. With a second one, nothing stops when one of them is gone.",
-            )));
+            let known = p.network.as_ref().is_some_and(|n| n.line.len() > 1);
+            out.push(Line::from(grey(match known {
+                true => "  None is reached now.",
+                false => "  None yet. With a second one, nothing stops when one of them is gone.",
+            })));
         }
         match &self.typing {
             Some((Field::Link, _)) => {
@@ -946,8 +995,8 @@ impl App {
                     label("Pilot database:").and(text("none yet")),
                     Line::default(),
                     Line::from(grey(
-                        "Do you know another directory? Then have the same pilots as there: both \
-                         keep each other up to date, and players need only one pilot.",
+                        "Point it to a directory that runs already, any one of the network: this one \
+                         copies all pilots and keeps them safe, by itself, from then on.",
                     )),
                 ]);
             }
@@ -965,7 +1014,7 @@ impl App {
         }
         if !self.settings.pilots.is_here() {
             out.push(Line::from(button(
-                "[Have the same pilots as another directory...]",
+                "[Point it to an existing directory...]",
                 Hit::Type(Field::Link),
             )));
             out.push(Line::from(if directory::own_mark(&self.dir()).is_some() {
@@ -974,7 +1023,7 @@ impl App {
                     Hit::Database(true),
                 )
             } else {
-                button("[Start a new set of pilots...]", Hit::Database(true))
+                button("[Begin a test network of its own...]", Hit::Database(true))
             }));
             out.push(Line::from(button(
                 "[All directories are gone: go on from a copy...]",
@@ -1016,6 +1065,7 @@ impl App {
         if let Some(t) = &p.trouble {
             out.push(Line::from(bad(t.clone())));
         }
+        out.extend(self.network(p));
         out.extend(self.links(p));
         out.push(Line::default());
         out.push(
@@ -1239,10 +1289,20 @@ impl Pages for App {
                 yes_no(),
             ),
             Ask::NewPilots => (
-                "Start a new set of pilots?",
-                "Only do this if you don't know another directory, or for a group of your own. Players \
-                 of other directories need another pilot for your zones then.\n\nYou can add another \
-                 directory later: then both have all pilots.\n\nStart a new set?"
+                "Begin a test network?",
+                "This is for trying things out. It is a network apart from all others: its pilots and \
+                 squads are known nowhere else, and it is marked as a test everywhere.\n\nTo help a \
+                 network that exists, choose [No] and point this directory to it.\n\nBegin a test \
+                 network?"
+                    .into(),
+                yes_no(),
+            ),
+            Ask::Anew => (
+                "Throw this test network away?",
+                "This directory puts its pilots aside (in a folder \"pilots-old\") and begins a new, \
+                 empty test network. Other directories stay in the old one: throw it away there \
+                 too, then point them here.\n\nPlayers keep their own pilots: their games bring them \
+                 along by themselves.\n\nBegin anew?"
                     .into(),
                 yes_no(),
             ),
@@ -1496,9 +1556,9 @@ mod tests {
         assert_eq!(e, directory::list::NO_PILOTS);
         press(&mut a, Hit::Go(Page::Pilots));
         press(&mut a, Hit::Database(true));
-        assert!(a.question().unwrap().text.contains("group of your own"));
+        assert!(a.question().unwrap().text.contains("apart from all others"));
         press(&mut a, Hit::Yes);
-        assert!(a.question().unwrap().text.contains("still has a copy"));
+        assert!(a.question().unwrap().text.contains("second directory"));
         press(&mut a, Hit::No);
         let mut t = loop {
             match talk(port) {

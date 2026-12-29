@@ -12,6 +12,7 @@ pub mod line;
 pub mod lock;
 pub mod login;
 pub mod mail;
+pub mod network;
 pub mod old;
 pub mod people;
 pub mod pilot;

@@ -1,6 +1,6 @@
 # One network of directories that keep each other in check
 
-Brainstormed with the owner on 2026-12-28. **Not approved for building yet.** It changes
+Brainstormed with the owner on 2026-12-28, approved by him the same evening ("I say yes to the plan"). It changes
 `2026-12-27-equal-directories-design.md` (all equal, any number of separate groups) into one
 network with one leader and automatic backups.
 
@@ -65,11 +65,17 @@ as helpers (Zone Host only hosts zones).
 - Whoever publishes the program sets its rules. Against that: the code is public, and no directory is
   made to update.
 
+## While we test (owner, 2026-12-28)
+
+He and his friend need full power over the network to find out how it should work: begin one, throw it away, make
+any directory the leader, shorter waiting times. All of that exists for *test networks* only. What a network is stands
+in its first signature (`accounts::network`), so a real one can never be turned into a test, nor get these buttons.
+
 ## In which order
 
 Each step is a build of its own that the owner tests. Pilots, squads and records are kept.
 
-1. One network: its identity, "point to an existing one" first, the line, the health light.
+1. (Built 2026-12-28.) One network: its identity, "point to an existing one" first, the line, the health light.
 2. Leading, passing on, taking over, going to the end of the line; names final at once.
 3. Signed fingerprints, proof of cheating, dropping; dated copies.
 4. A pilot code for everybody.

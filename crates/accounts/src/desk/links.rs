@@ -53,6 +53,10 @@ pub struct Peer {
 }
 
 impl Peer {
+    pub(super) fn is(&self, key: &Id) -> bool {
+        self.key == Some(*key)
+    }
+
     pub fn we_called(&self) -> bool {
         self.called.is_some()
     }
@@ -90,6 +94,11 @@ impl Ways {
             number: now.saturating_mul(1_000_000),
             all: HashMap::new(),
         }
+    }
+
+    /// When something of this directory came last.
+    pub(super) fn heard(&self, origin: &Id) -> Option<u64> {
+        self.all.get(origin).map(|w| w.at)
     }
 
     /// Whether it is the first time that we hear this.
@@ -201,6 +210,17 @@ pub struct Links {
 }
 
 impl Links {
+    pub(super) fn has_no_typed(&self) -> bool {
+        self.calls.iter().all(|c| !c.typed)
+    }
+
+    pub(super) fn name(&self) -> &str {
+        match &self.name[..] {
+            "" => "A directory",
+            n => n,
+        }
+    }
+
     /// No other directory is linked with ours.
     pub(super) fn is_alone(&self) -> bool {
         self.calls.is_empty()
@@ -475,7 +495,7 @@ impl Desk {
         !self.relay && !ip.is_unspecified() && !net::quic::is_outside(ip)
     }
 
-    fn card(&self, link: &dyn Link, home: bool, now: u64) -> Box<Card> {
+    fn card(&self, link: &dyn Link, home: bool, chosen: bool, now: u64) -> Box<Card> {
         let l = &self.links;
         let c = link.connection().unwrap_or_default();
         Box::new(Card {
@@ -491,6 +511,12 @@ impl Desk {
                 .map(|(m, l)| (*m, l.bytes.clone(), l.sig))
                 .collect(),
             known: l.known(home),
+            chosen,
+            network: self
+                .cluster
+                .now
+                .as_ref()
+                .map(crate::network::Network::write),
         })
     }
 
@@ -504,7 +530,8 @@ impl Desk {
         let address = address.unwrap_or_default();
         let why = match Tell::decode(m) {
             Some(Tell::Here { .. }) if v.mate.is_none() => {
-                let card = self.card(&*v.link, !is_public(&address), now);
+                let typed = self.call(&address).is_some_and(|c| c.typed);
+                let card = self.card(&*v.link, !is_public(&address), typed, now);
                 v.link.send(true, Say::Join(card).encode());
                 return true;
             }
@@ -561,7 +588,8 @@ impl Desk {
             far: (now, 0),
         });
         // (Our card first: it has to know who we are even if we hang up.)
-        let card = self.card(&*v.link, self.is_home(v.at), now);
+        let typed = (self.links.calls.iter()).any(|l| l.typed && l.key == Some(c.key));
+        let card = self.card(&*v.link, self.is_home(v.at), typed, now);
         v.link.send(true, Tell::Joined(card).encode());
         match self.met(v, c, now) {
             Ok(()) => {
@@ -629,6 +657,12 @@ impl Desk {
         };
         let by_key = |c2: &Call| c2.typed && c2.key == Some(c.key);
         let chosen = called.as_ref().is_some_and(typed) || self.links.calls.iter().any(by_key);
+        if let Err(why) = self.meet_network(&c, chosen) {
+            if let Some(call) = called.as_ref().and_then(|a| self.call(a)) {
+                (call.key, call.name) = (Some(c.key), c.name);
+            }
+            return Err(why);
+        }
         let word = match chosen {
             true => Word::Good {
                 from: self.links.off.0,
@@ -850,6 +884,7 @@ impl Desk {
         let Some(m) = &mut v.mate else { return };
         let far = std::mem::take(&mut m.far);
         self.hear_far(v, far, now);
+        self.hear_network(v);
         let Some(m) = &mut v.mate else { return };
         let chosen = m.is_chosen();
         let lodges = match v.peer {

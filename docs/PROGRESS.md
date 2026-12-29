@@ -2269,3 +2269,17 @@ Next: he updates all, takes the old directory out of Zone Host and the games, an
 No code. One leader, automatic backups, a line of succession, signed fingerprints, no chat readable by owners:
 `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. Waits for the owner's yes. Player-to-player was looked at and dropped; no other
 websites; Zone Host stays as it is. His test of a new squad at the new directory (build of run 52429416066) is still to come.
+
+## 2026-12-28, late — One network of directories, step 1
+
+He said yes to the plan; he can't test squads further now, and wants us to build on (squad trouble gets a branch of its own later).
+Done (tried in the real programs on one computer; four directories in tests):
+- A network has an identity (key of who began it) and a signed line of its directories (`accounts::network`, `accounts::desk::cluster`). Pointing to any
+  one of it is enough; the wish to stand in the line goes from one to the next until it reaches the first one, who writes the line.
+- Two networks don't link. One that is alone in its own gives it up for the one its owner points to; if both point, the older one stays.
+- "Point it to an existing directory" comes first, in Directory Host and `start.sh`; else a test network, which can be thrown away.
+- Safety light: Directory Host, `status.txt`, and the game under each directory.
+- Directories from before begin a test network by themselves, or take that of the one they point to.
+
+SPEAKS 9, list of zones (`net::directory`) 2, PROTOCOL still 20: directories, Zone Host and games all need this build.
+Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking over, to the end of the line, names final at once).

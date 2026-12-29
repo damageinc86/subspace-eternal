@@ -29,6 +29,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+pub mod cluster;
 mod links;
 pub use links::{Connect, Linked, Shown as LinkShown};
 
@@ -174,6 +175,8 @@ struct Visitor {
     /// With a directory: what zones say.
     exchange: Exchange,
     peer: Option<links::Peer>,
+    /// Our network as he has it: which one, and how long its line is.
+    network: Option<(Id, usize)>,
     link: Box<dyn Link>,
     from: IpAddr,
     /// The same, whole.
@@ -260,6 +263,8 @@ pub struct Shown {
     pub trouble: Option<String>,
     /// Other directories.
     pub links: Vec<links::Shown>,
+    /// Which network it is in; none until it reached another directory.
+    pub network: Option<cluster::Shown>,
     /// One of them has the same folder as this one ([`Desk::is_the_copy`]).
     pub copied: bool,
     /// Pilots of older builds: those made ready for other directories, and all
@@ -327,6 +332,7 @@ pub struct Desk {
     mail_day: u64,
     naming: Vec<Naming>,
     links: links::Links,
+    cluster: cluster::Cluster,
     /// Pilots with something new, and the visitor it came from.
     news: Vec<(Id, u64)>,
     /// Answers for visitors, once all were served.
@@ -459,6 +465,7 @@ impl Desk {
             .map_err(|e| e.to_string())?;
         Ok(Desk {
             links: links::Links::open(dir, now)?,
+            cluster: cluster::Cluster::open(dir, &people)?,
             dir: dir.to_owned(),
             key,
             mark,
@@ -501,6 +508,7 @@ impl Desk {
             pilots: self.people.len(),
             online: self.board.online(),
             links: self.links_shown(now),
+            network: self.network(now),
             copied: self.links.copied(),
             trouble: (self.people.broken.clone()).or_else(|| self.links.clock_trouble()),
             ..self.shown.clone()
@@ -587,6 +595,7 @@ impl Desk {
             mate: None,
             exchange: Exchange::default(),
             peer: None,
+            network: None,
             link,
             from: one_home(from.ip()),
             at: from,
@@ -639,6 +648,7 @@ impl Desk {
         for n in std::mem::take(&mut self.ended) {
             self.link_ended(n, now);
         }
+        self.see_to_network(now);
         self.see_to_names(now);
         for (to, t) in std::mem::take(&mut self.late) {
             self.tell(to, &t);

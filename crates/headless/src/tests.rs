@@ -639,6 +639,23 @@ fn a_directory_begins_on_the_server() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+    // Both are in the test network the first one began, in its order.
+    let says = |at: &Path, what: &str| {
+        while !run::last(at).contains(what) {
+            assert!(Instant::now() < end, "{what}: {}", run::last(at));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    says(&one, "number 1 of 2 in line");
+    says(&two, "number 2 of 2 in line");
+    says(&two, "2 directories, all the same");
+    // The owner throws it away on the second: that one begins a new one.
+    let dir = two.join("data/directory");
+    std::fs::write(dir.join("directories.txt"), "new test network\n").unwrap();
+    says(&two, "only 1 directory!");
+    says(&two, "number 1 of 1 in line");
+    assert!(dir.join("pilots-old-1").is_dir());
+    assert!(directory::Settings::open(&dir).links.is_empty());
     quit.store(true, Relaxed);
     for a in all {
         assert_eq!(a.join().unwrap().unwrap(), "Stopped.");

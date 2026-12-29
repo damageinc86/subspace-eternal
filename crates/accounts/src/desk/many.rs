@@ -522,6 +522,8 @@ impl Fake {
             mark: f.key.id(),
             lodges: vec![],
             known: vec![],
+            chosen: false,
+            network: None,
         };
         f.link.send(true, Say::Join(Box::new(card)).encode());
         until(|| match f.link.poll()? {
@@ -1107,4 +1109,138 @@ fn results_are_known_everywhere() {
     w.stop(1);
     w.start(1, &[0]);
     assert_eq!(w.talk(1).records(&dave.id).unwrap().games.len(), 1);
+}
+
+impl World {
+    /// The line as directory `i` has it, and what everybody sees of it.
+    fn line(&self, i: usize) -> Option<(String, Vec<String>, String)> {
+        let now = self.now();
+        self.with(i, |d| {
+            let n = d.network(now)?;
+            let line = n.line.iter().map(|m| m.name.clone()).collect();
+            Some((n.short, line, n.health.text()))
+        })
+    }
+
+    /// Until these have the same line, so long.
+    fn in_line(&self, all: &[usize], n: usize) -> (String, Vec<String>, String) {
+        until(|| {
+            self.pass(1);
+            let first = self.line(all[0]).filter(|l| l.1.len() == n)?;
+            let same = |i: &usize| {
+                self.line(*i)
+                    .is_some_and(|l| (&l.0, &l.1) == (&first.0, &first.1))
+            };
+            all.iter().all(same).then_some(first)
+        })
+    }
+}
+
+/// Whoever points to any one of a network is in it, at the end of the line, also if
+/// it doesn't know the one who writes it.
+#[test]
+fn directories_stand_in_one_line() {
+    let w = World::new("line", 4);
+    w.start(0, &[]);
+    w.with(0, |d| d.begin_test());
+    let alone = w.in_line(&[0], 1);
+    assert_eq!(alone.2, "only 1 directory!");
+    w.start(1, &[0]);
+    w.in_line(&[0, 1], 2);
+    // The third only knows the second.
+    w.start(2, &[1]);
+    let l = w.in_line(&[0, 1, 2], 3);
+    assert_eq!(
+        (&l.0, &l.1[..]),
+        (&alone.0, &["D0", "D1", "D2"].map(String::from)[..])
+    );
+    w.pilot(2, "a", "Dave");
+    w.even(&[0, 1, 2]);
+    until(|| {
+        w.pass(1);
+        (w.line(1)?.2 == "3 directories, all the same").then_some(())
+    });
+    // One is gone: the others say so; it comes back to its place.
+    w.stop(1);
+    until(|| {
+        w.pass(20);
+        (w.line(0)?.2 == "2 of 3 directories are there").then_some(())
+    });
+    w.start(1, &[0]);
+    assert_eq!(w.in_line(&[0, 1, 2], 3).1, l.1);
+}
+
+/// Two networks don't get mixed up. One alone in its own may be pointed to another,
+/// whichever of the two its owner points.
+#[test]
+fn networks_stay_apart_unless_one_is_alone() {
+    let w = World::new("apart", 4);
+    for i in [0, 2] {
+        w.start(i, &[]);
+        w.with(i, |d| d.begin_test());
+    }
+    w.pilot(0, "a", "Dave");
+    w.pilot(2, "b", "Zoe");
+    w.start(1, &[0]);
+    let first = w.in_line(&[0, 1], 2);
+    w.start(3, &[2]);
+    let other = w.in_line(&[2, 3], 2);
+    assert_ne!(first.0, other.0);
+    // A stranger points his to ours: no.
+    w.with(2, |d| d.link_to(&[address(0)]));
+    let why = until(|| {
+        w.pass(1);
+        let l = w.with(2, |d| d.links_shown(unix()));
+        l.into_iter().find(|l| l.why.contains("another network"))
+    });
+    assert_eq!(why.linked, Linked::No);
+    assert_eq!(
+        (w.line(0).unwrap().1.len(), w.with(0, |d| d.people.len())),
+        (2, 1)
+    );
+    // One that is alone gives its own up, and brings its pilots.
+    w.stop(2);
+    w.stop(3);
+    std::fs::remove_file(w.at(3).join("network.bin")).unwrap();
+    w.start(3, &[]);
+    w.with(3, |d| d.begin_test());
+    w.in_line(&[3], 1);
+    w.with(3, |d| d.link_to(&[address(1)]));
+    assert_eq!(w.in_line(&[0, 1, 3], 3).0, first.0);
+    w.even(&[0, 1, 3]);
+    assert_eq!(w.with(0, |d| d.people.len()), 2);
+}
+
+/// Both owners type the other's address: one network comes of it, not two that change
+/// places for ever.
+#[test]
+fn two_that_point_to_each_other_agree() {
+    let w = World::new("both", 2);
+    for i in 0..2 {
+        w.start(i, &[1 - i]);
+        w.with(i, |d| d.begin_test());
+    }
+    let l = w.in_line(&[0, 1], 2);
+    for _ in 0..50 {
+        w.pass(5);
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    assert_eq!(w.line(0).unwrap().0, l.0);
+}
+
+/// A directory from before there were networks begins one itself, and the one that
+/// points to it follows.
+#[test]
+fn directories_from_before_find_together() {
+    let w = World::new("before", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    w.pilot(0, "a", "Dave");
+    w.even(&[0, 1]);
+    assert!(w.line(0).is_none() && w.line(1).is_none());
+    w.stop(0);
+    w.stop(1);
+    w.start(1, &[0]);
+    w.start(0, &[]);
+    assert_eq!(w.in_line(&[0, 1], 2).1, ["D0", "D1"].map(String::from));
 }
