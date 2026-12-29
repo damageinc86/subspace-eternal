@@ -65,10 +65,9 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   way to begin anew with the same order. 2026-12-29.
 - **L47. Games don't compare the leader's signed sums.** Directories do, also when two of them meet for the first time. A game
   that uses directories of two halves which never meet could be the only witness. 2026-12-29.
-- **L48. Directory Database Host has too many choices for a real owner.** He asked on 2026-12-29 whether they are only for testing. Proposed: a real
-  directory asks one thing (the address of any directory of the network), and the rare ones (copies, go on from a copy, turn off) go behind
-  one [Advanced...]. "Pilot database: here" is unclear, too (he asked): better "Pilots: this
-  computer keeps a full copy". Waiting for his answer.
+- **L48. Before the real network: the button for a network of its own goes.** Directory Database Host asks one thing since 2026-12-29 (the address
+  of any directory). [Advanced...] still has [Begin a test network of its own...], and the Linux script still takes TEST. Agreed: nobody can
+  start a network from the program then.
 - **L51. Should the code be private while testing?** (He, 2026-12-29.) Told: it doesn't make pilots safer, testers may ask for the source (AGPL),
   and private builds cost money. Public until he says otherwise.
 - **L49. A change that only counts at one of two directories.** Shown calmly now, and named in the log. A request that waited its 7 days at one

@@ -2318,3 +2318,10 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - New name in every text; the program is `subspace-eternal-directory-database` (was `-directory-host`), its logs `directory-database-...`.
   Settings and pilots stay where they are. The crate is still `directoryhost`, and older notes say "Directory Host".
 - A computer that slept (or whose clock was set) listens anew before it thinks that the leader is gone (`cluster::ASLEEP`).
+
+## 2026-12-29 — Directory Database Host asks one thing
+
+- He had expected only the address of an existing directory, as agreed on 2026-12-28. Now `App::first_page`: the address, [Connect], and it starts,
+  copies all and stands in the line. Then `simple_page`: how it is, name, start and shut down. All else is behind [Advanced...] (tabs as before),
+  the powers for testing under a heading of their own.
+- Fixed: the dates of [Copies...] couldn't be pressed.

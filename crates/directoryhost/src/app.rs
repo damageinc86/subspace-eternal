@@ -56,6 +56,9 @@ pub enum Field {
 pub enum Hit {
     Go(Page),
     Type(Field),
+    /// The one question is answered.
+    Connect,
+    Advanced(bool),
     Start,
     Stop,
     Router,
@@ -129,6 +132,10 @@ pub enum Ask {
 pub struct App {
     data: PathBuf,
     page: Page,
+    /// All pages and buttons, not only what every owner needs.
+    advanced: bool,
+    /// The address typed last, at the one question.
+    address: String,
     settings: Settings,
     running: Option<Running>,
     shown: Shown,
@@ -187,6 +194,8 @@ impl App {
             tested: None,
             data,
             page: Page::Directory,
+            advanced: false,
+            address: String::new(),
             settings,
             running: None,
             shown: Shown::default(),
@@ -244,14 +253,22 @@ impl App {
             let note = matches!(a, Ask::Note { .. });
             let firewall = *a == Ask::Firewall;
             match i.press {
-                Some(h @ (Hit::Yes | Hit::No | Hit::For(_) | Hit::Records(_) | Hit::Join(_))) => {
-                    self.press(h)
-                }
+                Some(
+                    h @ (Hit::Yes
+                    | Hit::No
+                    | Hit::For(_)
+                    | Hit::Records(_)
+                    | Hit::Join(_)
+                    | Hit::Back(_)),
+                ) => self.press(h),
                 _ if i.esc || i.enter && note => self.press(Hit::No),
                 _ if i.enter && firewall => self.press(Hit::Yes),
                 _ => {}
             }
             return;
+        }
+        if self.asks_address() && self.typing.is_none() && self.asking.is_none() {
+            self.typing = Some((Field::Link, TextField::new(&self.address, MAX_ADDRESS)));
         }
         if let Some((_, f)) = &mut self.typing {
             f.typed(&i.letters, i.back);
@@ -264,10 +281,20 @@ impl App {
             self.page = Page::Directory;
         }
         if let Some(h) = i.press {
-            // Pressing something else takes what was typed.
-            self.typed();
+            // Pressing something else takes what was typed. (The one question has a
+            // button of its own.)
+            if self.asks_address() && h != Hit::Connect {
+                self.typing = None;
+            } else {
+                self.typed();
+            }
             self.press(h);
         }
+    }
+
+    /// It is new here: only one question is asked.
+    fn asks_address(&self) -> bool {
+        !self.advanced && self.settings.pilots == Pilots::Off && self.away.is_none()
     }
 
     fn watch(&mut self) {
@@ -451,7 +478,10 @@ impl App {
             },
             Field::Link => {
                 let at = f.text.trim().to_owned();
-                if let Err(e) = net::quic::Target::read(&at, PORT) {
+                self.address.clone_from(&at);
+                if at.is_empty() {
+                    self.tell("Type the address of a directory first.");
+                } else if let Err(e) = net::quic::Target::read(&at, PORT) {
                     self.tell(e);
                 } else if self.settings.links.len() >= MOST_LINKS {
                     self.tell(format!("{MOST_LINKS} addresses at most."));
@@ -515,7 +545,12 @@ impl App {
 
     pub fn press(&mut self, h: Hit) {
         match h {
-            Hit::Go(p) => self.page = p,
+            Hit::Go(p) => {
+                self.page = p;
+                self.advanced |= p != Page::Directory;
+            }
+            Hit::Connect => {}
+            Hit::Advanced(on) => (self.advanced, self.page) = (on, Page::Directory),
             Hit::Type(f) => {
                 let s = &self.settings;
                 let field = match f {
@@ -756,6 +791,7 @@ impl App {
     /// more.
     fn link(&mut self, at: String, aside: bool) {
         let run = self.running.is_some();
+        let new = self.asks_address();
         if aside {
             self.put_down();
             if let Err(e) = directory::put_aside(&self.dir()) {
@@ -772,7 +808,14 @@ impl App {
         if aside && run {
             self.start();
         }
-        self.page = Page::Pilots;
+        self.page = match self.advanced {
+            true => Page::Pilots,
+            false => Page::Directory,
+        };
+        // (There is nothing else to do.)
+        if new && !run {
+            self.press(Hit::Start);
+        }
     }
 
     fn carry_on(&mut self, c: &lost::Copy) {
@@ -819,11 +862,7 @@ impl App {
         } else {
             "the network"
         };
-        let line = label("Network:").and(text(format!("{kind} {}", n.short)));
-        let mut out = vec![match n.test {
-            true => line.end(button("[Throw it away...]", Hit::Anew)),
-            false => line,
-        }];
+        let mut out = vec![label("Network:").and(text(format!("{kind} {}", n.short)))];
         let health = n.health.text();
         out.push(label("Safety:").and(match n.health.is_good() {
             true => bright(health),
@@ -833,20 +872,14 @@ impl App {
         let who = label("Leads:").and(if good { bright(who) } else { bad(who) });
         let (here, first) = (n.line.iter().any(|m| m.here), n.line.first());
         let first = first.is_some_and(|m| m.here);
-        out.push(match n.test && here && !first {
-            true => who.end(button("[Let this one lead]", Hit::Lead)),
-            false => who,
-        });
-        let wait = match n.wait / 60 {
-            1 => "after 1 minute".into(),
-            m => format!("after {m} minutes"),
-        };
-        let wait = label("Next takes over:").and(text(wait));
-        out.push(match (n.test && first, n.wait) {
-            (true, 0..=60) => wait.end(button("[After 15 minutes]", Hit::Wait(900))),
-            (true, _) => wait.end(button("[After 1 minute]", Hit::Wait(60))),
-            _ => wait,
-        });
+        out.push(who);
+        if self.advanced {
+            let wait = match n.wait / 60 {
+                1 => "after 1 minute".into(),
+                m => format!("after {m} minutes"),
+            };
+            out.push(label("Next takes over:").and(text(wait)));
+        }
         for (i, m) in n.line.iter().enumerate() {
             let name = format!("  {:>2}. {:<32} ", i + 1, m.name);
             out.push(Line::from(text(name)).and(match (m.bad, m.here, m.there) {
@@ -869,6 +902,23 @@ impl App {
         if !here {
             out.push(Line::from(grey(
                 "  This one gets its place in the line as soon as the first one is reached.",
+            )));
+        }
+        if self.advanced && n.test {
+            out.push(Line::default());
+            out.push(head("Only for testing (a real network has none of these)"));
+            if here && !first {
+                out.push(Line::from(button("[Let this one lead]", Hit::Lead)));
+            }
+            if first {
+                out.push(Line::from(match n.wait {
+                    0..=60 => button("[Next takes over after 15 minutes]", Hit::Wait(900)),
+                    _ => button("[Next takes over after 1 minute]", Hit::Wait(60)),
+                }));
+            }
+            out.push(Line::from(button(
+                "[Throw this test network away...]",
+                Hit::Anew,
             )));
         }
         out
@@ -967,13 +1017,117 @@ impl App {
         }
     }
 
+    /// The one question.
+    fn first_page(&self) -> Vec<Line> {
+        let mut out = vec![
+            Line::from(grey(
+                "This program keeps a safe copy of all pilots, together with the other directories of the \
+                 network. If one of them is gone, the others go on.",
+            )),
+            Line::default(),
+            head("What is the address of any directory in the network?"),
+            Line::default(),
+        ];
+        out.push(match self.asking {
+            Some(_) => Line::from(text(format!("  Asking {}...", self.address))),
+            None => Line::from(grey("  Address:  "))
+                .and(self.value(Field::Link, self.address.clone()))
+                .end(button("[Connect]", Hit::Connect)),
+        });
+        out.extend([
+            Line::default(),
+            Line::from(grey(
+                "It looks like 203.0.113.7:7700. Whoever runs a directory can tell you his. Everything \
+                 else goes by itself.",
+            )),
+            Line::default(),
+            Line::default(),
+            Line::from(button("[Advanced...]", Hit::Advanced(true))),
+            Line::from(grey(
+                "  For testing, for servers without a screen, and for emergencies.",
+            )),
+        ]);
+        out
+    }
+
+    /// What every owner needs.
+    fn simple_page(&self) -> Vec<Line> {
+        let label = |t: &str| Line::from(grey(format!("{t:<18}")));
+        let on = self.running.is_some();
+        let mut out = vec![
+            label("Status:").and(match on {
+                true => bright("RUNNING"),
+                false => bad("NOT RUNNING"),
+            }),
+            label("Its name:")
+                .and(self.value(Field::Name, self.settings.name.clone()))
+                .end(button("[Change]", Hit::Type(Field::Name))),
+        ];
+        if let Some(p) = &self.shown.pilots {
+            out.push(label("Pilots:").and(text(p.pilots.to_string())));
+            if let Some(t) = &p.trouble {
+                out.push(Line::from(bad(t.clone())));
+            }
+            out.extend(self.network(p));
+            // (What is wrong with a line, and only that.)
+            for l in &p.links {
+                if l.linked == Linked::No && l.typed {
+                    let why = match &l.why[..] {
+                        "" => "not reached yet",
+                        w => w,
+                    };
+                    out.push(Line::from(bad(format!("  {}: {why}", l.address))));
+                }
+                if let Some(part) = l.part.filter(|_| l.linked == Linked::Busy) {
+                    let part = panel::bar(f32::from(part) / 100.0);
+                    out.push(Line::from(grey("  Copying pilots  ")).and(part));
+                }
+            }
+            if p.copied {
+                out.push(Line::from(bad(
+                    "  Another directory runs with a copy of this folder. One of the two has to change:",
+                )));
+                out.push(Line::from(text("  ")).and(button("[This is the copy]", Hit::IsCopy)));
+            }
+        } else if let Pilots::At(a) = &self.settings.pilots {
+            out.push(label("Pilots:").and(text(format!("those of the directory at {a}"))));
+        }
+        out.push(Line::default());
+        out.push(Line::from(match on {
+            true => button("[Shut down the directory]", Hit::Stop),
+            false => button("[Start the directory]", Hit::Start),
+        }));
+        if on {
+            let end = match self.port() {
+                PORT => String::new(),
+                p => format!(":{p}"),
+            };
+            out.extend([
+                Line::default(),
+                Line::from(grey(
+                    "Players, zones and other directories can use this one, too, if your router lets them in. \
+                     It is a safe copy even if not.",
+                )),
+                Line::from(grey(format!("{:<26}", "Its address from outside:")))
+                    .and(text(format!("your internet address{end}")))
+                    .end(button("[How?]", Hit::Router)),
+                Line::from(grey(format!("{:<26}", "In your home:")))
+                    .and(text(format!("{}{end}", own_address()))),
+            ]);
+        }
+        out.push(Line::default());
+        out.push(Line::from(button("[Advanced...]", Hit::Advanced(true))));
+        out
+    }
+
     fn directory_page(&self) -> Vec<Line> {
         let s = &self.settings;
         let mut out = vec![
             Line::from(grey(
                 "A directory is a list of zones. Zone owners type its address in Zone Host, players \
                  in the game, and everybody finds each other. Anybody can run one.",
-            )),
+            ))
+            .end(button("[Simple view]", Hit::Advanced(false))),
             Line::default(),
             Line::from(grey(format!("{:<18}", "Directory's name:")))
                 .and(self.value(Field::Name, s.name.clone()))
@@ -1073,8 +1227,8 @@ impl App {
                 ]);
             }
             Pilots::Here => out.push(
-                label("Pilot database:")
-                    .and(bright("here"))
+                label("Pilots:")
+                    .and(bright("this computer keeps a full copy"))
                     .end(button("[Turn off]", Hit::Database(false))),
             ),
             Pilots::At(a) => out.push(
@@ -1134,7 +1288,7 @@ impl App {
             return out;
         };
         out.push(
-            label("Pilots:")
+            label("How many:")
                 .and(text(p.pilots.to_string()))
                 .end(button("[Copies...]", Hit::Copies)),
         );
@@ -1262,6 +1416,9 @@ impl Pages for App {
     }
     fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
         let mut all = vec![("Directory", Page::Directory)];
+        if !self.advanced {
+            return Vec::new();
+        }
         if self.running.is_some() {
             all.push(("Zones", Page::Zones));
         }
@@ -1276,6 +1433,12 @@ impl Pages for App {
         all.map(|(t, p)| (t, Hit::Go(p), p == self.page)).collect()
     }
     fn lines(&self) -> Vec<Line> {
+        if self.asks_address() {
+            return self.first_page();
+        }
+        if !self.advanced && self.away.is_none() {
+            return self.simple_page();
+        }
         match self.page {
             Page::Zones if self.running.is_some() => self.zones_page(),
             Page::Pilots => self.pilots_page(),
@@ -1493,7 +1656,10 @@ mod tests {
     fn app(name: &str) -> App {
         let d = std::env::temp_dir().join(format!("sse-dirhost-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        App::new(d)
+        App {
+            advanced: true,
+            ..App::new(d)
+        }
     }
 
     fn all_text(a: &App) -> String {
@@ -1584,6 +1750,7 @@ mod tests {
         assert!(all_text(&a).contains("No zone yet"));
         // Another window can't take it, nor change it.
         let mut b = App::new(a.data.clone());
+        b.advanced = true;
         assert_eq!(b.settings.name, "Dave's zones");
         b.start();
         assert!(b.question().unwrap().text.contains("already running"));
@@ -1766,7 +1933,7 @@ mod tests {
         // The other has pilots too, from a test: he may put them aside.
         let who = ("Old", password, "");
         make(&b.data.join("x"), &mut here(29472), who, "PC", None).unwrap();
-        until(&mut [&mut a, &mut b], 1, "Pilots:            1");
+        until(&mut [&mut a, &mut b], 1, "How many:          1");
         write(&mut b, Field::Link, "127.0.0.1:29471");
         let began = Instant::now();
         while b.ask.is_none() {
@@ -1799,12 +1966,88 @@ mod tests {
         press(&mut c, Hit::Lost);
         assert!(c.question().unwrap().text.contains("1 pilot"));
         press(&mut c, Hit::Yes);
-        until(&mut [&mut c], 0, "Pilots:            1");
+        until(&mut [&mut c], 0, "How many:          1");
         // His password works as before, from a zone's copy, once his game brought what it is proven with.
         let mut dave = Account::all(&c.data.join("online")).remove(0);
         dave.refresh(&mut here(29473)).unwrap();
         let who = ("Dave", password, d.code());
         enter(&c.data.join("again"), &mut here(29473), who, "").unwrap();
+    }
+
+    /// A new owner: one address, and it runs and has all pilots.
+    #[test]
+    fn a_new_one_asks_one_thing() {
+        use accounts::pilot::{make, Found};
+        accounts::lock::light_work();
+        let mut a = started("known", 29481);
+        press(&mut a, Hit::Database(true));
+        press(&mut a, Hit::Yes);
+        press(&mut a, Hit::No);
+        let mut t = loop {
+            match talk(29481) {
+                Ok(Found::Here(t)) => break t,
+                _ => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let who = ("Dave", "seven red tigers", "");
+        make(&a.data.join("x"), &mut t, who, "PC", None).unwrap();
+        let mut b = app("new");
+        b.change(|s| s.port = 29482);
+        b.advanced = false;
+        let buttons = |a: &App| {
+            let all = a.lines();
+            let all = all.iter().flat_map(|l| l.left.iter().chain(&l.right));
+            all.filter_map(|p| p.hit).collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(&b), [Hit::Connect, Hit::Advanced(true)]);
+        assert!(b.tabs().is_empty());
+        // Nothing typed, or nobody there: it asks on.
+        press(&mut b, Hit::Connect);
+        assert!(b.note().unwrap().contains("first") && b.running.is_none());
+        let typed = |b: &mut App, t: &str| {
+            b.update(Input {
+                back: 99,
+                letters: t.chars().collect(),
+                ..Default::default()
+            });
+            assert!(all_text(b).contains(t));
+            press(b, Hit::Connect);
+            assert!(all_text(b).contains("Asking"));
+            let began = Instant::now();
+            while b.asking.is_some() {
+                assert!(began.elapsed() < Duration::from_secs(40));
+                b.update(Input::default());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        typed(&mut b, "127.0.0.1:29483");
+        assert_eq!(b.question().unwrap().title, "Not added");
+        press(&mut b, Hit::No);
+        b.update(Input::default());
+        assert!(all_text(&b).contains("127.0.0.1:29483"), "to be put right");
+        typed(&mut b, "127.0.0.1:29481");
+        if b.ask == Some(Ask::Firewall) {
+            press(&mut b, Hit::Yes);
+        }
+        until(&mut [&mut a, &mut b], 1, "2 directories, all the same");
+        let t = all_text(&b);
+        assert!(
+            t.contains("RUNNING") && t.contains("Pilots:            1"),
+            "{t}"
+        );
+        assert!(!buttons(&b)
+            .iter()
+            .any(|h| matches!(h, Hit::Lead | Hit::Anew | Hit::Copies)));
+        // The next time it only has to be started.
+        press(&mut b, Hit::Stop);
+        press(&mut b, Hit::Yes);
+        let mut b = App::new(b.data.clone());
+        assert!(all_text(&b).contains("NOT RUNNING"));
+        press(&mut b, Hit::Start);
+        until(&mut [&mut a, &mut b], 1, "2 directories, all the same");
+        press(&mut b, Hit::Advanced(true));
+        press(&mut b, Hit::Go(Page::Pilots));
+        assert!(all_text(&b).contains("[Let this one lead]"));
     }
 
     #[test]
@@ -1883,8 +2126,10 @@ mod tests {
                 assert!(n == 12 || a.ask == Some(Ask::IsCopy), "{n}");
             }
             a.ask = None;
-            for p in [Page::Directory, Page::Zones, Page::Pilots, Page::Emails] {
-                a.page = p;
+            let all = [Page::Directory, Page::Zones, Page::Pilots, Page::Emails];
+            let simple = [(Page::Directory, false)];
+            for (p, advanced) in all.map(|p| (p, true)).into_iter().chain(simple) {
+                (a.page, a.advanced) = (p, advanced);
                 let mut list = List::default();
                 for _ in 0..200 {
                     let f = frame(size);

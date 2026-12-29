@@ -17,19 +17,18 @@ Older builds and this one don't understand each other.
 
 1. Directory Database Host: put the new files over the old ones, start it. The Linux directory: `sh stop.sh`, unpack the new file over the folder,
    `sh start.sh`. Pilots stay.
-2. Two directories that aren't linked are in two networks now. **Make one of two:** decide which one stays. On the *other* one: Directory Database Host,
-   **Pilots**, **[Add another directory...]**, type the address of the one that stays, and choose **[Put them together]** or
-   **[Put those here aside]**. On Linux, in its folder: `echo "ADDRESS" > data/directory/directories.txt`
+2. **A new one** asks for one thing: the address of any directory in the network. Type it, press **[Connect]**. On Linux `start.sh` asks the same.
+   Two that run already, each in a network of its own: on the one that is to join, **[Advanced...]**, **Pilots**, **[Add another directory...]**.
 3. After a few seconds both show the same network, "2 directories, all the same", and the same line. On Linux: `cat status.txt`.
    In the game: **Zones**, **Directories...**
 
 ## The next one takes over
 
-4. On the one that leads: **Pilots**, *Next takes over*, **[After 1 minute]**. (On Linux `echo "wait 1" > data/directory/directories.txt`.)
+4. On the one that leads: **[Advanced...]**, **Pilots**, **[Next takes over after 1 minute]**. (On Linux `echo "wait 1" > data/directory/directories.txt`.)
 5. Shut that one down. The other says in red that nobody leads now. For a minute no new pilot can be made there; playing, chatting and
    entering go on. Then it says **Leads: this one**, and new pilots can be made again.
 6. Start the first one again. Within about a minute it stands **second**, and both are the same again.
-7. **[Let this one lead]** puts it first again. (On Linux `echo "lead" > data/directory/directories.txt`.)
+7. **[Let this one lead]** (same page) puts it first again. (On Linux `echo "lead" > data/directory/directories.txt`.)
 
 ## Pilot codes
 
@@ -44,12 +43,12 @@ Older builds and this one don't understand each other.
 
 ## Copies
 
-12. After a few minutes: Directory Database Host, **Pilots**, **[Copies...]** shows today's date. You needn't go back to it; if you want to try: the
+12. After a few minutes: Directory Database Host, **[Advanced...]**, **Pilots**, **[Copies...]** shows today's date. You needn't go back to it; if you want to try: the
     pilots of now are put aside, not deleted, and the other directory brings what is newer.
 
 ## Throw it away
 
-13. **[Throw it away...]** beside *Network*. On Linux: `echo "new test network" > data/directory/directories.txt`. The pilots go into a folder
+13. **[Advanced...]**, **Pilots**, **[Throw this test network away...]**. On Linux: `echo "new test network" > data/directory/directories.txt`. The pilots go into a folder
     `pilots-old-1`, and a new, empty network begins. Do it on every directory, then point them to one again.
 14. Start your game: your own pilot is there again by itself.
 
