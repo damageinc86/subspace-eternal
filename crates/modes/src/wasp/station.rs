@@ -94,16 +94,16 @@ impl Stations {
     ) -> Vec<StationNews> {
         let mut out = Vec::new();
         for (i, s) in l.stations.iter().enumerate() {
-            // Queens.
-            for id in 0..world.players.len() as u16 {
-                let p = &world.players[id as usize];
-                let f = p.frequency;
-                if p.kind == QUEEN
-                    && f < 2
-                    && self.owner[i] != Some(f)
-                    && alive(world, id)
-                    && s.sides.iter().any(|(_, t)| touches(world, id, t))
-                {
+            // Queens. While both are there it stays whose it is.
+            let queens: Vec<(u16, u16)> = world
+                .players
+                .iter()
+                .filter(|p| p.kind == QUEEN && p.frequency < 2 && alive(world, p.id))
+                .filter(|p| s.sides.iter().any(|(_, t)| touches(world, p.id, t)))
+                .map(|p| (p.id, p.frequency))
+                .collect();
+            for &(id, f) in &queens {
+                if self.owner[i] != Some(f) && queens.iter().all(|q| q.1 == f) {
                     self.owner[i] = Some(f);
                     out.push(StationNews::Claimed {
                         station: i,
@@ -330,6 +330,21 @@ mod tests {
         put(&mut t.w, 1, (30, 100));
         t.enter(2, 1, 0);
         t.run(1);
+        assert_eq!(t.s.owner[1], Some(1));
+    }
+
+    #[test]
+    fn two_queens_at_one_station_dont_flip_it_to_and_fro() {
+        let mut t = begin();
+        t.c.pods[0].place = Place::Used(0);
+        t.enter(1, 1, 1);
+        t.run(1);
+        t.enter(2, 1, 0);
+        assert!(t.run(50).is_empty());
+        assert_eq!(t.s.owner[1], Some(0));
+        // The one who stays has it.
+        put(&mut t.w, 1, (30, 100));
+        assert_eq!(t.run(5).len(), 1);
         assert_eq!(t.s.owner[1], Some(1));
     }
 

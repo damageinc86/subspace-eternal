@@ -307,6 +307,11 @@ pub fn scan(map: &TileMap) -> Scan {
     };
     ways(&open, &layout, &mut out.warnings);
     layout.gated = gated(map, &layout);
+    if let Some((x, y)) = walled(&open, &layout.track) {
+        out.warnings.push(format!(
+            "At {x},{y} the freighter's docks go through a wall: leave more room round the track."
+        ));
+    }
     if !layout.gated && open.tile_count_of(162..=169) > 0 {
         out.warnings.push(
             "The doors don't close both hives, so ships are held still before a round.".to_owned(),
@@ -322,10 +327,28 @@ fn gated(map: &TileMap, l: &Layout) -> bool {
     shut.doors_closed = 0xFF;
     l.bases.iter().all(|b| {
         middle_tile(&shut, b).is_some_and(|m| {
-            let far = flood(&shut, m);
+            let far = steps(&shut, m, 0);
             l.track.tiles.iter().all(|&t| far[place(t)] == u32::MAX)
         })
     })
+}
+
+/// Where a wall stands in the way of a dock, if anywhere.
+fn walled(map: &TileMap, t: &Track) -> Option<(i64, i64)> {
+    use super::freighter::{Freighter, HALF_LONG};
+    let mut f = Freighter::new(t);
+    f.along = HALF_LONG;
+    while f.along <= t.length - HALF_LONG {
+        for team in 0..2 {
+            let h = f.dock_place(t, team);
+            let at = super::tile_of((h.x, h.y));
+            if map.is_solid(at.0, at.1) {
+                return Some(at);
+            }
+        }
+        f.along += TILE;
+    }
+    None
 }
 
 /// Is it fair, and can everything be reached? Counted in steps of a tile, with
@@ -389,6 +412,11 @@ fn place((x, y): (i64, i64)) -> usize {
 
 /// Steps to every tile from `from`; `u32::MAX` where no way leads.
 fn flood(map: &TileMap, from: (i64, i64)) -> Vec<u32> {
+    steps(map, from, 1)
+}
+
+/// The same with `room` tiles of room.
+fn steps(map: &TileMap, from: (i64, i64), room: i64) -> Vec<u32> {
     let mut far = vec![u32::MAX; 1024 * 1024];
     far[place(from)] = 0;
     let mut open = VecDeque::from([from]);
@@ -399,7 +427,8 @@ fn flood(map: &TileMap, from: (i64, i64)) -> Vec<u32> {
             if (0..1024).contains(&n.0)
                 && (0..1024).contains(&n.1)
                 && far[place(n)] == u32::MAX
-                && !(-1..=1).any(|dx| (-1..=1).any(|dy| map.is_solid(n.0 + dx, n.1 + dy)))
+                && !(-room..=room)
+                    .any(|dx| (-room..=room).any(|dy| map.is_solid(n.0 + dx, n.1 + dy)))
             {
                 far[place(n)] = d + 1;
                 open.push_back(n);
@@ -591,6 +620,36 @@ pub(crate) mod tests {
         assert_eq!(l.stations.len(), 3);
         assert!(!l.gated);
         assert_eq!(l.stations[0].sides[0].0, Upgrade::Laser);
+    }
+
+    #[test]
+    fn narrow_ways_out_dont_count_as_closed() {
+        // Walls round freq 0's base with a way out two tiles wide.
+        let mut m = map_of(regions());
+        for i in 9..=31 {
+            for (x, y) in [(i, 9), (i, 31), (9, i), (31, i)] {
+                m.set(x, y, 1);
+            }
+        }
+        for i in 89..=111 {
+            for (x, y) in [(i, 9), (i, 31), (89, i - 80), (111, i - 80)] {
+                m.set(x, y, 1);
+            }
+        }
+        assert!(scan(&m).layout.unwrap().gated);
+        m.set(20, 31, 0);
+        m.set(21, 31, 0);
+        assert!(!scan(&m).layout.unwrap().gated);
+    }
+
+    #[test]
+    fn a_dock_that_goes_through_a_wall_is_noticed() {
+        let mut m = map_of(regions());
+        m.set(60, 50, 1);
+        assert!(scan(&m)
+            .warnings
+            .iter()
+            .any(|w| w.contains("wall") && w.contains("track")));
     }
 
     #[test]

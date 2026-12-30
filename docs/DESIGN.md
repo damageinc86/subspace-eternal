@@ -3229,10 +3229,18 @@ Spec: `docs/superpowers/specs/2026-12-28-tileset-angle-collision-design.md`.
 
 ## Killer Wasp (owner, 2026-12-29; branch `possible-game-mode-killer-wasp`)
 
-Design: `docs/superpowers/specs/2026-12-29-killer-wasp-design.md` (approved 2026-12-29, not built yet). A top-down take on Killer Queen Black:
+Design: `docs/superpowers/specs/2026-12-29-killer-wasp-design.md` (approved 2026-12-29; step 1, playable alone, built 2026-12-30). A top-down take on Killer Queen Black:
 kill the queen three times, fill 12 cargo bays, or bring the freighter over your finish line.
 
 - His decisions: a blocker heats up for 4.6 seconds and explodes, but is saved and becomes the pusher if the pusher is killed; the shield takes 4 hits
   from the front and goes with a weapon; the queen's Ctrl is a short deadly dash; the sword is a laser blade on a mount on top of the hull;
   Nightwasp queen, Spider workers, armoured Lancaster warriors; neon orange against neon light blue; `.startkw`.
 - His region names: `freighter track`, `freq0 finish line` (gives freq 0 the win), `freq0_cb_01` to `_12`, the same for freq 1.
+- 5 against 5 (owner, 2026-12-29). `.startkw` opens a window where everybody clicks his role; when all have picked, heavy guitar and a sword clang,
+  the window fades, everybody waits in his hive behind closed doors for the countdown, then the doors open.
+- No tunnels: workers are in the open, everybody can go and fight anywhere (owner).
+- In the code: `crates/sim/src/duty.rs` (a mode takes ships in hand: hold, change in place, protect, dash, mace, sword, shield; nothing of it runs in
+  other modes), `crates/modes/src/wasp/` (map scan, cargo, stations, freighter, match), `crates/client/src/wasp/` (pictures, role window, bar on top,
+  sounds). Map, settings and sounds are made by `scripts/make_wasp_map.py` and `scripts/make_wasp_sounds.py`.
+- Not yet: bots that know it, LAN and internet, arena packs, stats (steps 2 and 3). The Arena builder says so if such a mode is chosen.
+- Developer option `SSR_SCRIPT=<file>`: types mode commands, places the ship, holds keys and saves pictures at given ticks (`dev_script.rs`).

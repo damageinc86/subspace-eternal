@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn a_pod_that_falls_in_a_pit_is_back_in_its_field() {
         let (mut w, l, mut c) = begin(&[(0, WORKER, 50, 40)]);
-        w.duty_mut(0).unwrap().home = Some((20, 27));
+        w.duty_mut(0).unwrap().homes[0] = Some((20, 27));
         to_pod(&mut w, &c, 0, 0);
         run(&mut w, &l, &mut c, &[], 1);
         w.map.set(70, 120, sim::map::TILE_WORMHOLE);

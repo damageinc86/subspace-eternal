@@ -1,7 +1,8 @@
 # Killer Wasp: design
 
 *Owner: damageinc86, 2026-12-29; he named it the same evening (it began as "Freighter War"). Approved 2026-12-29 ("yes i like that", then asked for the
-branch). Branch: `possible-game-mode-killer-wasp`, from `main`. Nothing built yet.*
+branch). Branch: `possible-game-mode-killer-wasp`, from `main`. Step 1
+(playable alone) is built; see section 11.*
 
 A top-down spaceship take on Killer Queen Black (KQB): two teams, three ways to win,
 one queen each, and a slow freighter in place of the snail.
@@ -34,16 +35,21 @@ maps that wrap round at the edges, ranked play.
 
 ## 2. Teams and match
 
-- 4 against 4: one queen, three workers [KQB]. Bots fill empty seats.
+- **5 against 5: one queen, four workers** [owner, 2026-12-29]. `team size` in the mode's file changes it (2 to 10). Bots will fill empty seats (step 2).
 - **Orange** (frequency 0): neon orange, light tan accents. **Blue** (frequency 1): neon
   light blue, medium and dark blue accents [owner]. Everybody sees the same colours.
-- `.startkw` [owner] begins a match, 10-second countdown. First to **3 rounds** [KQB]. After a
-  round: the result for 3 seconds, a 5-second countdown, everything back in place.
+- **Start** [owner, 2026-12-29], as in KQB: `.startkw` opens a window with a place for every role of both teams. You click one, your ship and
+  name stand there, and you wait for the others (click again: leave it; another team's place: change team). When everybody has picked, the round is
+  confirmed: a heavy guitar plays and ends in a sword clang, the window fades away, and everybody waits in his hive, whose openings are closed by
+  doors. A 10-second countdown; the doors open and the round is on. The mode has the map's doors (DCME's door tiles) in hand; on a map whose doors
+  don't close the hives, ships are held still instead.
+  After 60 seconds, who hasn't picked gets a place. A team of two or more has a queen [call].
+- First to **3 rounds** [KQB]. After a
+  round: the result for 3 seconds, a 5-second countdown behind the doors, everything back in place, the same roles.
 - No time limit; an optional one is in the file, off [call].
-- **Who is queen [call]:** between rounds the first person of a team to pick the queen
-  in the Ships menu. Nobody picks: a bot; no bots: a random pilot. If she leaves
-  mid-round, a bot takes over, or else a random worker. Her lives don't change.
-- A fifth person watches. Someone who joins mid-round takes a bot's place when that
+- **Who is queen:** who picked her place [owner]. If she leaves
+  mid-round, a random worker takes over (a bot first, from step 2 on). Her lives don't change.
+- A sixth person watches. Someone who joins mid-round takes a bot's place when that
   bot next dies, as a worker.
 
 ## 3. Three ways to win
@@ -106,7 +112,7 @@ Armour is only for looks: a warrior dies from one hit like everybody else [call]
 | Upgrade | What it does |
 |---|---|
 | **Laser** | One long, fast shot every 4 seconds [KQB] |
-| **Mace** | Hits everything within 2.5 tiles all round for a moment, every 0.6 seconds [KQB] |
+| **Mace** | Hits everything within 2.5 tiles all round for a moment, every 0.6 seconds [KQB]. (2.5 tiles beyond the hull) |
 | **Sword** | A laser blade grows from a mount on top of the hull, over the nose and 3 tiles beyond it, and swoops left, then right [owner]; every 0.4 seconds [KQB] |
 | **Speed** | Faster ship; pushes the freighter 35% faster. You stay a worker |
 | **Shield** | Stops 4 hits [owner], from the front only [owner]. You stay a worker |
@@ -190,7 +196,7 @@ What stands in for jumping from platform to platform:
 - **Shelves:** long walls across the map whose gaps never line up, and half walls that break up straight runs. Every gap is wide enough for every ship.
 - **Gravity pits:** wormholes. `Gravity` is a setting of each ship in the original: here it pulls workers, and not warriors or
   queens. That is KQB's "workers jump, the others fly", with unchanged physics. Whoever touches the middle is back in his hive;
-  a worker's pod stays where he fell in.
+  a worker's pod goes back to its place in the field [call: where he fell in, nobody could fetch it].
 - **The comb:** each cargo bay is a pocket open to one side.
 - **A shaft in the middle**, the quick way between the levels.
 
@@ -267,7 +273,7 @@ They use the path finding and the dodging the game's bots already have. A team a
 
 **Steps, each with a build to try**
 
-1. **Playable alone:** rules, map scan, test map, team colours, placeholders, the bar at the top.
+1. **Playable alone (built 2026-12-30):** rules, map scan, test map, team colours, placeholders, the bar at the top.
    Test in the Game mode builder with `.startkw`.
 2. **Bots** for all four jobs. The first real matches; tune the numbers here.
 3. **LAN and internet,** arena packs, stats and records.

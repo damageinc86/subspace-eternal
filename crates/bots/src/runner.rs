@@ -168,7 +168,8 @@ impl Runner {
                 self.lineup.left(i);
                 continue;
             }
-            if world.players[id as usize].kind != spec.ship {
+            // (A mode that has the ships in hand decides what he flies.)
+            if world.players[id as usize].kind != spec.ship && world.duty(id).is_none() {
                 world.change_ship(id, spec.ship);
             }
             let seed = self.seed ^ ((id as i32) << 16) ^ tick as i32;

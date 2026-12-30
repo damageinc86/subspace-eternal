@@ -113,12 +113,15 @@ impl Freighter {
             r.1 -= 1;
         }
         self.refuses.retain(|r| r.1 > 0);
-        // Who isn't there any more.
+        // Who isn't there any more. (His dock stays empty for this tick, or
+        // somebody waiting beside it would take over his part.)
+        let mut gone = [false; 2];
         for f in 0..2u16 {
             if let Some(id) = self.dock[f as usize] {
                 let p = &world.players[id as usize];
                 if !alive(world, id) || p.kind != WORKER || p.frequency != f || p.spectating {
                     self.dock[f as usize] = None;
+                    gone[f as usize] = true;
                     if let Some(d) = world.duty_mut(id) {
                         d.hold = None;
                     }
@@ -148,7 +151,7 @@ impl Freighter {
         // New ones. When both dock at once, the tick decides who pushes.
         let first = (world.tick % 2) as u16;
         for f in [first, 1 - first] {
-            if self.dock[f as usize].is_some() {
+            if self.dock[f as usize].is_some() || gone[f as usize] {
                 continue;
             }
             let at = self.dock_place(t, f);
@@ -467,6 +470,26 @@ mod tests {
         assert_eq!(t.f.heat(1), 0);
         assert!(t.f.along > at);
         assert!(alive(&t.w, 1));
+    }
+
+    #[test]
+    fn a_waiting_team_mate_changes_nothing_for_who_was_there() {
+        // The pusher dies while his mate hovers at the dock: the blocker is
+        // saved, and the mate is the new blocker, cold.
+        let mut t = blocked(300);
+        t.dock(2);
+        t.w.kill(0, 1);
+        assert_eq!(t.run(1, &[]), vec![Saved(1)]);
+        assert_eq!(t.run(1, &[]), vec![Docked(2), Blocked(2)]);
+        assert_eq!((t.f.heat(0), t.f.heat(1)), (0, 0));
+        assert!(matches!(t.f.state, State::Blocked { pusher: 1, .. }));
+        // The same with the blocker: his mate starts cold.
+        let mut t = blocked(300);
+        t.dock(3);
+        t.w.kill(1, 0);
+        t.run(3, &[]);
+        assert_eq!(t.f.dock, [Some(0), Some(3)]);
+        assert!(t.f.heat(1) < 20, "{}", t.f.heat(1));
     }
 
     #[test]

@@ -96,7 +96,12 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
     match v.phase {
         Phase::Choosing(t) => {
             let mine = v.seats.iter().flatten().any(|s| *s == Some(game.me));
-            let text = if mine {
+            let text = if game.spectating() {
+                format!(
+                    "You are watching: enter a ship to pick. {:02}",
+                    t.div_ceil(100)
+                )
+            } else if mine {
                 format!("Waiting for the others... {:02}", t.div_ceil(100))
             } else {
                 format!("Click your role. {:02}", t.div_ceil(100))
@@ -115,7 +120,10 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
         for (i, seat) in l.seats[t].iter().enumerate() {
             let who = v.seats[t][i];
             let mine = who == Some(game.me);
-            let lit = open(v.phase) && (who.is_none() || mine) && widgets::hovered(*seat, mouse);
+            let lit = open(v.phase)
+                && !game.spectating()
+                && (who.is_none() || mine)
+                && widgets::hovered(*seat, mouse);
             let fill = match (who.is_some(), lit) {
                 (true, _) => 0.26,
                 (false, true) => 0.18,

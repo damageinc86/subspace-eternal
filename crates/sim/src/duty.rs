@@ -83,8 +83,8 @@ pub struct Duty {
     /// Nothing hurts it.
     pub protected: bool,
     /// The tile it comes back on after a death or a fall into a wormhole,
-    /// protected.
-    pub home: Option<(i64, i64)>,
+    /// protected: on team 0 and on team 1.
+    pub homes: [Option<(i64, i64)>; 2],
     /// Hits the shield in front still takes.
     pub shield: u8,
     /// The afterburner key does nothing.
@@ -131,7 +131,7 @@ impl Duty {
     /// Nothing holds, protects or drives the ship any more; its home stays.
     pub fn clear(&mut self) {
         *self = Duty {
-            home: self.home,
+            homes: self.homes,
             down: self.down,
             ..Duty::default()
         };
@@ -304,7 +304,10 @@ impl World {
         let Some(d) = self.duties.get_mut(i).and_then(Option::as_mut) else {
             return;
         };
-        let Some((tx, ty)) = d.home else { return };
+        let team = self.players[i].frequency as usize;
+        let Some((tx, ty)) = d.homes.get(team).copied().flatten() else {
+            return;
+        };
         d.protected = true;
         let ship = &mut self.players[i].ship;
         ship.x = tx * UNITS_PER_TILE + UNITS_PER_TILE / 2;
@@ -460,18 +463,27 @@ impl World {
                 });
             }
         }
+        // Who strikes counts before anybody falls: two who hit each other in
+        // the same tick both do.
+        let mut kinds = Vec::new();
         for (a, b) in hits {
             let Some(s) = self.duties[a].as_mut().and_then(|d| d.strike.as_mut()) else {
                 continue;
             };
-            if s.hit.contains(&(b as u16)) || self.players[b].is_dead() {
+            if !s.hit.contains(&(b as u16)) {
+                s.hit.push(b as u16);
+                kinds.push((a, b, s.kind));
+            }
+        }
+        let mut stopped = Vec::new();
+        for (a, b, kind) in kinds {
+            if self.players[b].is_dead() || stopped.contains(&a) {
                 continue;
             }
-            s.hit.push(b as u16);
-            let kind = s.kind;
             let from = self.players[a].ship;
             if self.shield_stops(b, a as u16, from.x, from.y) {
                 if kind == StrikeKind::Dash {
+                    stopped.push(a);
                     self.end_strike(a);
                 }
                 let at = self.players[b].ship;
@@ -685,7 +697,7 @@ mod tests {
     #[test]
     fn he_comes_back_at_home_protected() {
         let mut w = world(&[(0, 512, 512)]);
-        w.duty_mut(0).unwrap().home = Some((100, 200));
+        w.duty_mut(0).unwrap().homes[0] = Some((100, 200));
         w.kill(0, 0);
         let wait = w.arena.enter_delay as u32 + 80;
         run(&mut w, wait);
@@ -696,11 +708,21 @@ mod tests {
     }
 
     #[test]
+    fn home_goes_with_the_team() {
+        let mut w = world(&[(0, 512, 512)]);
+        w.duty_mut(0).unwrap().homes = [Some((100, 200)), Some((300, 400))];
+        w.change_frequency(0, 1);
+        run(&mut w, 400);
+        assert_eq!(w.players[0].ship.x / T, 300);
+        assert!(w.duty(0).unwrap().protected);
+    }
+
+    #[test]
     fn a_wormhole_takes_him_home_too() {
         let mut map = TileMap::empty();
         map.set(300, 300, crate::map::TILE_WORMHOLE);
         let mut w = world_on(map, &[(0, 512, 512)]);
-        w.duty_mut(0).unwrap().home = Some((100, 200));
+        w.duty_mut(0).unwrap().homes[0] = Some((100, 200));
         place(&mut w, 0, 300 * T + 8000, 300 * T + 8000);
         w.step(&[]);
         assert_eq!(w.players[0].ship.x / T, 100);
@@ -765,6 +787,17 @@ mod tests {
             w.strike(0, StrikeKind::Mace, 60);
             run(&mut w, 21);
             assert_eq!(dead(&w, 1), hit, "{d}");
+        }
+    }
+
+    #[test]
+    fn two_who_hit_each_other_at_once_both_die() {
+        for (x0, x1) in [(512, 514), (514, 512)] {
+            let mut w = world(&[(0, x0, 512), (1, x1, 512)]);
+            w.strike(0, StrikeKind::Mace, 60);
+            w.strike(1, StrikeKind::Mace, 60);
+            run(&mut w, 3);
+            assert!(dead(&w, 0) && dead(&w, 1));
         }
     }
 
@@ -892,7 +925,7 @@ mod tests {
         for what in 0..4 {
             let mut w = world(&[(0, 512, 512)]);
             let d = w.duty_mut(0).unwrap();
-            (d.hold, d.shield, d.home) = (hold, 4, Some((1, 2)));
+            (d.hold, d.shield, d.homes[0]) = (hold, 4, Some((1, 2)));
             match what {
                 0 => w.change_ship(0, ShipKind::Shark),
                 1 => w.change_frequency(0, 1),
@@ -901,7 +934,7 @@ mod tests {
             }
             let d = w.duty(0).unwrap();
             assert_eq!(
-                (d.hold, d.shield, d.home),
+                (d.hold, d.shield, d.homes[0]),
                 (None, 0, Some((1, 2))),
                 "{what}"
             );

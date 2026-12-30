@@ -1,0 +1,55 @@
+# Killer Wasp: try it alone
+
+This build is for you alone, in the Game mode builder. The other pilots come next (bots), then your friends (LAN and internet).
+
+## Start it
+
+1. Unzip the download into a new folder and start `subspace-eternal.exe`.
+2. **Engineering > Game mode builder**.
+3. Game modes: click **Killer Wasp**. Settings folders: **Built-in**, then **Killer Wasp**. Map folders: **Built-in**, then **killer-wasp**.
+4. The scan shows what it found on the map. Click **[ Yes ]** to fly it.
+5. Type `.startkw` and press Enter. The window with the roles opens: click one, for example a Worker of Orange.
+6. Guitar, sword clang, the window fades. You are in your hive, the doors are closed. After 10 seconds they open.
+
+## What to do in the round
+
+| Do this | You should see |
+|---|---|
+| Worker: fly over a yellow pod | It hangs behind your ship |
+| Fly with it into one of the square pockets in your hive | The pocket is full, `Cargo 01/12` on top |
+| Worker with a pod: press **Ctrl** | You throw it |
+| Worker: fly into the orange ring at the freighter | You are locked in and push it towards your finish line |
+| Press **Ctrl** there | You are let go; nothing is fired |
+| Queen: touch a station | It turns your colour |
+| Queen: **Ctrl** | The short deadly dash |
+| Worker with a pod: fly into one half of your station | It closes round you; 2.5 seconds later you have that half's upgrade |
+
+Three ways to win a round: fill 12 bays, freighter over your line (about 75 seconds of pushing), or kill the enemy queen three times. Three rounds win.
+
+## Words that save time when you are alone
+
+Type them during a round:
+
+| Word | What it does |
+|---|---|
+| `.kw queen` / `.kw worker` | You are the queen / a worker at once |
+| `.kw sword`, `.kw mace`, `.kw laser`, `.kw speed`, `.kw shield` | You have it at once |
+| `.kw claim` | All stations are yours |
+| `.kw pod` | You carry a pod |
+| `.kw enemy` | An enemy worker stands in front of you |
+| `.kw block` | He docks at the freighter. Dock first yourself, then type it: he heats up and explodes after 4.6 seconds |
+| `.kw clear` | He is gone |
+
+**To see the blocker saved:** you can't shoot yourself while you push. Dock, type `.kw block`, and press **F11** (spectate) while he is red: he cools
+down and pushes. (When nobody flies for 10 seconds, the match ends by itself; F11 again brings you back.)
+
+## Your own map
+
+Paint it in DCME, with these regions (capital letters, spaces and `_` don't matter): `freighter track` (a line of tiles, without gaps),
+`freq0 finish line`, `freq1 finish line`, `freq0 base`, `freq1 base`, `freq0_cb_01` ... , `freq1_cb_01` ... (4 to 20 each), `cargo field 1` ...,
+`station 1 laser` + `station 1 mace` and so on. Close the hive's openings with **door tiles** (162 to 169 in the tileset): the mode opens and closes them.
+Put the map in a folder inside `maps`, choose it in the Game mode builder: what is missing is listed in red.
+
+## Something odd?
+
+Send me the newest file from the `logs` folder: every dock, pod, upgrade and round is in it.

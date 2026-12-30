@@ -2393,3 +2393,13 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   copied from `internet-multiplayer` to `main` the same evening (he asked), and are in this branch, too.
 - He named the mode and approved `.startkw`. Region names are his: `freighter track`, `freq0 finish line`, `freq0_cb_01` ... The rest follows that style.
 - Plan for step 1, playable alone: `docs/superpowers/plans/2026-12-29-killer-wasp-stage1.md`. Nothing built yet; waiting for his go-ahead.
+
+## 2026-12-30, after midnight — Killer Wasp, step 1: playable alone
+
+- The owner gave the go-ahead for everything and will look at it himself at the end. Built on `possible-game-mode-killer-wasp` (a plain branch of
+  `main`; `main` is only merged in when he asks): rules, map scan, first map and settings (both "Built-in"), Killer Wasp in the Game mode builder.
+- While it was being built he asked for the role window as in Killer Queen Black, 5 a side, guitar and sword clang, and hives closed by doors until the
+  countdown is over. In.
+- Tried in the real program by script, with pictures: roles, countdown and doors, all five upgrades, dash, blocking until he burns up, Ctrl to let go,
+  a round won with cargo. Test list for him: `docs/KILLER-WASP-TEST-GUIDE.md`.
+- Next: his test and what he wants changed; then step 2, bots for the four jobs (hauler, pusher, fighter, queen); then LAN and internet.

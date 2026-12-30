@@ -6,6 +6,7 @@
 //! 100 say .startkw          what we type to the game mode
 //! 200 at 512 500 10         put our ship on a tile, facing 10 of 40
 //! 210 hold up fire          the keys held from now on (none: let go)
+//! 240 spectate              leave play, or come back
 //! 250 shot /tmp/a.png       save the picture
 //! 300 quit
 //! ```
@@ -80,6 +81,7 @@ impl Script {
                         ..Input::NONE
                     };
                 }
+                "spectate" => game.toggle_spectate(),
                 "shot" => {
                     asked.shot = Some(rest.to_owned());
                     break;
