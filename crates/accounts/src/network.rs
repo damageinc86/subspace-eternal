@@ -51,6 +51,8 @@ pub enum What {
     Wait(u32),
     /// [`STAY`], in a test network.
     Stay(u32),
+    /// This pilot doesn't keep others from his name any more, in a test network.
+    Release(Id),
 }
 
 impl What {
@@ -61,6 +63,7 @@ impl What {
             What::Gone(k) => w.u8(3).raw(k),
             What::Wait(s) => w.u8(4).u32(*s),
             What::Stay(s) => w.u8(5).u32(*s),
+            What::Release(k) => w.u8(6).raw(k),
         }
     }
 
@@ -71,6 +74,7 @@ impl What {
             3 => What::Gone(r.take()?),
             4 => What::Wait(r.u32()?),
             5 => What::Stay(r.u32()?),
+            6 => What::Release(r.take()?),
             _ => return None,
         })
     }
@@ -99,6 +103,7 @@ struct Now {
     line: Vec<Member>,
     wait: u32,
     stay: u32,
+    released: Vec<Id>,
 }
 
 impl Now {
@@ -123,6 +128,7 @@ impl Now {
             What::Gone(k) => self.place(k).filter(|i| *i > 0).map(|_| first),
             What::Wait(s) => (founding.test && (SHORTEST..=WAIT).contains(s)).then_some(first),
             What::Stay(s) => (founding.test && (SHORTEST_STAY..=STAY).contains(s)).then_some(first),
+            What::Release(_) => founding.test.then_some(first),
         }
     }
 
@@ -143,6 +149,8 @@ impl Now {
             What::Gone(k) => self.line.retain(|m| m.key != *k),
             What::Wait(s) => self.wait = *s,
             What::Stay(s) => self.stay = *s,
+            What::Release(k) if !self.released.contains(k) => self.released.push(*k),
+            What::Release(_) => {}
         }
     }
 }
@@ -200,6 +208,7 @@ impl Network {
                 line: Vec::new(),
                 wait: WAIT,
                 stay: STAY,
+                released: Vec::new(),
             },
         };
         n.write_down(key, What::Named(id, plain(name, MAX_NAME)), now);
@@ -253,6 +262,11 @@ impl Network {
     /// Until it leads for good.
     pub fn stay(&self) -> u32 {
         self.now.stay
+    }
+
+    /// Pilots who keep nobody from their name (test networks).
+    pub fn released(&self) -> &[Id] {
+        &self.now.released
     }
 
     /// Since when who leads does.
@@ -342,6 +356,7 @@ impl Network {
             line: Vec::new(),
             wait: WAIT,
             stay: STAY,
+            released: Vec::new(),
         };
         self.entries[..n].iter().for_each(|e| now.go_on(e));
         now
@@ -390,6 +405,7 @@ impl Network {
                 line: Vec::new(),
                 wait: WAIT,
                 stay: STAY,
+                released: Vec::new(),
             },
         };
         for e in entries {

@@ -630,6 +630,8 @@ pub enum Down {
     Places(Vec<(Id, Option<String>)>),
     /// Sessions up to this number are kept.
     GotSessions(u64),
+    /// To a zone: these pilots keep nobody from their name (test networks).
+    Released(Vec<Id>),
     /// Said to a squad (its name) by this pilot.
     Squad {
         squad: Hash,
@@ -856,6 +858,7 @@ impl Down {
                 (w.raw(i).u8(u8::from(p.is_some()))).text(p.as_deref().unwrap_or_default())
             }),
             Down::GotSessions(n) => W::new(11).u64(*n),
+            Down::Released(all) => W::new(20).list(all, |w, k| w.raw(k)),
             Down::Squad {
                 squad,
                 name,
@@ -928,6 +931,7 @@ impl Down {
                 Some((i, on.then_some(p)))
             })?),
             11 => Down::GotSessions(r.u64()?),
+            20 => Down::Released(r.list(|r| r.take())?),
             12 => Down::Squad {
                 squad: r.take()?,
                 name: plain(&r.text(64)?),
@@ -1166,6 +1170,7 @@ mod tests {
             Down::Say(vec!["one".into()]),
             Down::Places(vec![([1; 32], None), ([2; 32], Some("Night".into()))]),
             Down::GotSessions(4),
+            Down::Released(vec![[4; 32]]),
             Down::Squad {
                 squad: [1; 32],
                 name: "The Aces".into(),

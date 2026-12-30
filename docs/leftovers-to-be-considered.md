@@ -62,8 +62,8 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   genesis. The network of the real one is then built into the game, and a hidden switch begins it.
 - **L45. One directory for each internet address** isn't enforced yet (test networks may have two at home). Needed for the real network.
 - **Q52. A pilot nobody has any more keeps his name** (2026-12-29: his friend is "Altec~2", the old Altec was deleted from his computer).
-  Zones and directories bring old pilots into every new test network. Told: enter the old one, or take another name. To be asked
-  before the real network begins: start it with no old pilots at all? And a button for test networks that removes a pilot everywhere?
+  Zones and directories bring old pilots into every new test network. For tests there is "release NAME" now. To be asked
+  before the real network begins: start it with no old pilots at all?
 - **L46. The line of directories can fill up** (300 entries, each change of the leader is one): after years it needs a
   way to begin anew with the same order. 2026-12-29.
 - **L47. Games don't compare the leader's signed sums.** Directories do, also when two of them meet for the first time. A game

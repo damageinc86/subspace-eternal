@@ -767,6 +767,7 @@ impl Clerk {
                         self.wanted.truncate(100_000);
                     }
                 }
+                Some(Down::Released(all)) => self.roll.inner().people.released = all,
                 Some(Down::GotSessions(n)) => {
                     // (What one directory counted another must not count
                     // again: they tell each other.)

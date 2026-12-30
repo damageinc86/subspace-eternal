@@ -289,6 +289,65 @@ fn a_second_directory_needs_only_the_address() {
     assert_eq!(w.with(0, |d| d.people.len()), 2);
 }
 
+/// Two have one name, and nobody has the first one any more: he gives it up, for the other
+/// one or for somebody new. Everywhere, and after a restart too.
+#[test]
+fn a_name_is_given_up_in_a_test() {
+    let w = World::new("release", 3);
+    w.start(2, &[]);
+    let old = w.pilot(2, "x", "Altec");
+    w.start(0, &[]);
+    w.with(0, |d| d.begin_test());
+    w.start(1, &[0]);
+    let new = w.pilot(0, "a", "Altec");
+    w.even(&[0, 1]);
+    // (It has the old one, and is their first.)
+    w.stop(2);
+    let p = People::open(&w.at(2).join("people.bin")).unwrap().0;
+    let p = p.whole(&old.id).unwrap();
+    w.with(0, |d| d.people.bring(&p, Word::None, unix()).unwrap());
+    w.with(0, |d| d.people.prefer("Altec", &old.id));
+    w.with(0, |d| d.news.push((old.id, 0)));
+    w.even(&[0, 1]);
+    let called = |i: usize, a: &Account| w.with(i, |d| d.people.shown(&a.id)).unwrap();
+    assert_eq!(called(0, &new), "Altec~2");
+    w.with(0, |d| d.release("altec"));
+    until(|| {
+        w.second();
+        let all = (0..2).all(|i| called(i, &new) == "Altec" && called(i, &old) == "Altec~2");
+        all.then_some(())
+    });
+    w.stop(1);
+    w.start(1, &[]);
+    until(|| {
+        w.second();
+        (called(1, &new) == "Altec").then_some(())
+    });
+    let now = w.now();
+    let shown = w.with(1, |d| d.network(now).unwrap().released);
+    assert_eq!(shown, ["Altec"]);
+    // He plays on. When the other one gives it up too, somebody new may have it.
+    assert_eq!(
+        make(
+            &w.pc("b"),
+            &mut w.talk(0),
+            ("Altec", PASSWORD, ""),
+            "",
+            None
+        )
+        .err(),
+        Some(NAME_TAKEN.into())
+    );
+    w.with(0, |d| d.release("Altec"));
+    until(|| {
+        w.second();
+        let all = (0..2).all(|i| w.with(i, |d| d.people.released.len()) == 2);
+        all.then_some(())
+    });
+    let b = w.pilot(0, "b", "Altec");
+    assert_eq!(called(0, &b), "Altec");
+}
+
 /// The first pilot of a computer has the number it had before. The next one, made at
 /// another directory while the first one is gone, needs one of its own.
 #[test]

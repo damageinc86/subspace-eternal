@@ -690,7 +690,7 @@ impl Line {
             Down::Lacks(all) => self.events.push(Event::Lacks(all)),
             Down::Say(all) => self.events.push(Event::Say(all)),
             Down::Places(all) => self.events.push(Event::Places(all)),
-            Down::GotSessions(_) | Down::Wants(_) => {}
+            Down::GotSessions(_) | Down::Wants(_) | Down::Released(_) => {}
         }
     }
 

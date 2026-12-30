@@ -2345,6 +2345,7 @@ mod tests {
                         keeps: 500_000,
                     }),
                     dead: Some(300),
+                    released: Vec::new(),
                 }),
                 ..Default::default()
             });

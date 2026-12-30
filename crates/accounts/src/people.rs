@@ -320,6 +320,8 @@ pub struct People {
     pub home: Option<Id>,
     /// Of several with one name, whose it is, as the directory that leads said.
     first: HashMap<String, Id>,
+    /// They keep nobody from their name (an owner said so, in a test network).
+    pub released: Vec<Id>,
     /// Groups of which somebody is here.
     marks: std::collections::HashSet<Id>,
 }
@@ -399,6 +401,7 @@ impl People {
             near: HashMap::new(),
             home: None,
             first: HashMap::new(),
+            released: Vec::new(),
             marks: Default::default(),
         }
     }
@@ -661,7 +664,7 @@ impl People {
             let first = self.first.get(&name);
             all.sort_by_key(|id| {
                 let ours = self.home == self.all.get(*id).map(|o| o.story.mark);
-                (first != Some(*id), !ours)
+                (self.released.contains(id), first != Some(*id), !ours)
             });
         }
         all.into_iter()

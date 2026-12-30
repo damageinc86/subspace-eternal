@@ -285,7 +285,10 @@ fn how(s: &directory::Shown) -> String {
                     }
                 ) + &n.dead.map_or(String::new(), |t| {
                     format!("\nA test: this directory plays dead for {t} seconds more.")
-                })
+                }) + &match &n.released[..] {
+                    [] => String::new(),
+                    all => format!("\nGiven up by their first pilots: {}.", all.join(", ")),
+                }
             }
             None => "\nIn no network yet: it waits for the other directory.".into(),
         };

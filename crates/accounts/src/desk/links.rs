@@ -984,7 +984,10 @@ impl Desk {
             }
         };
         for (number, name, id) in std::mem::take(&mut m.asks) {
-            let known = self.people.named(&name).filter(|x| *x != id);
+            let known = self
+                .people
+                .named(&name)
+                .filter(|x| *x != id && !self.people.released.contains(x));
             // (Two at the same moment: the smaller number has it.)
             let soon = self.naming.iter().find(|n| {
                 let other = n.steps[0].signed.pilot;

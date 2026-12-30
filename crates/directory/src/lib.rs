@@ -299,14 +299,14 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
 /// puts the pilots aside and begins anew; in a test network "lead" makes this
 /// directory the first one, "short times" and "real times" say how long the first one may be
 /// gone, "power cut" and "gone for good" let the first one play dead, and "catastrophe" makes it
-/// lose all it has; "go back to 2026-12-28" takes that day's copy of the pilots). It is deleted
+/// lose all it has, "release NAME" takes a name from the pilot who has it first; "go back to 2026-12-28" takes that day's copy of the pilots). It is deleted
 /// once read.
 fn written(
     dir: &Path,
     s: &mut Settings,
     (copy, fresh): (&AtomicBool, &AtomicBool),
     (orders, back): (&Mutex<Vec<Order>>, &Mutex<Option<String>>),
-    log: &mut Vec<String>,
+    (names, log): (&mut Vec<String>, &mut Vec<String>),
 ) -> bool {
     let at = dir.join("directories.txt");
     let Ok(t) = std::fs::read_to_string(&at) else {
@@ -338,6 +338,10 @@ fn written(
         };
         if !all.is_empty() {
             held(orders).extend(all);
+            continue;
+        }
+        if low.starts_with("release ") {
+            names.push(plain(&l[8..], MAX_NAME));
             continue;
         }
         if let Some(day) = low.strip_prefix("go back to ") {
@@ -441,7 +445,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
             .name(format!("directory-{port}"))
             .spawn(move || {
                 let (began, mut looked, mut linked) = (Instant::now(), None, None);
-                let mut told = None;
+                let (mut told, mut names) = (None, Vec::<String>::new());
                 // (Not in the first minute: much goes on then.)
                 let mut kept = unix().saturating_sub(540);
                 while !stop.load(Relaxed) {
@@ -557,6 +561,9 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                                 *held(&failed) = Some(e);
                             }
                         }
+                        for name in names.drain(..) {
+                            d.release(&name);
+                        }
                         for o in held(&orders).drain(..) {
                             d.order(o);
                         }
@@ -573,7 +580,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                             &mut s,
                             (&copy, &fresh),
                             (&orders, &back),
-                            &mut list.log,
+                            (&mut names, &mut list.log),
                         ) {
                             let _ = s.write(&dir);
                         }

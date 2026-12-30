@@ -53,6 +53,12 @@ in for it after 15 minutes, and leads for good after 7 days. To watch that soone
 dead for 2 minutes, "gone for good" for 6, and "catastrophe" makes it lose all its
 data (put aside, not deleted). All of that can be done at any directory of the line.
 
+TO FREE A NAME (only in a test network)
+If a pilot nobody has any more keeps a name, for example Altec:
+      echo "release Altec" > data/directory/directories.txt
+The next pilot of that name ("Altec~2") is called Altec then, or a new one can take it.
+The old one isn't deleted.
+
 COPIES
 The folder data/directory/copies has a copy of each of the last seven days, and one
 of each of the four weeks before. Only if a fault in the program damaged the pilots:

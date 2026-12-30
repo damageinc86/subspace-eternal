@@ -372,6 +372,13 @@ impl Board {
         self.dir.join(hex(id))
     }
 
+    /// Zones have to know whose name it is.
+    pub fn tell_released(&mut self, all: &[Id]) {
+        for l in self.zones.values() {
+            self.out.push((*l, Down::Released(all.to_vec())));
+        }
+    }
+
     /// Whether this pilot ever came here himself (or somebody wrote to him).
     pub fn was_here(&self, id: &Id) -> bool {
         self.people.contains_key(id) || self.file(id).exists()
@@ -789,6 +796,10 @@ impl Board {
                 self.out.push((l, Down::Welcome));
                 let n = self.counted.get(&print).copied().unwrap_or(0);
                 self.out.push((l, Down::GotSessions(n)));
+                if !b.people.released.is_empty() {
+                    self.out
+                        .push((l, Down::Released(b.people.released.clone())));
+                }
                 Ok(())
             }
             (_, Up::Alive) => Ok(()),

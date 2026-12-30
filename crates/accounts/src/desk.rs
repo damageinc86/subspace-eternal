@@ -1284,6 +1284,10 @@ impl Desk {
         let Some(first) = self.people.named(name) else {
             return Ok(());
         };
+        // (Such a one comes last: then nobody else has it either.)
+        if self.people.released.contains(&first) {
+            return Ok(());
+        }
         // Left over from a directory that is no more, brought by some game's
         // copy, and never here himself: he keeps nobody from the name (owner,
         // 2026-12-28). Linked ones have the same pilots: there all count.

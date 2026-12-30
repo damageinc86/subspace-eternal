@@ -2361,3 +2361,9 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - He made a pilot at his PC's directory while genesis was off. The first pilot of a computer takes the number the computer had (`player.key`);
   `first_key` only looked for that number among pilots of the same directory's group, so the second one got it again. Now any pilot counts, and
   `pilot::make` takes a new number if the directory knows it. The directory looks at the number before it keeps the name.
+
+## 2026-12-29, night — "release NAME" (owner)
+
+- His friend was "Altec~2": the old Altec, deleted from his computer, kept the name in every new test network. In a test network an owner writes
+  "release Altec" to `directories.txt`: the pilot who has the name first doesn't count for it any more (`What::Release`, `People::released`); directories
+  have it from their line, zones are told (`Down::Released`). A real network has no such thing.

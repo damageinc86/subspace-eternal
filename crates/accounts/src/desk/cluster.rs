@@ -68,6 +68,8 @@ pub enum Order {
     Dead(u32),
     /// It loses all it has, as if its disk had died.
     Lose,
+    /// This pilot gives up his name.
+    Release(Id),
 }
 
 impl Order {
@@ -79,6 +81,7 @@ impl Order {
             Order::Dead(s) => w.u8(3).u32(*s),
             Order::Lose => w.u8(4),
             Order::Next => w.u8(5),
+            Order::Release(k) => w.u8(6).raw(k),
         }
     }
 
@@ -90,6 +93,7 @@ impl Order {
             3 => Order::Dead(r.u32()?),
             4 => Order::Lose,
             5 => Order::Next,
+            6 => Order::Release(r.take()?),
             _ => return None,
         })
     }
@@ -160,6 +164,8 @@ pub struct Shown {
     pub gone: Option<Gone>,
     /// It plays dead, for so many seconds more.
     pub dead: Option<u64>,
+    /// Names their first pilots gave up.
+    pub released: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -571,6 +577,14 @@ impl Desk {
                 What::Stay(s),
                 format!("the next one leads for good after {}", how_long(s.into())),
             ),
+            Order::Release(k) => {
+                let name = self.people.story(&k).map(|s| s.face().name.clone());
+                let name = name.unwrap_or_default();
+                (
+                    What::Release(k),
+                    format!("the first pilot called \"{name}\" gives up the name"),
+                )
+            }
             Order::Dead(s) => {
                 let s = u64::from(s.min(LONGEST_DEAD));
                 self.log
@@ -596,6 +610,20 @@ impl Desk {
         }
     }
 
+    /// Of an owner, in a test network: whoever has this name gives it up. The next one of
+    /// that name has it then, or whoever takes it.
+    pub fn release(&mut self, name: &str) {
+        match self.people.named(name.trim()) {
+            Some(k) if !self.people.released.contains(&k) => self.order(Order::Release(k)),
+            Some(_) => self
+                .log
+                .push(format!("the name \"{name}\" is free already")),
+            None => self
+                .log
+                .push(format!("ERROR no pilot here is called \"{name}\"")),
+        }
+    }
+
     /// An owner wants it to lose everything. (Once.)
     pub fn is_to_lose_all(&mut self) -> bool {
         std::mem::take(&mut self.cluster.lose)
@@ -611,6 +639,13 @@ impl Desk {
         let me = self.key.id();
         for o in std::mem::take(&mut self.cluster.orders) {
             self.obey(o, now);
+        }
+        let released = self.cluster.now.as_ref().map_or(&[][..], Network::released);
+        if self.people.released != released {
+            self.people.released = released.to_vec();
+            self.board.tell_released(&self.people.released);
+            let gave = &self.people.released;
+            self.cluster.promised.retain(|_, p| !gave.contains(&p.0));
         }
         let acts = self.cluster.acting(&me, now);
         let c = &mut self.cluster;
@@ -940,6 +975,9 @@ impl Desk {
             stay: n.stay(),
             gone,
             dead: c.dead.checked_sub(now).filter(|t| *t > 0),
+            released: (n.released().iter())
+                .filter_map(|k| Some(self.people.story(k)?.face().name.clone()))
+                .collect(),
         })
     }
 }
