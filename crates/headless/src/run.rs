@@ -279,7 +279,10 @@ fn how(s: &directory::Shown) -> String {
                     "\n{kind} {}: {}\nThis directory is {place}. Leads: {}.",
                     n.short,
                     n.health.text(),
-                    n.who_leads().0
+                    match n.who_leads() {
+                        (who, None) => who,
+                        (who, Some(more)) => format!("{who}. {}", more.trim_end_matches('.')),
+                    }
                 ) + &n.dead.map_or(String::new(), |t| {
                     format!("\nA test: this directory plays dead for {t} seconds more.")
                 })

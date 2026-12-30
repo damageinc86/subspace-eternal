@@ -711,6 +711,8 @@ the macOS checks are paused until the owner asks; to bring them back, add
 their lines to the lists in `release.yml` and `ci.yml`. **Since 2026-12-25 (owner)** each test build
 has a Mac download again (`ci.yml`, job `mac`): one file for Apple's own processors and Intel, not
 signed by Apple, so a player has to allow it once (`docs/MAC-START.txt`). Releases: still Windows only.
+**Since 2026-12-29 (owner):** only the Windows download and the directory for Linux servers, until he asks for more
+(a commit with "[all]" in its message builds the Mac, Linux and no-graphics-card ones, too).
 
 ## Flag game (built 2026-11-29, v0.0.17)
 

@@ -43,6 +43,8 @@ owner (damageinc86). Keep it up to date when decisions change.
   every fix or idea put off, goes in `docs/leftovers-to-be-considered.md`
   in the same session. When he says "work on leftovers", read that file,
   check what is still open, and report it to him. Its top explains how.
+- Only the Windows download and the directory for Linux servers are built (owner, 2026-12-29).
+  Mac and others only when he asks: a commit with "[all]" in its message builds them.
 - Builds reach the owner via GitHub releases: see "Delivery routine" in
   `docs/PROGRESS.md`.
 

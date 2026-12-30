@@ -61,9 +61,6 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   (`docs/superpowers/specs/2026-12-28-directory-cluster-design.md`). Still to come from him, before the real start: which directory is the
   genesis. The network of the real one is then built into the game, and a hidden switch begins it.
 - **L45. One directory for each internet address** isn't enforced yet (test networks may have two at home). Needed for the real network.
-- **L52. Directory Database Host, simple page** (his screenshots, 2026-12-29): the "Leads:" line is cut off at the edge when the leader is
-  gone (fault: to be fixed in the next build). No address of the other directory is shown, and none can be typed there on a computer
-  that was set up before; proposed: "Backs up with: ADDRESS [Change]". Asked, no answer yet.
 - **L46. The line of directories can fill up** (300 entries, each change of the leader is one): after years it needs a
   way to begin anew with the same order. 2026-12-29.
 - **L47. Games don't compare the leader's signed sums.** Directories do, also when two of them meet for the first time. A game

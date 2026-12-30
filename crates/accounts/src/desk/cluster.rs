@@ -208,32 +208,30 @@ fn read_seen(dir: &Path) -> HashMap<Id, u64> {
 }
 
 impl Shown {
-    /// Who leads, for its owner; and whether that is as it should be.
-    pub fn who_leads(&self) -> (String, bool) {
+    /// Who leads, for its owner; and what happens now, if that one is gone.
+    pub fn who_leads(&self) -> (String, Option<String>) {
         let Some(first) = self.line.first() else {
-            return ("nobody".into(), false);
+            return ("nobody".into(), None);
         };
         let name = match first.here {
             true => "this one".into(),
             false => format!("\"{}\"", first.name),
         };
         let Some(g) = &self.gone else {
-            return (name, true);
+            return (name, None);
         };
         let keeps = match g.keeps {
             0..60 => "less than a minute".into(),
             t => how_long(t),
         };
         let t = match &g.by {
-            Ok((_, true)) => format!("{name} is gone; this one stands in for it"),
-            Ok((by, _)) => format!("{name} is gone; \"{by}\" stands in for it"),
-            Err(0..60) => format!("{name} is gone; the next one stands in for it in a moment"),
-            Err(t) => format!(
-                "{name} is gone; the next one stands in for it in {}",
-                how_long(*t)
-            ),
+            Ok((_, true)) => "This one stands in for it".into(),
+            Ok((by, _)) => format!("\"{by}\" stands in for it"),
+            Err(0..60) => "The next one stands in for it in a moment".into(),
+            Err(t) => format!("The next one stands in for it in {}", how_long(*t)),
         };
-        (format!("{t}. It keeps its place for {keeps}"), false)
+        let more = format!("{t}. {name} keeps its place for {keeps}.");
+        (format!("{name} is gone"), Some(more))
     }
 }
 

@@ -2337,3 +2337,14 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   still answers.
 - Fault found by the tests: a takeover was judged by the waiting time of now, not by that of then.
 - Tried with the real programs, a Linux genesis and the window: all three.
+
+## 2026-12-29, evening — The opening screen always asks for the address (owner)
+
+- He had begun genesis anew on Linux; his PC stood in the old network and refused the new one ("scrambling things up"). His wish: type the address on the
+  opening screen, as at the first time, and it connects and backs up.
+- Directory Database Host: whenever it doesn't run, the opening screen is the one question, with the address of the last time in it
+  (`App::first_page`, `asks_address`). While it runs: "Backs up with: ADDRESS [Change]". If that directory is in another network, one question
+  (`Ask::Over`): [Yes] puts the pilots here aside and joins.
+- Fixed: "Leads" was cut off at the edge (`Shown::who_leads` has two parts now).
+- Builds: only Windows and the Linux directory (CLAUDE.md).
+- His first test between two real machines: linked, 4 pilots at both, second in line within a minute.

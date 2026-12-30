@@ -121,6 +121,8 @@ pub enum Ask {
     Back(String),
     /// The directory there has other pilots than ours.
     Link(String),
+    /// The directory there is in another network: go over to it?
+    Over(String),
     Unlink(String),
     IsCopy,
     /// Go on with this copy.
@@ -142,6 +144,8 @@ pub struct App {
     advanced: bool,
     /// The address typed last, at the one question.
     address: String,
+    /// He was asked already whether to go over to that one's network.
+    refused: Option<String>,
     settings: Settings,
     running: Option<Running>,
     shown: Shown,
@@ -201,8 +205,9 @@ impl App {
             data,
             page: Page::Directory,
             advanced: false,
-            address: String::new(),
+            address: settings.links.first().cloned().unwrap_or_default(),
             settings,
+            refused: None,
             running: None,
             shown: Shown::default(),
             typing: None,
@@ -298,9 +303,27 @@ impl App {
         }
     }
 
-    /// It is new here: only one question is asked.
+    /// It doesn't run: only one question is asked, the first time and every other time.
     fn asks_address(&self) -> bool {
-        !self.advanced && self.settings.pilots == Pilots::Off && self.away.is_none()
+        let at = matches!(self.settings.pilots, Pilots::At(_));
+        !self.advanced && !at && self.away.is_none() && self.running.is_none()
+    }
+
+    /// The directory our owner pointed to is in another network than this one: it was begun
+    /// anew, say. We don't go over by ourselves.
+    fn ask_over(&mut self) {
+        let Some(p) = self.shown.pilots.as_ref().filter(|_| self.ask.is_none()) else {
+            return;
+        };
+        if p.links.iter().any(|l| l.linked != Linked::No) {
+            return;
+        }
+        let other = |l: &&accounts::desk::LinkShown| l.typed && l.why == cluster::OTHER;
+        let at = p.links.iter().find(other).map(|l| l.address.clone());
+        if at.is_some() && at != self.refused {
+            self.refused.clone_from(&at);
+            self.ask = at.map(Ask::Over);
+        }
     }
 
     fn watch(&mut self) {
@@ -340,20 +363,24 @@ impl App {
         }
         let Some(r) = &self.running else { return };
         self.shown = r.shown();
-        if let Some(why) = r.take_failed() {
+        let failed = r.take_failed();
+        let said = r.take_log();
+        let alive = r.alive();
+        if let Some(why) = failed {
             self.settings = r.settings();
             self.ask = Some(Ask::Note {
                 title: "The pilot database".into(),
                 text: why,
             });
         }
-        for l in r.take_log() {
+        for l in said {
             event(format_args!("directory: {l}"));
             self.log.push_back(l);
         }
         let old = self.log.len().saturating_sub(LOG);
         self.log.drain(..old);
-        if !r.alive() {
+        self.ask_over();
+        if !alive {
             event("ERROR the directory stopped by itself");
             self.put_down();
             self.ask = Some(Ask::Note {
@@ -489,7 +516,10 @@ impl App {
                     self.tell("Type the address of a directory first.");
                 } else if let Err(e) = net::quic::Target::read(&at, PORT) {
                     self.tell(e);
-                } else if self.settings.links.len() >= MOST_LINKS {
+                } else if self.asks_address() && self.is_known(&at) {
+                    // (As before: nothing to be asked.)
+                    self.press(Hit::Start);
+                } else if self.advanced && self.settings.links.len() >= MOST_LINKS {
                     self.tell(format!("{MOST_LINKS} addresses at most."));
                 } else if self.asking.is_none() {
                     self.tell("Asking that directory...");
@@ -530,6 +560,12 @@ impl App {
                 )),
             },
         }
+    }
+
+    /// The other directory, as it was the last time.
+    fn is_known(&self, at: &str) -> bool {
+        let at = net::quic::Target::read(at, PORT).map(|a| a.text());
+        self.settings.pilots.is_here() && at.is_ok_and(|a| self.settings.links.contains(&a))
     }
 
     fn change_mail(&mut self, f: impl FnOnce(&mut Sender)) {
@@ -770,6 +806,11 @@ impl App {
                     });
                 }
                 Some(Ask::Link(at)) => self.link(at, false),
+                Some(Ask::Over(at)) => {
+                    // (The others we knew are of the old network.)
+                    self.change(|s| s.links.clear());
+                    self.link(at, true);
+                }
                 Some(Ask::Anew) => {
                     if let Some(r) = &self.running {
                         r.begin_anew();
@@ -818,7 +859,8 @@ impl App {
     /// more.
     fn link(&mut self, at: String, aside: bool) {
         let run = self.running.is_some();
-        let new = self.asks_address();
+        let (new, simple) = (self.asks_address(), !self.advanced);
+        (self.address, self.refused) = (at.clone(), None);
         if aside {
             self.put_down();
             if let Err(e) = directory::put_aside(&self.dir()) {
@@ -828,6 +870,9 @@ impl App {
         event("directory: it is linked with another one");
         self.change(|s| {
             s.pilots = Pilots::Here;
+            if simple {
+                s.links.clear();
+            }
             if !s.links.contains(&at) {
                 s.links.push(at);
             }
@@ -895,11 +940,15 @@ impl App {
             true => bright(health),
             false => bad(health),
         }));
-        let (who, good) = n.who_leads();
-        let who = label("Leads:").and(if good { bright(who) } else { bad(who) });
+        let (who, more) = n.who_leads();
+        let who = label("Leads:").and(match more {
+            None => bright(who),
+            _ => bad(who),
+        });
         let (here, first) = (n.line.iter().any(|m| m.here), n.line.first());
         let first = first.is_some_and(|m| m.here);
         out.push(who);
+        out.extend(more.map(|t| Line::from(bad(format!("  {t}")))));
         if self.advanced {
             let of = |s: u32| cluster::how_long(s.into());
             let t = format!(
@@ -1086,7 +1135,19 @@ impl App {
 
     /// The one question.
     fn first_page(&self) -> Vec<Line> {
-        let mut out = vec![
+        let set_up = self.settings.pilots.is_here();
+        let mut out = Vec::new();
+        if set_up {
+            let label = |t: &str| Line::from(grey(format!("{t:<18}")));
+            out.extend([
+                label("Status:").and(bad("NOT RUNNING")),
+                label("Its name:")
+                    .and(self.value(Field::Name, self.settings.name.clone()))
+                    .end(button("[Change]", Hit::Type(Field::Name))),
+                Line::default(),
+            ]);
+        }
+        out.extend([
             Line::from(grey(
                 "This program keeps a safe copy of all pilots, together with the other directories of the \
                  network. If one of them is gone, the others go on.",
@@ -1094,9 +1155,12 @@ impl App {
             Line::default(),
             head("What is the address of any directory in the network?"),
             Line::default(),
-        ];
+        ]);
         out.push(match self.asking {
             Some(_) => Line::from(text(format!("  Asking {}...", self.address))),
+            None if set_up && !matches!(self.typing, Some((Field::Link, _)) | None) => {
+                Line::from(grey(format!("  Address:  {}", self.address)))
+            }
             None => Line::from(grey("  Address:  "))
                 .and(self.value(Field::Link, self.address.clone()))
                 .end(button("[Connect]", Hit::Connect)),
@@ -1108,6 +1172,14 @@ impl App {
                  else goes by itself.",
             )),
             Line::default(),
+        ]);
+        if set_up && self.settings.links.is_empty() {
+            out.push(Line::from(button("[Start without an address]", Hit::Start)));
+            out.push(Line::from(grey(
+                "  If this is the first one, and the others call it.",
+            )));
+        }
+        out.extend([
             Line::default(),
             Line::from(button("[Advanced...]", Hit::Advanced(true))),
             Line::from(grey(
@@ -1132,6 +1204,19 @@ impl App {
         ];
         if let Some(p) = &self.shown.pilots {
             out.push(label("Pilots:").and(text(p.pilots.to_string())));
+            let to = match (&self.asking, self.settings.links.first()) {
+                (Some(_), _) => text(format!("asking {}...", self.address)),
+                (_, Some(a)) => text(a.clone()),
+                _ => grey("no address typed; others may call it"),
+            };
+            out.push(
+                label("Backs up with:")
+                    .and(match self.typing {
+                        Some((Field::Link, _)) => self.value(Field::Link, String::new()),
+                        _ => to,
+                    })
+                    .end(button("[Change]", Hit::Type(Field::Link))),
+            );
             if let Some(t) = &p.trouble {
                 out.push(Line::from(bad(t.clone())));
             }
@@ -1662,6 +1747,17 @@ impl Pages for App {
                     ("[Cancel]".to_owned(), Hit::No),
                 ],
             ),
+            Ask::Over(at) => (
+                "Join that network?",
+                format!(
+                    "The directory at {at} is in another network than this computer was until now. \
+                     Perhaps it was begun anew.\n\nPress [Yes], and this computer joins it: it copies \
+                     all pilots from there and gets its place in the line. The pilots it has now are put \
+                     aside, in a folder \"pilots-old\", not deleted. Players' games bring their own \
+                     pilots along by themselves.\n\nJoin that network?"
+                ),
+                yes_no(),
+            ),
             Ask::IsCopy => (
                 "A new directory?",
                 "If the folder was copied, press [Yes] on the computer it was copied TO, not on the one \
@@ -2056,6 +2152,59 @@ mod tests {
         enter(&c.data.join("again"), &mut here(29473), who, "").unwrap();
     }
 
+    /// He pointed to a directory that was begun anew since (or to one of another network):
+    /// one question, and it is the second one there.
+    #[test]
+    fn it_goes_over_to_another_network() {
+        accounts::lock::light_work();
+        let own = |name: &str, port| {
+            let mut a = started(name, port);
+            press(&mut a, Hit::Database(true));
+            press(&mut a, Hit::Yes);
+            press(&mut a, Hit::No);
+            until(&mut [&mut a], 0, "only 1 directory!");
+            a
+        };
+        let mut a = own("over-a", 29491);
+        let mut b = app("over-b");
+        b.change(|s| s.port = 29492);
+        b.advanced = false;
+        b.link("127.0.0.1:29491".into(), false);
+        if b.ask == Some(Ask::Firewall) {
+            press(&mut b, Hit::Yes);
+        }
+        until(&mut [&mut a, &mut b], 1, "2 directories, all the same");
+        press(&mut b, Hit::Stop);
+        press(&mut b, Hit::Yes);
+        // The first one is made again, at the same address.
+        a.put_down();
+        drop(a);
+        let mut a = own("over-c", 29491);
+        // The opening screen has the address of the last time.
+        let mut b = App::new(b.data.clone());
+        b.update(Input::default());
+        assert!(all_text(&b).contains("127.0.0.1:29491"));
+        press(&mut b, Hit::Connect);
+        assert!(b.running.is_some(), "nothing is asked: {:?}", b.ask);
+        let began = Instant::now();
+        while b.ask.is_none() {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "{}",
+                all_text(&b)
+            );
+            a.update(Input::default());
+            b.update(Input::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(b.ask, Some(Ask::Over("127.0.0.1:29491".into())));
+        press(&mut b, Hit::Yes);
+        until(&mut [&mut a, &mut b], 1, "2 directories, all the same");
+        until(&mut [&mut a, &mut b], 1, "2. ");
+        assert!(b.data.join("directory/pilots-old-1").is_dir());
+        assert!(all_text(&b).contains("Backs up with:"));
+    }
+
     /// A new owner: one address, and it runs and has all pilots.
     #[test]
     fn a_new_one_asks_one_thing() {
@@ -2125,7 +2274,7 @@ mod tests {
         press(&mut b, Hit::Yes);
         let mut b = App::new(b.data.clone());
         assert!(all_text(&b).contains("NOT RUNNING"));
-        press(&mut b, Hit::Start);
+        press(&mut b, Hit::Connect);
         until(&mut [&mut a, &mut b], 1, "2 directories, all the same");
         press(&mut b, Hit::Advanced(true));
         press(&mut b, Hit::Go(Page::Pilots));

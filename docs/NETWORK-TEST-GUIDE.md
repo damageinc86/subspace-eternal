@@ -19,6 +19,7 @@ Older builds and this one don't understand each other.
 1. Directory Database Host: put the new files over the old ones, start it. The Linux directory: `sh stop.sh`, unpack the new file over the folder,
    `sh start.sh`. Pilots stay.
 2. **A new one** asks for one thing: the address of any directory in the network. Type it, press **[Connect]**. On Linux `start.sh` asks the same.
+   Later the opening screen has that address in it already: **[Connect]**. If that directory was begun anew meanwhile, it asks once whether to join it.
    Two that run already, each in a network of its own: on the one that is to join, **[Advanced...]**, **Pilots**, **[Add another directory...]**.
 3. After a few seconds both show the same network, "2 directories, all the same", and the same line. On Linux: `cat status.txt`.
    In the game: **Zones**, **Directories...**
