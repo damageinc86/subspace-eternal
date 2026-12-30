@@ -13,6 +13,8 @@ pub struct WaspRules {
     pub map_folder: Option<String>,
     pub settings_folder: Option<String>,
     pub settings_file: Option<String>,
+    /// Seats of a team: the queen and her workers.
+    pub team_size: u32,
     /// Pods on the map.
     pub cargo: u32,
     /// Seconds until a used pod lies in its field again; 0: never.
@@ -36,6 +38,7 @@ impl Default for WaspRules {
             map_folder: None,
             settings_folder: None,
             settings_file: None,
+            team_size: 5,
             cargo: 48,
             cargo_returns: 0,
             push_time: 75,
@@ -56,7 +59,12 @@ impl WaspRules {
 
     /// Read one of the numbers' lines; `None` if `key` isn't one of them.
     pub(crate) fn set(&mut self, key: &str, value: &str) -> Option<Result<(), String>> {
+        let mut most = 10_000;
         let (slot, least) = match key {
+            "team size" => {
+                most = 10;
+                (&mut self.team_size, 2)
+            }
             "cargo" => (&mut self.cargo, 0),
             "cargo returns" => (&mut self.cargo_returns, 0),
             "push time" => (&mut self.push_time, 1),
@@ -66,12 +74,12 @@ impl WaspRules {
             _ => return None,
         };
         Some(match value.parse::<u32>() {
-            Ok(n) if (least..=10_000).contains(&n) => {
+            Ok(n) if (least..=most).contains(&n) => {
                 *slot = n;
                 Ok(())
             }
             _ => Err(format!(
-                "{key} must be a whole number from {least} to 10000"
+                "{key} must be a whole number from {least} to {most}"
             )),
         })
     }
@@ -79,9 +87,9 @@ impl WaspRules {
 
 /// The `[Details]` lines.
 pub const DETAILS: [&str; 10] = [
-    "Teams: freq 0 is Orange, freq 1 is Blue. Type .startkw to start a match. First to 3 rounds.",
+    "Teams: freq 0 is Orange, freq 1 is Blue: a queen and four workers each. Type .startkw, then click your role. First to 3 rounds.",
     "Three ways to win a round: kill the enemy's queen three times, fill all your cargo bays, or bring the freighter over your finish line.",
-    "Queen (ship 9, picked between rounds): claims upgrade stations by touching them. Ctrl: a short, deadly dash. She has 3 lives.",
+    "Queen: claims upgrade stations by touching them. Ctrl: a short, deadly dash. She has 3 lives.",
     "Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it in.",
     "Upgrade stations: once your queen has claimed one, fly in with a pod. The side you fly in is the upgrade you get.",
     "Laser, mace and sword make you a warrior: you fight, but can't carry or dock. Speed and shield leave you a worker: fetch them before the weapon.",
@@ -106,6 +114,8 @@ pub fn mode_text(name: &str, r: &WaspRules) -> String {
             t.push_str(&format!("{key} = {v}\n"));
         }
     }
+    t.push_str("; Pilots of a team: a queen and her workers.\n");
+    t.push_str(&format!("team size = {}\n", r.team_size));
     t.push_str("; Pods on the map, and seconds until a used one is back (0: never).\n");
     t.push_str(&format!(
         "cargo = {}\ncargo returns = {}\n",
@@ -140,6 +150,7 @@ mod tests {
             map_folder: Some("kw".into()),
             settings_folder: Some("kw".into()),
             settings_file: Some("kw.conf".into()),
+            team_size: 4,
             cargo: 40,
             cargo_returns: 90,
             push_time: 60,

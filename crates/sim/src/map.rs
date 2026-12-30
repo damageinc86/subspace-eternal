@@ -169,6 +169,11 @@ impl TileMap {
         out
     }
 
+    /// How many tiles have an id in `ids`.
+    pub fn tile_count_of(&self, ids: std::ops::RangeInclusive<u8>) -> usize {
+        self.tiles.iter().filter(|t| ids.contains(t)).count()
+    }
+
     /// A map with no tiles at all.
     pub fn empty() -> Self {
         Self {

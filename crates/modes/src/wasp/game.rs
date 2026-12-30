@@ -14,6 +14,10 @@ use sim::remote::Role as Computer;
 use sim::settings::ShipKind;
 use sim::world::{Event, World};
 
+/// How long everybody has to pick a role, and how long the finished roster
+/// shows (with its music).
+const CHOOSE: u32 = 6000;
+const CONFIRMED: u32 = 350;
 const FIRST_COUNTDOWN: u32 = 1000;
 const NEXT_COUNTDOWN: u32 = 500;
 const RESULT: u32 = 300;
@@ -27,7 +31,11 @@ pub enum Phase {
     /// Waiting for `.startkw`.
     #[default]
     Idle,
-    /// Ticks left; whether it is a match's first round.
+    /// Everybody picks a role (owner, 2026-12-29); ticks left.
+    Choosing(u32),
+    /// The roster is complete; ticks left.
+    Confirmed(u32),
+    /// Everybody waits in his hive. Ticks left; whether it is a match's first round.
     Countdown(u32, bool),
     /// Ticks the round has run.
     Playing(u32),
@@ -96,6 +104,8 @@ pub struct View {
     pub pods: Vec<PodView>,
     pub roles: Vec<Role>,
     pub gear: Vec<Gear>,
+    /// Who sits where, by team; the first seat is the queen's.
+    pub seats: [Vec<Option<u16>>; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +129,9 @@ pub struct Wasp {
     /// Whose death is counted already.
     dead: Vec<bool>,
     queen: [Option<u16>; 2],
+    seats: [Vec<Option<u16>>; 2],
+    /// Which players are bots: nobody waits for them to pick.
+    pub bots: Vec<u16>,
     /// The enemy to practise on (`.kw enemy`).
     dummy: Option<u16>,
     /// Where he is to appear.
@@ -174,6 +187,8 @@ impl Wasp {
             safe: Vec::new(),
             dead: Vec::new(),
             queen: [None, None],
+            seats: Default::default(),
+            bots: Vec::new(),
             dummy: None,
             put_dummy: None,
             log: Vec::new(),
@@ -199,7 +214,7 @@ impl Wasp {
 
     /// Whether a player may take another ship now.
     pub fn may_change_ship(&self) -> bool {
-        !matches!(self.phase, Phase::Playing(_))
+        self.phase == Phase::Idle
     }
 
     pub fn take_log(&mut self) -> Vec<String> {
@@ -255,6 +270,7 @@ impl Wasp {
                 .collect(),
             roles: self.roles.clone(),
             gear: self.gear.clone(),
+            seats: self.seats.clone(),
         }
     }
 
@@ -277,6 +293,10 @@ impl Wasp {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words[..] {
             [".startkw"] => Some(self.start_match(world, player, name)),
+            [".kwpick", team, seat] => {
+                let (team, seat) = (team.parse().ok()?, seat.parse().ok()?);
+                Some(self.pick(world, player, team, seat, name))
+            }
             [".kw", ref rest @ ..] if world.role == Computer::Alone => {
                 Some(vec![self.practise(world, player, rest)])
             }
@@ -300,19 +320,134 @@ impl Wasp {
             return vec![say("Nobody is on freq 0 or freq 1.")];
         }
         self.rounds = [0, 0];
-        self.phase = Phase::Countdown(FIRST_COUNTDOWN, true);
+        let size = self.rules.team_size as usize;
+        self.seats = [vec![None; size], vec![None; size]];
+        self.phase = Phase::Choosing(CHOOSE);
         self.log.push(format!("match started by {}", name(player)));
-        vec![
-            say(format!(
-                "{} started a Killer Wasp match: first to {} rounds. Ship 9 is the queen.",
-                name(player),
-                self.rules.rounds
-            )),
-            Out::DuelCountdown {
-                slot: GraphicSlot::MatchStartCountdown,
-                seconds: FIRST_COUNTDOWN / 100,
-            },
-        ]
+        vec![say(format!(
+            "{} started a Killer Wasp match: first to {} rounds. Click your role.",
+            name(player),
+            self.rules.rounds
+        ))]
+    }
+
+    fn unseat(&mut self, id: u16) {
+        for seat in self.seats.iter_mut().flatten() {
+            if *seat == Some(id) {
+                *seat = None;
+            }
+        }
+    }
+
+    fn seated(&self, id: u16) -> bool {
+        self.seats.iter().flatten().any(|s| *s == Some(id))
+    }
+
+    /// Player `id` clicks a seat: he takes it, or leaves it if it is his.
+    fn pick(
+        &mut self,
+        world: &mut World,
+        id: u16,
+        team: usize,
+        seat: usize,
+        name: &dyn Fn(u16) -> String,
+    ) -> Vec<Out> {
+        if !matches!(self.phase, Phase::Choosing(_)) {
+            return Vec::new();
+        }
+        let p = &world.players[id as usize];
+        if p.left || p.spectating {
+            return Vec::new();
+        }
+        let from = p.frequency;
+        match self.seats.get(team).and_then(|t| t.get(seat)).copied() {
+            None => return Vec::new(),
+            Some(Some(who)) if who == id => {
+                self.unseat(id);
+                return Vec::new();
+            }
+            Some(Some(who)) => {
+                return vec![say(format!("{} has that place.", name(who)))];
+            }
+            Some(None) => {}
+        }
+        if from != team as u16 {
+            world.change_frequency(id, team as u16);
+            if let Some(t) = self.teams.get_mut(id as usize) {
+                *t = Some(team as u16);
+            }
+        }
+        self.unseat(id);
+        self.seats[team][seat] = Some(id);
+        self.log
+            .push(format!("{} picked team {team} seat {seat}", name(id)));
+        Vec::new()
+    }
+
+    /// Everybody without a place gets one, on his own team if he can; who
+    /// finds none watches.
+    fn seat_rest(&mut self, world: &mut World) {
+        for f in 0..2u16 {
+            for id in team(world, f) {
+                if self.seated(id) {
+                    continue;
+                }
+                let own = f as usize;
+                let place = [own, 1 - own].into_iter().find_map(|t| {
+                    // From the back: the queen's place comes last.
+                    let free = self.seats[t].iter().rposition(Option::is_none)?;
+                    Some((t, free))
+                });
+                match place {
+                    Some((t, seat)) => {
+                        if t != own {
+                            world.change_frequency(id, t as u16);
+                            self.teams[id as usize] = Some(t as u16);
+                        }
+                        self.seats[t][seat] = Some(id);
+                    }
+                    None => world.spectate(id, true),
+                }
+            }
+        }
+        // A team of two or more has a queen: bots first.
+        for f in 0..2 {
+            if self.seats[f][0].is_some() {
+                continue;
+            }
+            let all: Vec<usize> = (1..self.seats[f].len())
+                .filter(|&s| self.seats[f][s].is_some())
+                .collect();
+            let bot = all
+                .iter()
+                .copied()
+                .find(|&s| self.seats[f][s].is_some_and(|id| self.bots.contains(&id)));
+            let one = all.get(world.tick as usize % all.len().max(1)).copied();
+            if let (Some(s), true) = (bot.or(one), all.len() > 1) {
+                self.seats[f][0] = self.seats[f][s].take();
+            }
+        }
+    }
+
+    /// Whether everybody who must has picked, and no team made of two or more
+    /// people lacks a queen.
+    fn all_picked(&self, world: &World) -> bool {
+        let bots = |f: u16| {
+            team(world, f)
+                .iter()
+                .filter(|id| self.bots.contains(id))
+                .count()
+        };
+        let people: Vec<u16> = (0..2)
+            .flat_map(|f| team(world, f))
+            .filter(|id| !self.bots.contains(id))
+            .collect();
+        let full = self.seats.iter().flatten().all(Option::is_some);
+        let queens = (0..2u16).all(|f| {
+            let s = &self.seats[f as usize];
+            s[0].is_some() || bots(f) > 0 || s.iter().flatten().count() < 2
+        });
+        !people.is_empty() && queens && (full || people.iter().all(|&id| self.seated(id)))
     }
 
     /// Trying things out alone.
@@ -424,9 +559,30 @@ impl Wasp {
             return out;
         }
         world.greens = Default::default();
+        if self.phase == Phase::Idle && world.map.doors_closed != 0 {
+            world.set_doors(0);
+        }
         self.crew(world, &mut out);
         match self.phase {
             Phase::Idle => {}
+            Phase::Choosing(t) => {
+                if self.all_picked(world) || t <= 1 {
+                    self.seat_rest(world);
+                    self.phase = Phase::Confirmed(CONFIRMED);
+                    self.log.push(format!("roster: {:?}", self.seats));
+                } else {
+                    self.phase = Phase::Choosing(t - 1);
+                }
+            }
+            Phase::Confirmed(t) if t <= 1 => {
+                self.phase = Phase::Countdown(FIRST_COUNTDOWN, true);
+                self.line_up(world);
+                out.push(Out::DuelCountdown {
+                    slot: GraphicSlot::MatchStartCountdown,
+                    seconds: FIRST_COUNTDOWN / 100,
+                });
+            }
+            Phase::Confirmed(t) => self.phase = Phase::Confirmed(t - 1),
             Phase::Countdown(t, first) => {
                 let t = t - 1;
                 if t == 0 {
@@ -443,10 +599,12 @@ impl Wasp {
                         });
                     }
                     self.phase = Phase::Countdown(t, first);
+                    self.keep_in(world);
                 }
             }
             Phase::Between(t) if t <= 1 => {
                 self.phase = Phase::Countdown(NEXT_COUNTDOWN, false);
+                self.line_up(world);
                 out.push(Out::DuelCountdown {
                     slot: GraphicSlot::NextRoundCountdown,
                     seconds: NEXT_COUNTDOWN / 100,
@@ -470,6 +628,8 @@ impl Wasp {
         self.safe.resize(n, 0);
         self.dead.resize(n, false);
         let playing = matches!(self.phase, Phase::Playing(_));
+        let on = self.phase != Phase::Idle;
+        let mut crowd = Vec::new();
         for id in 0..n as u16 {
             let i = id as usize;
             let p = &world.players[i];
@@ -491,6 +651,19 @@ impl Wasp {
                         *q = None;
                     }
                 }
+                self.unseat(id);
+                // Who comes into a running match takes a free place.
+                if let (Some(f), true, false) = (f, on, matches!(self.phase, Phase::Choosing(_))) {
+                    let seats = &mut self.seats[f as usize];
+                    match (1..seats.len()).find(|&s| seats[s].is_none()) {
+                        Some(s) => seats[s] = Some(id),
+                        None => crowd.push(id),
+                    }
+                }
+            }
+            let slow = matches!(self.roles[i], Role::Worker);
+            if let Some(d) = world.duty_mut(id) {
+                d.slow = slow;
             }
             if let (Some(f), Some(d)) = (f, world.duty_mut(id)) {
                 let homes = &self.homes[f as usize];
@@ -499,13 +672,33 @@ impl Wasp {
                 }
             }
         }
+        for id in crowd {
+            world.events.push(Event::Notice {
+                player: id,
+                text: "This team is full: you watch until there is room.".into(),
+            });
+            world.spectate(id, true);
+        }
         for f in 0..2u16 {
             let all = team(world, f);
-            if playing {
+            if on && !playing {
+                // The seats decide.
+                let queen = self.seats[f as usize][0];
+                self.queen[f as usize] = queen;
+                for &id in &all {
+                    self.roles[id as usize] = if queen == Some(id) {
+                        Role::Queen
+                    } else {
+                        Role::Worker
+                    };
+                }
+            } else if playing {
                 // A round goes on with a queen, if there is anybody.
                 let up: Vec<u16> = all.iter().copied().filter(|&p| alive(world, p)).collect();
                 if self.queen[f as usize].is_none() && all.len() > 1 {
                     if let Some(&who) = up.get(world.tick as usize % up.len().max(1)) {
+                        self.unseat(who);
+                        self.seats[f as usize][0] = Some(who);
                         self.crown(who, f);
                         self.gear[who as usize] = Gear::default();
                         out.push(say(format!("{} has a new queen.", TEAMS[f as usize])));
@@ -555,7 +748,7 @@ impl Wasp {
                         .as_ref()
                         .is_some_and(|l| has(&l.bases[f as usize], at))
                 });
-                if !inside || self.safe[i] >= SAFE {
+                if playing && (!inside || self.safe[i] >= SAFE) {
                     if let Some(d) = world.duty_mut(id) {
                         d.protected = false;
                     }
@@ -580,30 +773,36 @@ impl Wasp {
         self.roles[id as usize] = Role::Queen;
     }
 
-    fn start_round(&mut self, world: &mut World, out: &mut Vec<Out>) {
+    /// Everybody at home in the ship that goes with his role, behind closed
+    /// doors; the map as new.
+    fn line_up(&mut self, world: &mut World) {
         self.fresh(&world.map.clone());
         world.weapons.list.clear();
-        self.phase = Phase::Playing(0);
         for f in 0..2u16 {
-            let all = team(world, f);
-            if self.queen[f as usize].is_none() && all.len() > 1 {
-                self.crown(all[world.tick as usize % all.len()], f);
-            }
-            for id in all {
-                let i = id as usize;
-                if self.queen[f as usize] != Some(id) {
-                    self.roles[i] = Role::Worker;
-                }
+            for id in team(world, f) {
                 self.release(world, id);
-                if alive(world, id) {
-                    world.refit(id, self.roles[i].kind());
-                    if let Some((x, y)) = world.duty(id).and_then(|d| d.home) {
-                        world.warp_to_tile(id, x, y, true);
-                    }
-                    if let Some(d) = world.duty_mut(id) {
-                        d.protected = true;
-                    }
+                if !alive(world, id) {
+                    continue;
                 }
+                world.refit(id, self.roles[id as usize].kind());
+                if let Some((x, y)) = world.duty(id).and_then(|d| d.home) {
+                    world.warp_to_tile(id, x, y, true);
+                }
+                if let Some(d) = world.duty_mut(id) {
+                    d.protected = true;
+                }
+            }
+        }
+        world.set_doors(0xFF);
+    }
+
+    fn start_round(&mut self, world: &mut World, out: &mut Vec<Out>) {
+        self.phase = Phase::Playing(0);
+        self.safe.fill(0);
+        world.set_doors(0);
+        for id in 0..world.players.len() as u16 {
+            if let Some(d) = world.duty_mut(id) {
+                d.hold = None;
             }
         }
         let round = self.rounds[0] + self.rounds[1] + 1;
@@ -614,6 +813,25 @@ impl Wasp {
         ));
         out.push(Out::RoundStarted);
         out.push(call(format!("Round {round}: go!"), SOUND_GOAL));
+    }
+
+    /// On a map whose doors don't close the hives, ships are held at home
+    /// until the round starts.
+    fn keep_in(&mut self, world: &mut World) {
+        if self.layout.as_ref().is_some_and(|l| l.gated) {
+            return;
+        }
+        for id in 0..world.players.len() as u16 {
+            if self.teams[id as usize].is_none() || !alive(world, id) {
+                continue;
+            }
+            let direction = world.players[id as usize].ship.direction() as u8;
+            if let Some(d) = world.duty_mut(id) {
+                if let Some((x, y)) = d.home.map(super::middle) {
+                    d.hold = Some(sim::duty::Hold { x, y, direction });
+                }
+            }
+        }
     }
 
     /// Nothing holds, drives or protects this ship any more.
@@ -839,6 +1057,7 @@ impl Wasp {
         ));
         if over {
             self.phase = Phase::Idle;
+            self.seats = Default::default();
             out.push(Out::MatchWon { team: f });
             out.push(say(format!(
                 "{t} wins the match! Type .startkw for another."
@@ -865,6 +1084,7 @@ mod tests {
         w: World,
         g: Wasp,
         out: Vec<Out>,
+        kinds: Vec<ShipKind>,
     }
     fn name(id: u16) -> String {
         format!("P{id}")
@@ -886,6 +1106,7 @@ mod tests {
             w,
             g,
             out: Vec::new(),
+            kinds: kinds.to_vec(),
         }
     }
     impl Test {
@@ -897,15 +1118,26 @@ mod tests {
         }
         fn type_(&mut self, id: u16, text: &str) -> Option<String> {
             let out = self.g.command(&mut self.w, id, text, &name)?;
-            match &out[0] {
+            match out.first()? {
                 Out::Message { text, .. } => Some(text.clone()),
                 o => panic!("{o:?}"),
+            }
+        }
+        /// Everybody picks: who flies the queen's ship is one.
+        fn pick_all(&mut self) {
+            for id in 0..self.w.players.len() as u16 {
+                let queen = (id < 2) && self.kinds[id as usize] == QUEEN;
+                let seat = if queen { 0 } else { 1 + id / 2 };
+                let c = format!(".kwpick {} {seat}", id % 2);
+                self.g.command(&mut self.w, id, &c, &name).unwrap();
             }
         }
         /// Into the first round.
         fn go(&mut self) {
             self.type_(0, ".startkw").unwrap();
-            self.run(1000, &[]);
+            self.run(1, &[]);
+            self.pick_all();
+            self.run(1 + 350 + 1000, &[]);
             assert_eq!(self.g.phase, Phase::Playing(0));
             self.out.clear();
         }
@@ -920,6 +1152,53 @@ mod tests {
     }
 
     #[test]
+    fn a_seat_is_taken_left_and_never_shared() {
+        let mut t = begin();
+        t.type_(0, ".startkw").unwrap();
+        t.run(1, &[]);
+        t.type_(0, ".kwpick 0 0");
+        assert_eq!(t.g.view().seats[0][0], Some(0));
+        // Somebody else's seat stays his.
+        assert!(t.type_(2, ".kwpick 0 0").unwrap().contains("P0 has that"));
+        assert_eq!(t.g.view().seats[0][0], Some(0));
+        // Another seat gives up the first, also on the other team.
+        t.type_(0, ".kwpick 1 3");
+        assert_eq!(t.g.view().seats[0][0], None);
+        assert_eq!(t.g.view().seats[1][3], Some(0));
+        assert_eq!(t.w.players[0].frequency, 1);
+        // Clicked again: left. Nonsense does nothing.
+        t.type_(0, ".kwpick 1 3");
+        t.type_(0, ".kwpick 7 99");
+        assert!(t.g.view().seats.iter().flatten().all(Option::is_none));
+    }
+
+    #[test]
+    fn who_does_not_pick_gets_a_place_and_each_team_a_queen() {
+        let mut t = begin();
+        t.type_(0, ".startkw").unwrap();
+        t.run(1, &[]);
+        t.type_(0, ".kwpick 0 2");
+        t.run(CHOOSE + 5, &[]);
+        assert!(matches!(t.g.phase, Phase::Confirmed(_)));
+        t.run(CONFIRMED + 1000, &[]);
+        let v = t.g.view();
+        for seats in &v.seats {
+            assert!(seats[0].is_some());
+            assert_eq!(seats.iter().flatten().count(), 2);
+        }
+        let queens = (0..4).filter(|&id| t.kind(id) == QUEEN).count();
+        assert_eq!(queens, 2);
+    }
+
+    #[test]
+    fn workers_have_no_afterburner() {
+        let mut t = begin();
+        t.go();
+        assert!(!t.w.duty(0).unwrap().slow);
+        assert!(t.w.duty(2).unwrap().slow);
+    }
+
+    #[test]
     fn startkw_begins_after_ten_seconds() {
         let mut t = begin();
         assert!(t.type_(0, ".startkwx").is_none());
@@ -928,8 +1207,17 @@ mod tests {
             t.type_(0, ".startkw").unwrap(),
             "A match is already running."
         );
+        // Everybody picks; the roster shows; then ten seconds in the hive.
+        t.run(1, &[]);
+        t.pick_all();
+        t.run(1, &[]);
+        assert_eq!(t.g.phase, Phase::Confirmed(CONFIRMED));
+        t.run(350, &[]);
+        assert_eq!(t.g.phase, Phase::Countdown(1000, true));
+        assert_eq!(t.w.map.doors_closed, 0xFF);
         t.run(999, &[]);
         assert_eq!(t.g.phase, Phase::Countdown(1, true));
+        assert_eq!(t.w.map.doors_closed, 0xFF);
         let counts: Vec<u32> = t
             .out
             .iter()
@@ -938,9 +1226,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(counts, (1..=9).rev().collect::<Vec<_>>());
+        assert_eq!(counts, (1..=10).rev().collect::<Vec<_>>());
         t.run(1, &[]);
         assert_eq!(t.g.phase, Phase::Playing(0));
+        assert_eq!(t.w.map.doors_closed, 0);
         // Everybody at home, in the ship that goes with him, safe there.
         for id in 0..4u16 {
             let l = t.g.layout().unwrap();

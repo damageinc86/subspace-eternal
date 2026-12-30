@@ -280,7 +280,8 @@ impl World {
     /// Door changes due this tick; a ship on a door that closes is warped
     /// to a start position (zero `Map::SeedDoors`).
     fn update_doors(&mut self) {
-        if self.role == Role::Member {
+        // (A mode that has the ships in hand has the doors, too.)
+        if self.role == Role::Member || !self.duties.is_empty() {
             return;
         }
         if let Some(closed) = self.doors.tick(&self.arena, self.tick) {

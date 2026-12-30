@@ -87,6 +87,8 @@ pub struct Duty {
     pub home: Option<(i64, i64)>,
     /// Hits the shield in front still takes.
     pub shield: u8,
+    /// The afterburner key does nothing.
+    pub slow: bool,
     /// Fire the guns on the next tick, whatever the keys.
     pub fire: bool,
     pub strike: Option<Strike>,
@@ -278,7 +280,7 @@ impl World {
         let (pressed, fire) = (input.bullet && !d.down, d.fire);
         d.down = input.bullet;
         d.fire = false;
-        let held = d.hold.is_some();
+        let (held, slow) = (d.hold.is_some(), d.slow);
         let dashing = matches!(&d.strike, Some(s) if s.kind == StrikeKind::Dash);
         if input.bullet && flying {
             self.events.push(Event::Trigger {
@@ -291,7 +293,7 @@ impl World {
             backward: input.backward && !held && !dashing,
             left: input.left && !held,
             right: input.right && !held,
-            afterburner: input.afterburner && !held && !dashing,
+            afterburner: input.afterburner && !held && !dashing && !slow,
             bullet: fire,
             ..Input::NONE
         }
@@ -583,6 +585,25 @@ mod tests {
         let s = &w.players[0].ship;
         assert_eq!((s.x, s.y, s.vx, s.vy), (500 * T, 400 * T, 0, 0));
         assert_eq!(s.direction(), 10);
+    }
+
+    #[test]
+    fn a_slow_ship_flies_as_if_without_the_afterburner_key() {
+        let fly = |slow: bool, afterburner: bool| {
+            let mut w = world(&[(0, 512, 512)]);
+            w.duty_mut(0).unwrap().slow = slow;
+            let push = Input {
+                forward: true,
+                afterburner,
+                ..Input::NONE
+            };
+            for _ in 0..100 {
+                w.step(&[push]);
+            }
+            w.players[0].ship.vy
+        };
+        assert_eq!(fly(true, true), fly(false, false));
+        assert_ne!(fly(false, true), fly(false, false));
     }
 
     #[test]

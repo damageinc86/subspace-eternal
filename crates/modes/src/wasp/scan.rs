@@ -75,6 +75,8 @@ pub struct Layout {
     pub bases: [Tiles; 2],
     pub fields: Vec<Field>,
     pub stations: Vec<Station>,
+    /// Closed doors keep both teams in their hives.
+    pub gated: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -292,17 +294,38 @@ pub fn scan(map: &TileMap) -> Scan {
         return out;
     };
     let [b0, b1] = bays;
-    let layout = Layout {
+    let mut open = map.clone();
+    open.doors_closed = 0;
+    let mut layout = Layout {
         track,
         finish,
         bays: [b0.into_values().collect(), b1.into_values().collect()],
         bases,
         fields,
         stations: whole,
+        gated: false,
     };
-    ways(map, &layout, &mut out.warnings);
+    ways(&open, &layout, &mut out.warnings);
+    layout.gated = gated(map, &layout);
+    if !layout.gated && open.tile_count_of(162..=169) > 0 {
+        out.warnings.push(
+            "The doors don't close both hives, so ships are held still before a round.".to_owned(),
+        );
+    }
     out.layout = Some(layout);
     out
+}
+
+/// Whether nobody gets out of a hive to the track while the doors are closed.
+fn gated(map: &TileMap, l: &Layout) -> bool {
+    let mut shut = map.clone();
+    shut.doors_closed = 0xFF;
+    l.bases.iter().all(|b| {
+        middle_tile(&shut, b).is_some_and(|m| {
+            let far = flood(&shut, m);
+            l.track.tiles.iter().all(|&t| far[place(t)] == u32::MAX)
+        })
+    })
 }
 
 /// Is it fair, and can everything be reached? Counted in steps of a tile, with
@@ -566,6 +589,7 @@ pub(crate) mod tests {
         assert_eq!(l.bays[0][9][0], (16, 20)); // number 10 comes tenth
         assert_eq!(l.fields.len(), 2);
         assert_eq!(l.stations.len(), 3);
+        assert!(!l.gated);
         assert_eq!(l.stations[0].sides[0].0, Upgrade::Laser);
     }
 
@@ -704,5 +728,64 @@ pub(crate) mod tests {
         assert_eq!(spread(&TileMap::empty(), &area[..3], 6).len(), 3);
         assert_eq!(spread(&TileMap::empty(), &area[..11], 11).len(), 11);
         assert!(spread(&TileMap::empty(), &[], 6).is_empty());
+    }
+
+    /// The game's own map.
+    fn first_map() -> TileMap {
+        TileMap::from_lvl(include_bytes!("../../../../assets/maps/killer-wasp.lvl")).unwrap()
+    }
+
+    #[test]
+    fn the_first_map_is_complete_and_fair() {
+        let m = first_map();
+        assert!(m.elvl.problems.is_empty(), "{:?}", m.elvl.problems);
+        let s = scan(&m);
+        assert_eq!((s.problems, s.warnings), (vec![], vec![]));
+        let l = s.layout.unwrap();
+        assert_eq!([l.bays[0].len(), l.bays[1].len()], [12, 12]);
+        assert_eq!((l.fields.len(), l.stations.len()), (8, 5));
+        assert!(l.gated);
+        for u in Upgrade::ALL {
+            assert!(
+                l.stations.iter().flat_map(|s| &s.sides).any(|s| s.0 == u),
+                "{u:?}"
+            );
+        }
+        assert_eq!(shares(&l.fields, 48), vec![6; 8]);
+        // Mirrored: what is a wall on the left is one on the right.
+        for y in 467..557 {
+            for x in 0..80 {
+                assert_eq!(m.is_solid(432 + x, y), m.is_solid(591 - x, y), "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_ship_gets_everywhere_on_the_first_map() {
+        // The biggest ship (18 pixels) needs two tiles beside its middle in
+        // the worst case; a worker (12) gets into every bay.
+        let mut m = first_map();
+        m.doors_closed = 0;
+        let l = scan(&m).layout.unwrap();
+        for f in 0..2 {
+            let from = middle_tile(&m, &l.bases[f]).unwrap();
+            let far = flood(&m, from);
+            let there = |t: &(i64, i64)| far[place(*t)] != u32::MAX;
+            assert!(l.fields.iter().all(|f| f.tiles.iter().any(there)));
+            assert!(l
+                .stations
+                .iter()
+                .all(|s| s.sides.iter().all(|(_, t)| t.iter().any(there))));
+            // The place below each bay's opening, and nothing in the bay.
+            for bay in &l.bays[f] {
+                let (x, y) = *bay.last().unwrap();
+                assert!(there(&(x, y + 2)) || there(&(x - 1, y + 2)), "{bay:?}");
+                assert!(bay.iter().all(|&(x, y)| !m.is_solid(x, y)));
+            }
+        }
+        // Behind closed doors nobody gets out.
+        m.doors_closed = 0xFF;
+        let far = flood(&m, middle_tile(&m, &l.bases[0]).unwrap());
+        assert!(l.fields[0].tiles.iter().all(|t| far[place(*t)] == u32::MAX));
     }
 }
