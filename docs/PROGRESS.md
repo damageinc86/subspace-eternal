@@ -2379,3 +2379,7 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 
 - The owner merged `internet-multiplayer` into `main` (squash, da45015). The branch goes on, with `main` in it.
 - Next: his test with his friend (is 76.27.236.55:7700 reached from outside while genesis is off?), then whatever he wants: tests go on, features come and go.
+
+## 2026-12-29, night — Hand-off for more game modes
+
+- The owner wants to talk about more game modes in a new chat. `docs/HANDOFF.md` is new, for that; the old one is `docs/HANDOFF-internet.md`.
