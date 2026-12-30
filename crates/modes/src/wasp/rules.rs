@@ -1,0 +1,181 @@
+//! The numbers of a Killer Wasp mode, and its file.
+
+use crate::baseduel::crc32;
+
+/// What a Killer Wasp mode holds: its map, what it was built with, and the
+/// numbers (times in seconds).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaspRules {
+    /// The map's file name, size and CRC-32: the mode belongs to it.
+    pub map: String,
+    pub map_size: u64,
+    pub map_check: u32,
+    pub map_folder: Option<String>,
+    pub settings_folder: Option<String>,
+    pub settings_file: Option<String>,
+    /// Pods on the map.
+    pub cargo: u32,
+    /// Seconds until a used pod lies in its field again; 0: never.
+    pub cargo_returns: u32,
+    /// Seconds a push takes from the middle to a finish line.
+    pub push_time: u32,
+    /// The queen's lives.
+    pub lives: u32,
+    /// Rounds that win a match.
+    pub rounds: u32,
+    /// Seconds a round may last; 0: as long as it takes.
+    pub time_limit: u32,
+}
+
+impl Default for WaspRules {
+    fn default() -> Self {
+        WaspRules {
+            map: String::new(),
+            map_size: 0,
+            map_check: 0,
+            map_folder: None,
+            settings_folder: None,
+            settings_file: None,
+            cargo: 48,
+            cargo_returns: 0,
+            push_time: 75,
+            lives: 3,
+            rounds: 3,
+            time_limit: 0,
+        }
+    }
+}
+
+impl WaspRules {
+    /// Whether a map file is the one this mode was built for.
+    pub fn fits_map(&self, file: &str, bytes: &[u8]) -> bool {
+        file.eq_ignore_ascii_case(&self.map)
+            && bytes.len() as u64 == self.map_size
+            && crc32(bytes) == self.map_check
+    }
+
+    /// Read one of the numbers' lines; `None` if `key` isn't one of them.
+    pub(crate) fn set(&mut self, key: &str, value: &str) -> Option<Result<(), String>> {
+        let (slot, least) = match key {
+            "cargo" => (&mut self.cargo, 0),
+            "cargo returns" => (&mut self.cargo_returns, 0),
+            "push time" => (&mut self.push_time, 1),
+            "queen lives" => (&mut self.lives, 1),
+            "rounds to win" => (&mut self.rounds, 1),
+            "time limit" => (&mut self.time_limit, 0),
+            _ => return None,
+        };
+        Some(match value.parse::<u32>() {
+            Ok(n) if (least..=10_000).contains(&n) => {
+                *slot = n;
+                Ok(())
+            }
+            _ => Err(format!(
+                "{key} must be a whole number from {least} to 10000"
+            )),
+        })
+    }
+}
+
+/// The `[Details]` lines.
+pub const DETAILS: [&str; 10] = [
+    "Teams: freq 0 is Orange, freq 1 is Blue. Type .startkw to start a match. First to 3 rounds.",
+    "Three ways to win a round: kill the enemy's queen three times, fill all your cargo bays, or bring the freighter over your finish line.",
+    "Queen (ship 9, picked between rounds): claims upgrade stations by touching them. Ctrl: a short, deadly dash. She has 3 lives.",
+    "Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it in.",
+    "Upgrade stations: once your queen has claimed one, fly in with a pod. The side you fly in is the upgrade you get.",
+    "Laser, mace and sword make you a warrior: you fight, but can't carry or dock. Speed and shield leave you a worker: fetch them before the weapon.",
+    "Shield: stops 4 hits from the front. It is down while you attack.",
+    "Freighter: fly a worker into your team's dock to push it to your finish line. Ctrl lets go.",
+    "Blocking: dock while the enemy pushes and the freighter stops. After 4.6 seconds you burn up, unless the pusher is shot first: then you push.",
+    "Gravity pits pull workers. Whoever falls in is back in his hive; a pod goes back where it came from.",
+];
+
+/// The text of a Killer Wasp mode file.
+pub fn mode_text(name: &str, r: &WaspRules) -> String {
+    let mut t = String::from("; A Killer Wasp mode built by the Game mode builder for one map.\n");
+    t.push_str(&format!("name = {name}\nkind = killer wasp\n"));
+    t.push_str(&format!("map = {}\nmap size = {}\n", r.map, r.map_size));
+    t.push_str(&format!("map check = {:08x}\n", r.map_check));
+    for (key, value) in [
+        ("map folder", &r.map_folder),
+        ("settings folder", &r.settings_folder),
+        ("settings", &r.settings_file),
+    ] {
+        if let Some(v) = value {
+            t.push_str(&format!("{key} = {v}\n"));
+        }
+    }
+    t.push_str("; Pods on the map, and seconds until a used one is back (0: never).\n");
+    t.push_str(&format!(
+        "cargo = {}\ncargo returns = {}\n",
+        r.cargo, r.cargo_returns
+    ));
+    t.push_str("; Seconds a push takes from the middle to a finish line.\n");
+    t.push_str(&format!("push time = {}\n", r.push_time));
+    t.push_str(&format!(
+        "queen lives = {}\nrounds to win = {}\n",
+        r.lives, r.rounds
+    ));
+    t.push_str("; Seconds a round may last (0: as long as it takes).\n");
+    t.push_str(&format!("time limit = {}\n\n[Details]\n", r.time_limit));
+    for l in DETAILS {
+        t.push_str(l);
+        t.push('\n');
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parse, ModeKind};
+
+    #[test]
+    fn the_file_reads_back_the_same() {
+        let r = WaspRules {
+            map: "Killer Wasp.lvl".into(),
+            map_size: 12,
+            map_check: 0xAB,
+            map_folder: Some("kw".into()),
+            settings_folder: Some("kw".into()),
+            settings_file: Some("kw.conf".into()),
+            cargo: 40,
+            cargo_returns: 90,
+            push_time: 60,
+            lives: 2,
+            rounds: 1,
+            time_limit: 600,
+        };
+        let m = parse(&mode_text("KW", &r)).unwrap();
+        assert_eq!(m.kind, ModeKind::KillerWasp(r));
+        assert_eq!(m.details.len(), DETAILS.len());
+        assert!(m.no_flags_no_warp());
+        assert!(crate::compat::requirements(&m.kind).is_empty());
+    }
+
+    #[test]
+    fn a_bad_number_names_its_line() {
+        let t = mode_text("KW", &WaspRules::default()).replace("push time = 75", "push time = x");
+        let e = parse(&t).unwrap_err();
+        assert!(
+            e.starts_with("line ") && e.contains("push time must be a whole number from 1"),
+            "{e}"
+        );
+        // Not in other modes.
+        assert!(parse("kind = none\npush time = 3").is_err());
+    }
+
+    #[test]
+    fn it_belongs_to_its_map() {
+        let r = WaspRules {
+            map: "a.lvl".into(),
+            map_size: 3,
+            map_check: crc32(b"abc"),
+            ..Default::default()
+        };
+        assert!(r.fits_map("A.LVL", b"abc"));
+        assert!(!r.fits_map("a.lvl", b"abd"));
+        assert!(!r.fits_map("b.lvl", b"abc"));
+    }
+}

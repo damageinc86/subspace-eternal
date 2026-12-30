@@ -9,6 +9,7 @@ use sim::world::World;
 pub struct Runner {
     turf: turf::Runner,
     duel: Option<Duel>,
+    wasp: Option<crate::wasp::game::Wasp>,
     /// Base Duel's stats.
     stats: Option<crate::stats::Recorder>,
 }
@@ -23,12 +24,39 @@ impl Runner {
             turf: turf::Runner::new(mode),
             stats: duel.as_ref().map(|_| crate::stats::Recorder::default()),
             duel,
+            wasp: None,
         }
+    }
+
+    /// The same for an arena on `map`, which Killer Wasp reads its regions
+    /// from.
+    pub fn on_map(mode: &crate::Mode, map: &sim::map::TileMap) -> Runner {
+        Runner {
+            wasp: match &mode.kind {
+                crate::ModeKind::KillerWasp(r) => {
+                    Some(crate::wasp::game::Wasp::new(r.clone(), map))
+                }
+                _ => None,
+            },
+            ..Runner::new(mode)
+        }
+    }
+
+    /// The running Killer Wasp game.
+    pub fn wasp(&self) -> Option<&crate::wasp::game::Wasp> {
+        self.wasp.as_ref()
+    }
+
+    pub fn wasp_mut(&mut self) -> Option<&mut crate::wasp::game::Wasp> {
+        self.wasp.as_mut()
     }
 
     /// Run with this tick's world events (once per world tick, after
     /// `World::step`).
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
+        if let Some(w) = &mut self.wasp {
+            return w.tick(world, name);
+        }
         match &mut self.duel {
             Some(d) => {
                 let out = d.tick(world, name);
@@ -50,6 +78,9 @@ impl Runner {
         text: &str,
         name: &dyn Fn(u16) -> String,
     ) -> Option<Vec<Out>> {
+        if let Some(w) = &mut self.wasp {
+            return w.command(world, player, text, name);
+        }
         self.duel.as_mut()?.command(world, player, text, name)
     }
 

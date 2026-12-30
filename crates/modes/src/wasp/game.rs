@@ -1,0 +1,1280 @@
+//! A Killer Wasp match: who is what, lives, rounds and the three wins.
+
+use super::cargo::{Cargo, CargoNews, Place};
+use super::freighter::{Freighter, FreighterNews, HALF_LONG};
+use super::rules::WaspRules;
+use super::scan::{self, Layout, Upgrade};
+use super::station::{station_centre, upgrade, Gear, StationNews, Stations, REFIT};
+use super::{alive, has, place, team, tile_of, warrior, PIXEL, QUEEN, WORKER};
+use crate::baseduel::GraphicSlot;
+use crate::turf::{Out, SOUND_GOAL, SOUND_INCONCEIVABLE, SOUND_OHHHH, SOUND_VICTORY_BELL};
+use sim::duty::StrikeKind;
+use sim::map::TileMap;
+use sim::remote::Role as Computer;
+use sim::settings::ShipKind;
+use sim::world::{Event, World};
+
+const FIRST_COUNTDOWN: u32 = 1000;
+const NEXT_COUNTDOWN: u32 = 500;
+const RESULT: u32 = 300;
+/// The longest a ship is safe at home after coming back.
+const SAFE: u32 = 500;
+
+pub const TEAMS: [&str; 2] = ["Orange", "Blue"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// Waiting for `.startkw`.
+    #[default]
+    Idle,
+    /// Ticks left; whether it is a match's first round.
+    Countdown(u32, bool),
+    /// Ticks the round has run.
+    Playing(u32),
+    /// Its result shows; ticks left.
+    Between(u32),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    #[default]
+    Worker,
+    Queen,
+    Warrior(Upgrade),
+}
+
+impl Role {
+    fn kind(self) -> ShipKind {
+        match self {
+            Role::Worker => WORKER,
+            Role::Queen => QUEEN,
+            Role::Warrior(u) => warrior(u),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreighterView {
+    pub x: i64,
+    pub y: i64,
+    /// Which of the 40 directions leads to freq 1's finish.
+    pub facing: u8,
+    /// Thousandths of the way from freq 0's finish line to freq 1's.
+    pub along: u32,
+    pub dock: [Option<u16>; 2],
+    /// Each dock's heat, in thousandths.
+    pub heat: [u32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StationView {
+    pub x: i64,
+    pub y: i64,
+    pub owner: Option<u16>,
+    pub sides: [Upgrade; 2],
+    /// Who is inside, and thousandths of his refit.
+    pub inside: Option<(u16, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PodView {
+    Lying(i64, i64),
+    Flying(i64, i64),
+    Carried(u16),
+}
+
+/// Everything a screen shows of the mode. (The shields and strikes are the
+/// world's: `World::duties`.)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub phase: Phase,
+    pub lives: [u32; 2],
+    pub filled: [Vec<bool>; 2],
+    pub rounds: [u32; 2],
+    pub freighter: Option<FreighterView>,
+    pub stations: Vec<StationView>,
+    pub pods: Vec<PodView>,
+    pub roles: Vec<Role>,
+    pub gear: Vec<Gear>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Wasp {
+    rules: WaspRules,
+    /// `None`: the map lacks something.
+    layout: Option<Layout>,
+    /// Where each team's ships come back.
+    homes: [Vec<(i64, i64)>; 2],
+    phase: Phase,
+    lives: [u32; 2],
+    rounds: [u32; 2],
+    cargo: Cargo,
+    stations: Stations,
+    freighter: Freighter,
+    /// By player id.
+    roles: Vec<Role>,
+    gear: Vec<Gear>,
+    teams: Vec<Option<u16>>,
+    safe: Vec<u32>,
+    /// Whose death is counted already.
+    dead: Vec<bool>,
+    queen: [Option<u16>; 2],
+    /// The enemy to practise on (`.kw enemy`).
+    dummy: Option<u16>,
+    /// Where he is to appear.
+    put_dummy: Option<(i64, i64)>,
+    /// What the session log should say.
+    log: Vec<String>,
+}
+
+fn say(text: impl Into<String>) -> Out {
+    Out::Message {
+        text: text.into(),
+        sound: None,
+    }
+}
+fn call(text: impl Into<String>, sound: u8) -> Out {
+    Out::Message {
+        text: text.into(),
+        sound: Some(sound),
+    }
+}
+
+impl Wasp {
+    pub fn new(rules: WaspRules, map: &TileMap) -> Wasp {
+        let layout = scan::scan(map).layout;
+        let homes = match &layout {
+            Some(l) => [0, 1].map(|f| {
+                // Not in or beside a cargo bay.
+                let near = |t: &(i64, i64)| {
+                    l.bays.iter().flatten().any(|b| {
+                        b.iter()
+                            .any(|b| (b.0 - t.0).abs().max((b.1 - t.1).abs()) <= 1)
+                    })
+                };
+                let open: Vec<_> = l.bases[f].iter().copied().filter(|t| !near(t)).collect();
+                let all = if open.is_empty() { &l.bases[f] } else { &open };
+                scan::spread(map, all, 8)
+            }),
+            None => Default::default(),
+        };
+        let mut w = Wasp {
+            lives: [rules.lives; 2],
+            rules,
+            homes,
+            layout,
+            phase: Phase::Idle,
+            rounds: [0, 0],
+            cargo: Cargo::default(),
+            stations: Stations::default(),
+            freighter: Freighter::default(),
+            roles: Vec::new(),
+            gear: Vec::new(),
+            teams: Vec::new(),
+            safe: Vec::new(),
+            dead: Vec::new(),
+            queen: [None, None],
+            dummy: None,
+            put_dummy: None,
+            log: Vec::new(),
+        };
+        w.fresh(map);
+        w
+    }
+
+    /// Cargo, stations and freighter as at the start of a round.
+    fn fresh(&mut self, map: &TileMap) {
+        if let Some(l) = &self.layout {
+            self.cargo = Cargo::new(l, &self.rules, map);
+            self.stations = Stations::new(l);
+            self.freighter = Freighter::new(&l.track);
+        }
+        self.lives = [self.rules.lives; 2];
+        self.gear.fill(Gear::default());
+    }
+
+    pub fn layout(&self) -> Option<&Layout> {
+        self.layout.as_ref()
+    }
+
+    /// Whether a player may take another ship now.
+    pub fn may_change_ship(&self) -> bool {
+        !matches!(self.phase, Phase::Playing(_))
+    }
+
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    pub fn view(&self) -> View {
+        let Some(l) = &self.layout else {
+            return View::default();
+        };
+        let f = &self.freighter;
+        let (x, y) = l.track.at(f.along);
+        let way = (l.track.length - 2 * HALF_LONG).max(1);
+        View {
+            phase: self.phase,
+            lives: self.lives,
+            filled: self.cargo.filled.clone(),
+            rounds: self.rounds,
+            freighter: Some(FreighterView {
+                x,
+                y,
+                facing: l.track.facing(f.along),
+                along: ((f.along - HALF_LONG).clamp(0, way) * 1000 / way) as u32,
+                dock: f.dock,
+                heat: [f.heat(0), f.heat(1)],
+            }),
+            stations: l
+                .stations
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let (x, y) = station_centre(s);
+                    StationView {
+                        x,
+                        y,
+                        owner: self.stations.owner[i],
+                        sides: [s.sides[0].0, s.sides[1].0],
+                        inside: self.stations.inside[i]
+                            .map(|i| (i.player, (REFIT - i.left) * 1000 / REFIT)),
+                    }
+                })
+                .collect(),
+            pods: self
+                .cargo
+                .pods
+                .iter()
+                .filter_map(|p| match p.place {
+                    Place::Lying { x, y } => Some(PodView::Lying(x, y)),
+                    Place::Flying { x, y, .. } => Some(PodView::Flying(x, y)),
+                    Place::Carried(id) => Some(PodView::Carried(id)),
+                    Place::Used(_) => None,
+                })
+                .collect(),
+            roles: self.roles.clone(),
+            gear: self.gear.clone(),
+        }
+    }
+
+    /// The round's running time.
+    pub fn round_clock(&self) -> Option<String> {
+        match self.phase {
+            Phase::Playing(t) => Some(format!("{:02}:{:02}", t / 6000, t / 100 % 60)),
+            _ => None,
+        }
+    }
+
+    pub fn command(
+        &mut self,
+        world: &mut World,
+        player: u16,
+        text: &str,
+        name: &dyn Fn(u16) -> String,
+    ) -> Option<Vec<Out>> {
+        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words[..] {
+            [".startkw"] => Some(self.start_match(world, player, name)),
+            [".kw", ref rest @ ..] if world.role == Computer::Alone => {
+                Some(vec![self.practise(world, player, rest)])
+            }
+            _ => None,
+        }
+    }
+
+    fn start_match(
+        &mut self,
+        world: &mut World,
+        player: u16,
+        name: &dyn Fn(u16) -> String,
+    ) -> Vec<Out> {
+        if self.layout.is_none() {
+            return vec![say("This map isn't ready for Killer Wasp.")];
+        }
+        if self.phase != Phase::Idle {
+            return vec![say("A match is already running.")];
+        }
+        if team(world, 0).is_empty() && team(world, 1).is_empty() {
+            return vec![say("Nobody is on freq 0 or freq 1.")];
+        }
+        self.rounds = [0, 0];
+        self.phase = Phase::Countdown(FIRST_COUNTDOWN, true);
+        self.log.push(format!("match started by {}", name(player)));
+        vec![
+            say(format!(
+                "{} started a Killer Wasp match: first to {} rounds. Ship 9 is the queen.",
+                name(player),
+                self.rules.rounds
+            )),
+            Out::DuelCountdown {
+                slot: GraphicSlot::MatchStartCountdown,
+                seconds: FIRST_COUNTDOWN / 100,
+            },
+        ]
+    }
+
+    /// Trying things out alone.
+    fn practise(&mut self, world: &mut World, me: u16, words: &[&str]) -> Out {
+        const HELP: &str = "To try things alone: .kw queen, worker, laser, mace, sword, speed or \
+                            shield changes you; .kw claim gives your team all stations; .kw pod \
+                            gives you a pod; .kw enemy puts an enemy worker in front of you; \
+                            .kw block lets him dock; .kw clear takes him away.";
+        let [word] = words else { return say(HELP) };
+        if !matches!(self.phase, Phase::Playing(_)) {
+            return say("Type .startkw first and wait for the round to start.");
+        }
+        let f = world.players[me as usize].frequency;
+        if f > 1 || !alive(world, me) {
+            return say("You must be flying for freq 0 or freq 1.");
+        }
+        let i = me as usize;
+        match *word {
+            "queen" | "worker" => {
+                let queen = *word == "queen";
+                self.set_free(world, me);
+                if queen {
+                    if let Some(old) = self.queen[f as usize].filter(|&q| q != me) {
+                        self.roles[old as usize] = Role::Worker;
+                    }
+                    self.queen[f as usize] = Some(me);
+                } else if self.queen[f as usize] == Some(me) {
+                    self.queen[f as usize] = None;
+                }
+                self.roles[i] = if queen { Role::Queen } else { Role::Worker };
+                self.gear[i] = Gear::default();
+                world.refit(me, self.roles[i].kind());
+                say(format!("You are a {word} now."))
+            }
+            "claim" => {
+                self.stations.owner.fill(Some(f));
+                say("All stations are your team's.")
+            }
+            "pod" => {
+                let lying = |p: &&mut super::cargo::Pod| matches!(p.place, Place::Lying { .. });
+                if self.cargo.carried_by(me).is_some() || self.roles[i] != Role::Worker {
+                    return say("Only a worker without a pod can take one.");
+                }
+                match self.cargo.pods.iter_mut().find(lying) {
+                    Some(p) => {
+                        p.place = Place::Carried(me);
+                        say("You have a pod.")
+                    }
+                    None => say("There are no pods left."),
+                }
+            }
+            "enemy" => {
+                self.remove_dummy(world);
+                let s = world.players[i].ship;
+                let id = world.add_player(WORKER, 1 - f);
+                self.dummy = Some(id);
+                let (dx, dy) = sim::trig::scaled(s.direction(), 5 * 16);
+                self.put_dummy = Some((s.x + dx * PIXEL, s.y + dy * PIXEL));
+                say("An enemy worker is in front of you.")
+            }
+            "block" => {
+                let Some(l) = &self.layout else {
+                    return say(HELP);
+                };
+                let h = self.freighter.dock_place(&l.track, 1 - f);
+                if self.dummy.is_none() {
+                    self.dummy = Some(world.add_player(WORKER, 1 - f));
+                }
+                self.put_dummy = Some((h.x, h.y));
+                say("The enemy worker docks. (If nobody pushes, he does.)")
+            }
+            "clear" => {
+                self.remove_dummy(world);
+                say("The enemy is gone.")
+            }
+            w => match Upgrade::from_name(w) {
+                Some(u) => {
+                    if self.roles[i] == Role::Queen {
+                        return say("A queen has no upgrades: type .kw worker first.");
+                    }
+                    self.set_free(world, me);
+                    upgrade(world, me, u, &mut self.gear[i]);
+                    if u.is_weapon() {
+                        self.roles[i] = Role::Warrior(u);
+                    }
+                    say(format!("You have the {w} now."))
+                }
+                None => say(HELP),
+            },
+        }
+    }
+
+    fn set_free(&mut self, world: &mut World, id: u16) {
+        if let Some(d) = world.duty_mut(id) {
+            (d.hold, d.strike) = (None, None);
+        }
+    }
+
+    fn remove_dummy(&mut self, world: &mut World) {
+        if let Some(id) = self.dummy.take() {
+            world.remove_player(id);
+        }
+        self.put_dummy = None;
+    }
+
+    pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
+        let mut out = Vec::new();
+        if self.layout.is_none() {
+            return out;
+        }
+        world.greens = Default::default();
+        self.crew(world, &mut out);
+        match self.phase {
+            Phase::Idle => {}
+            Phase::Countdown(t, first) => {
+                let t = t - 1;
+                if t == 0 {
+                    self.start_round(world, &mut out);
+                } else {
+                    if t.is_multiple_of(100) {
+                        out.push(Out::DuelCountdown {
+                            slot: if first {
+                                GraphicSlot::MatchStartCountdown
+                            } else {
+                                GraphicSlot::NextRoundCountdown
+                            },
+                            seconds: t / 100,
+                        });
+                    }
+                    self.phase = Phase::Countdown(t, first);
+                }
+            }
+            Phase::Between(t) if t <= 1 => {
+                self.phase = Phase::Countdown(NEXT_COUNTDOWN, false);
+                out.push(Out::DuelCountdown {
+                    slot: GraphicSlot::NextRoundCountdown,
+                    seconds: NEXT_COUNTDOWN / 100,
+                });
+            }
+            Phase::Between(t) => self.phase = Phase::Between(t - 1),
+            Phase::Playing(t) => {
+                self.phase = Phase::Playing(t + 1);
+                self.play(world, name, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Everybody has a role, a ship that goes with it, and a home.
+    fn crew(&mut self, world: &mut World, out: &mut Vec<Out>) {
+        let n = world.players.len();
+        self.roles.resize(n, Role::Worker);
+        self.gear.resize(n, Gear::default());
+        self.teams.resize(n, None);
+        self.safe.resize(n, 0);
+        self.dead.resize(n, false);
+        let playing = matches!(self.phase, Phase::Playing(_));
+        for id in 0..n as u16 {
+            let i = id as usize;
+            let p = &world.players[i];
+            let f = (p.frequency < 2 && !p.left && !p.spectating).then_some(p.frequency);
+            // (Another player in the place of one who left has no duty yet.)
+            let new = world.duty(id).is_none();
+            if p.left {
+                world.on_duty(id, false);
+            } else {
+                world.on_duty(id, true);
+            }
+            if self.teams[i] != f || new {
+                // New here, on another team, or gone.
+                self.teams[i] = f;
+                self.roles[i] = Role::Worker;
+                self.gear[i] = Gear::default();
+                for q in &mut self.queen {
+                    if *q == Some(id) {
+                        *q = None;
+                    }
+                }
+            }
+            if let (Some(f), Some(d)) = (f, world.duty_mut(id)) {
+                let homes = &self.homes[f as usize];
+                if !homes.is_empty() {
+                    d.home = Some(homes[i / 2 % homes.len()]);
+                }
+            }
+        }
+        for f in 0..2u16 {
+            let all = team(world, f);
+            if playing {
+                // A round goes on with a queen, if there is anybody.
+                let up: Vec<u16> = all.iter().copied().filter(|&p| alive(world, p)).collect();
+                if self.queen[f as usize].is_none() && all.len() > 1 {
+                    if let Some(&who) = up.get(world.tick as usize % up.len().max(1)) {
+                        self.crown(who, f);
+                        self.gear[who as usize] = Gear::default();
+                        out.push(say(format!("{} has a new queen.", TEAMS[f as usize])));
+                    }
+                }
+            } else {
+                // Between rounds the ship picked decides.
+                let seat = &mut self.queen[f as usize];
+                if seat.is_some_and(|q| world.players[q as usize].kind != QUEEN) {
+                    *seat = None;
+                }
+                for &id in &all {
+                    self.roles[id as usize] = Role::Worker;
+                    if world.players[id as usize].kind != QUEEN {
+                        continue;
+                    }
+                    if self.queen[f as usize].is_none() {
+                        self.queen[f as usize] = Some(id);
+                    } else if self.queen[f as usize] != Some(id) && alive(world, id) {
+                        world.events.push(Event::Notice {
+                            player: id,
+                            text: format!("{} has a queen already.", TEAMS[f as usize]),
+                        });
+                    }
+                }
+                if let Some(q) = self.queen[f as usize] {
+                    self.roles[q as usize] = Role::Queen;
+                }
+            }
+        }
+        for id in 0..n as u16 {
+            let i = id as usize;
+            if !alive(world, id) {
+                self.safe[i] = 0;
+                continue;
+            }
+            let kind = self.roles[i].kind();
+            if world.players[i].kind != kind {
+                world.refit(id, kind);
+            }
+            // Safe at home for a while.
+            if world.duty(id).is_some_and(|d| d.protected) {
+                self.safe[i] += 1;
+                let at = tile_of(place(world, id));
+                let inside = self.teams[i].is_some_and(|f| {
+                    self.layout
+                        .as_ref()
+                        .is_some_and(|l| has(&l.bases[f as usize], at))
+                });
+                if !inside || self.safe[i] >= SAFE {
+                    if let Some(d) = world.duty_mut(id) {
+                        d.protected = false;
+                    }
+                    self.safe[i] = 0;
+                }
+            }
+        }
+        if let (Some(id), Some((x, y))) = (self.dummy, self.put_dummy) {
+            if alive(world, id) {
+                self.put_dummy = None;
+                let s = &mut world.players[id as usize].ship;
+                (s.x, s.y, s.vx, s.vy) = (x, y, 0, 0);
+                if let Some(d) = world.duty_mut(id) {
+                    d.protected = false;
+                }
+            }
+        }
+    }
+
+    fn crown(&mut self, id: u16, f: u16) {
+        self.queen[f as usize] = Some(id);
+        self.roles[id as usize] = Role::Queen;
+    }
+
+    fn start_round(&mut self, world: &mut World, out: &mut Vec<Out>) {
+        self.fresh(&world.map.clone());
+        world.weapons.list.clear();
+        self.phase = Phase::Playing(0);
+        for f in 0..2u16 {
+            let all = team(world, f);
+            if self.queen[f as usize].is_none() && all.len() > 1 {
+                self.crown(all[world.tick as usize % all.len()], f);
+            }
+            for id in all {
+                let i = id as usize;
+                if self.queen[f as usize] != Some(id) {
+                    self.roles[i] = Role::Worker;
+                }
+                self.release(world, id);
+                if alive(world, id) {
+                    world.refit(id, self.roles[i].kind());
+                    if let Some((x, y)) = world.duty(id).and_then(|d| d.home) {
+                        world.warp_to_tile(id, x, y, true);
+                    }
+                    if let Some(d) = world.duty_mut(id) {
+                        d.protected = true;
+                    }
+                }
+            }
+        }
+        let round = self.rounds[0] + self.rounds[1] + 1;
+        self.log.push(format!(
+            "round {round} started, queens {:?}, {} pods",
+            self.queen,
+            self.cargo.pods.len()
+        ));
+        out.push(Out::RoundStarted);
+        out.push(call(format!("Round {round}: go!"), SOUND_GOAL));
+    }
+
+    /// Nothing holds, drives or protects this ship any more.
+    fn release(&self, world: &mut World, id: u16) {
+        if let Some(d) = world.duty_mut(id) {
+            d.clear();
+        }
+    }
+
+    fn play(&mut self, world: &mut World, name: &dyn Fn(u16) -> String, out: &mut Vec<Out>) {
+        let Some(l) = self.layout.clone() else { return };
+        for id in 0..world.players.len() as u16 {
+            let dead = world.players[id as usize].is_dead();
+            if dead && !std::mem::replace(&mut self.dead[id as usize], dead) {
+                self.died(id, name, out);
+            }
+            self.dead[id as usize] = dead;
+        }
+        for e in world.events.clone() {
+            match e {
+                Event::Struck { player, by, kind } => {
+                    self.log.push(format!("{kind:?} of {by} hit {player}"));
+                }
+                Event::ShieldHit { player, by, left } => {
+                    self.log
+                        .push(format!("shield of {player} stopped {by}, {left} left"));
+                }
+                Event::Clash { a, b } => self.log.push(format!("{a} and {b} clashed")),
+                Event::Trigger { player, .. } => self.attack(world, player),
+                _ => {}
+            }
+        }
+        for n in self
+            .stations
+            .tick(world, &l, &mut self.cargo, &mut self.gear)
+        {
+            self.log.push(format!("station {n:?}"));
+            match n {
+                StationNews::Claimed { team, .. } => out.push(say(format!(
+                    "{}'s queen claimed a station.",
+                    TEAMS[team as usize]
+                ))),
+                StationNews::Upgraded { player, upgrade } => {
+                    if upgrade.is_weapon() {
+                        self.roles[player as usize] = Role::Warrior(upgrade);
+                    }
+                    world.events.push(Event::Notice {
+                        player,
+                        text: format!("You have the {} upgrade.", upgrade.name()),
+                    });
+                }
+                StationNews::PutOut(player) => world.events.push(Event::Notice {
+                    player,
+                    text: "The enemy's queen took the station.".into(),
+                }),
+                StationNews::Entered { .. } => {}
+            }
+        }
+        for n in self.cargo.tick(world, &l) {
+            self.log.push(format!("cargo {n:?}"));
+            if let CargoNews::Delivered { player, .. } | CargoNews::ThrownIn { player, .. } = n {
+                let f = world.players[player as usize].frequency as usize;
+                let left = self.cargo.filled[f].iter().filter(|b| !**b).count();
+                if (1..=3).contains(&left) {
+                    out.push(call(
+                        format!("{} has {left} empty bays left!", TEAMS[f]),
+                        SOUND_INCONCEIVABLE,
+                    ));
+                }
+            }
+        }
+        let mut finished = None;
+        let news = self
+            .freighter
+            .tick(world, &l.track, &self.gear, self.rules.push_time);
+        for n in news {
+            self.log.push(format!("freighter {n:?}"));
+            let side = |id: u16| TEAMS[(world.players[id as usize].frequency % 2) as usize];
+            match n {
+                FreighterNews::Blocked(id) => out.push(call(
+                    format!("{} blocks the freighter!", side(id)),
+                    SOUND_OHHHH,
+                )),
+                FreighterNews::Saved(id) => out.push(say(format!(
+                    "{}'s blocker is saved and takes the freighter.",
+                    side(id)
+                ))),
+                FreighterNews::Finished(f) => finished = Some(f),
+                FreighterNews::Docked(_) | FreighterNews::Released(_) | FreighterNews::Burnt(_) => {
+                }
+            }
+        }
+        // Military, then cargo, then the freighter.
+        let full =
+            |f: usize| !self.cargo.filled[f].is_empty() && self.cargo.filled[f].iter().all(|b| *b);
+        let won = if self.lives.contains(&0) {
+            // Both queens gone in one tick: nobody's round.
+            match self.lives {
+                [0, 0] => {
+                    self.nobody(world, out, "Both queens are gone: nobody wins the round.");
+                    return;
+                }
+                [0, _] => Some((1, "killed the queen three times")),
+                _ => Some((0, "killed the queen three times")),
+            }
+        } else if full(0) || full(1) {
+            Some((u16::from(!full(0)), "filled all cargo bays"))
+        } else {
+            finished.map(|f| (f, "brought the freighter home"))
+        };
+        let won = match (won, self.phase) {
+            (None, Phase::Playing(t))
+                if self.rules.time_limit > 0 && t >= self.rules.time_limit * 100 =>
+            {
+                let score = |f: usize| {
+                    let bays = self.cargo.filled[f].iter().filter(|b| **b).count();
+                    (bays, self.lives[f])
+                };
+                match score(0).cmp(&score(1)) {
+                    std::cmp::Ordering::Greater => Some((0, "was ahead when time ran out")),
+                    std::cmp::Ordering::Less => Some((1, "was ahead when time ran out")),
+                    std::cmp::Ordering::Equal => {
+                        self.nobody(world, out, "Time is up: nobody wins the round.");
+                        return;
+                    }
+                }
+            }
+            (w, _) => w,
+        };
+        if let Some((f, how)) = won {
+            let how = match how {
+                "killed the queen three times" if self.rules.lives != 3 => "killed the queen",
+                h => h,
+            };
+            self.win(world, f, how, out);
+        }
+    }
+
+    fn died(&mut self, id: u16, name: &dyn Fn(u16) -> String, out: &mut Vec<Out>) {
+        let i = id as usize;
+        let role = self.roles.get(i).copied().unwrap_or_default();
+        self.log.push(format!("{} ({role:?}) died", name(id)));
+        self.gear[i] = Gear::default();
+        let Some(f) = self.teams[i] else { return };
+        if role == Role::Queen {
+            let lives = &mut self.lives[f as usize];
+            *lives = lives.saturating_sub(1);
+            let left = *lives;
+            if left > 0 {
+                let s = if left == 1 { "life" } else { "lives" };
+                out.push(call(
+                    format!("{}'s queen is down! {left} {s} left.", TEAMS[f as usize]),
+                    SOUND_OHHHH,
+                ));
+            }
+        } else {
+            self.roles[i] = Role::Worker;
+        }
+    }
+
+    /// The fire key of player `id` is down.
+    fn attack(&mut self, world: &mut World, id: u16) {
+        let i = id as usize;
+        let fast = self.gear[i].speed;
+        let pick = |slow: u32, quick: u32| if fast { quick } else { slow };
+        if self.teams[i].is_none() {
+            return;
+        }
+        match self.roles[i] {
+            Role::Worker => {}
+            Role::Queen => {
+                world.strike(id, StrikeKind::Dash, 30);
+            }
+            Role::Warrior(Upgrade::Mace) => {
+                world.strike(id, StrikeKind::Mace, pick(60, 50));
+            }
+            Role::Warrior(Upgrade::Sword) => {
+                world.strike(id, StrikeKind::Sword, pick(40, 30));
+            }
+            Role::Warrior(_) => {
+                world.shoot(id, pick(400, 280));
+            }
+        }
+    }
+
+    fn end_round(&mut self, world: &mut World) {
+        for id in 0..world.players.len() as u16 {
+            self.release(world, id);
+        }
+        self.freighter.dock = [None, None];
+        world.weapons.list.clear();
+        self.gear.fill(Gear::default());
+        for r in &mut self.roles {
+            if let Role::Warrior(_) = r {
+                *r = Role::Worker;
+            }
+        }
+        // The queens keep their ships and seats until they pick another.
+        self.phase = Phase::Between(RESULT);
+    }
+
+    fn nobody(&mut self, world: &mut World, out: &mut Vec<Out>, text: &str) {
+        self.log.push(text.to_owned());
+        self.end_round(world);
+        out.push(call(text, SOUND_OHHHH));
+        out.push(Out::Announce {
+            slot: GraphicSlot::RoundResult,
+            text: "Nobody wins the round".into(),
+        });
+    }
+
+    fn win(&mut self, world: &mut World, f: u16, how: &str, out: &mut Vec<Out>) {
+        let t = TEAMS[f as usize];
+        self.end_round(world);
+        self.rounds[f as usize] += 1;
+        let [a, b] = self.rounds;
+        self.log.push(format!("{t} {how}; rounds {a} - {b}"));
+        let over = self.rounds[f as usize] >= self.rules.rounds;
+        out.push(Out::RoundWon { team: f });
+        out.push(call(
+            format!("{t} {how} and wins the round. {a} - {b}"),
+            if over { SOUND_VICTORY_BELL } else { SOUND_GOAL },
+        ));
+        if over {
+            self.phase = Phase::Idle;
+            out.push(Out::MatchWon { team: f });
+            out.push(say(format!(
+                "{t} wins the match! Type .startkw for another."
+            )));
+            out.push(Out::Announce {
+                slot: GraphicSlot::MatchVictory,
+                text: format!("{t} wins the match!"),
+            });
+        } else {
+            out.push(Out::Announce {
+                slot: GraphicSlot::RoundResult,
+                text: format!("{t} wins the round!"),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{arena, put, step};
+    use super::*;
+
+    struct Test {
+        w: World,
+        g: Wasp,
+        out: Vec<Out>,
+    }
+    fn name(id: u16) -> String {
+        format!("P{id}")
+    }
+    /// Queens 0 and 1, workers 2 and 3; even ids for team 0.
+    fn begin() -> Test {
+        begin_with(WaspRules::default(), &[QUEEN, QUEEN, WORKER, WORKER])
+    }
+    fn begin_with(r: WaspRules, kinds: &[ShipKind]) -> Test {
+        let at: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, &k)| (i as u16 % 2, k, 50 + 4 * i as i64, 120))
+            .collect();
+        let (mut w, _) = arena(&at);
+        w.arena.ship_count = 9;
+        let g = Wasp::new(r, &w.map);
+        Test {
+            w,
+            g,
+            out: Vec::new(),
+        }
+    }
+    impl Test {
+        fn run(&mut self, n: u32, keys: &[u16]) {
+            for _ in 0..n {
+                step(&mut self.w, keys);
+                self.out.extend(self.g.tick(&mut self.w, &name));
+            }
+        }
+        fn type_(&mut self, id: u16, text: &str) -> Option<String> {
+            let out = self.g.command(&mut self.w, id, text, &name)?;
+            match &out[0] {
+                Out::Message { text, .. } => Some(text.clone()),
+                o => panic!("{o:?}"),
+            }
+        }
+        /// Into the first round.
+        fn go(&mut self) {
+            self.type_(0, ".startkw").unwrap();
+            self.run(1000, &[]);
+            assert_eq!(self.g.phase, Phase::Playing(0));
+            self.out.clear();
+        }
+        fn said(&self, text: &str) -> bool {
+            self.out
+                .iter()
+                .any(|o| matches!(o, Out::Message { text: t, .. } if t.contains(text)))
+        }
+        fn kind(&self, id: u16) -> ShipKind {
+            self.w.players[id as usize].kind
+        }
+    }
+
+    #[test]
+    fn startkw_begins_after_ten_seconds() {
+        let mut t = begin();
+        assert!(t.type_(0, ".startkwx").is_none());
+        assert!(t.type_(0, " .StartKW ").unwrap().starts_with("P0 started"));
+        assert_eq!(
+            t.type_(0, ".startkw").unwrap(),
+            "A match is already running."
+        );
+        t.run(999, &[]);
+        assert_eq!(t.g.phase, Phase::Countdown(1, true));
+        let counts: Vec<u32> = t
+            .out
+            .iter()
+            .filter_map(|o| match o {
+                Out::DuelCountdown { seconds, .. } => Some(*seconds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, (1..=9).rev().collect::<Vec<_>>());
+        t.run(1, &[]);
+        assert_eq!(t.g.phase, Phase::Playing(0));
+        // Everybody at home, in the ship that goes with him, safe there.
+        for id in 0..4u16 {
+            let l = t.g.layout().unwrap();
+            assert!(has(&l.bases[id as usize % 2], tile_of(place(&t.w, id))));
+            assert_eq!(t.kind(id), if id < 2 { QUEEN } else { WORKER });
+            assert!(t.w.duty(id).unwrap().protected);
+        }
+    }
+
+    #[test]
+    fn one_team_alone_may_start_and_a_bad_map_may_not() {
+        let mut t = begin_with(WaspRules::default(), &[WORKER]);
+        t.go();
+        assert_eq!(t.g.queen, [None, None]);
+        let mut t = begin();
+        t.g = Wasp::new(WaspRules::default(), &TileMap::empty());
+        assert_eq!(
+            t.type_(0, ".startkw").unwrap(),
+            "This map isn't ready for Killer Wasp."
+        );
+        t.run(10, &[]);
+    }
+
+    #[test]
+    fn three_queen_deaths_win() {
+        let mut t = begin();
+        t.go();
+        for left in [2, 1] {
+            t.w.kill(1, 0);
+            t.run(1, &[]);
+            assert_eq!(t.g.lives, [3, left]);
+            assert!(t.said("Blue's queen is down!"));
+            let wait = t.w.arena.enter_delay as u32 + 80;
+            t.run(wait, &[]);
+            assert!(alive(&t.w, 1));
+            assert_eq!(t.kind(1), QUEEN);
+        }
+        t.w.kill(1, 0);
+        t.run(1, &[]);
+        assert!(t.said("Orange killed the queen three times and wins the round. 1 - 0"));
+        assert!(t.out.contains(&Out::RoundWon { team: 0 }));
+        // A worker's death costs nothing.
+        t.run(900, &[]);
+        t.w.kill(3, 0);
+        t.run(1, &[]);
+        assert_eq!(t.g.lives, [3, 3]);
+    }
+
+    #[test]
+    fn all_bays_full_win_and_the_finish_line_wins() {
+        let mut t = begin();
+        t.go();
+        t.g.cargo.filled[1] = vec![true; 12];
+        t.run(1, &[]);
+        assert!(t.said("Blue filled all cargo bays"));
+        let mut t = begin();
+        t.go();
+        let l = t.g.layout().unwrap().clone();
+        t.g.freighter.along = HALF_LONG + 500;
+        let h = t.g.freighter.dock_place(&l.track, 0);
+        let s = &mut t.w.players[2].ship;
+        (s.x, s.y) = (h.x, h.y);
+        t.run(20, &[]);
+        assert!(t.said("Orange brought the freighter home"), "{:?}", t.out);
+    }
+
+    #[test]
+    fn at_once_military_then_cargo_then_freighter() {
+        let mut t = begin();
+        t.go();
+        t.g.lives = [3, 1];
+        t.g.cargo.filled[1] = vec![true; 12];
+        t.w.kill(1, 0);
+        t.run(1, &[]);
+        assert_eq!(t.g.rounds, [1, 0]);
+        let mut t = begin();
+        t.go();
+        t.g.lives = [1, 1];
+        t.w.kill(1, 0);
+        t.w.kill(0, 1);
+        t.run(1, &[]);
+        assert_eq!(t.g.rounds, [0, 0]);
+        assert!(t.said("Both queens are gone"));
+        assert!(matches!(t.g.phase, Phase::Between(_)));
+    }
+
+    #[test]
+    fn the_queen_is_who_flies_the_nightwasp() {
+        let mut t = begin();
+        t.w.refit(2, QUEEN);
+        step(&mut t.w, &[]);
+        t.g.tick(&mut t.w, &name);
+        assert_eq!((t.kind(0), t.kind(2)), (QUEEN, WORKER));
+        assert!(t.w.events.contains(&Event::Notice {
+            player: 2,
+            text: "Orange has a queen already.".into()
+        }));
+        // She takes another ship: the seat is free.
+        t.w.change_ship(0, ShipKind::Shark);
+        t.run(3, &[]);
+        assert_eq!(t.kind(0), WORKER);
+        t.w.change_ship(2, QUEEN);
+        t.run(3, &[]);
+        assert_eq!((t.g.queen[0], t.kind(2)), (Some(2), QUEEN));
+        // Nobody wants to be: the round appoints one.
+        t.w.change_ship(2, WORKER);
+        t.go();
+        let q = t.g.queen[0].unwrap();
+        assert_eq!(t.kind(q), QUEEN);
+    }
+
+    #[test]
+    fn in_a_round_nobody_changes_role() {
+        let mut t = begin();
+        assert!(t.g.may_change_ship());
+        t.go();
+        assert!(!t.g.may_change_ship());
+        t.w.change_ship(2, QUEEN);
+        t.run(3, &[]);
+        assert_eq!(t.kind(2), WORKER);
+        // The queen leaves: another takes over, the lives stay.
+        t.g.lives[0] = 2;
+        t.w.remove_player(0);
+        let id = t.w.add_player(WORKER, 0);
+        assert_eq!(id, 0);
+        t.run(3, &[]);
+        assert!(t.said("Orange has a new queen."));
+        assert_eq!(t.g.lives[0], 2);
+        assert_eq!(t.kind(t.g.queen[0].unwrap()), QUEEN);
+    }
+
+    #[test]
+    fn the_dead_come_back_in_their_base_as_workers() {
+        let mut t = begin();
+        t.go();
+        assert_eq!(t.type_(2, ".kw sword").unwrap(), "You have the sword now.");
+        t.type_(2, ".kw speed");
+        t.type_(2, ".kw shield");
+        assert_eq!(t.kind(2), ShipKind::Warbird);
+        t.w.kill(2, 1);
+        let wait = t.w.arena.enter_delay as u32 + 80;
+        t.run(wait, &[]);
+        assert!(alive(&t.w, 2));
+        assert_eq!((t.kind(2), t.g.gear[2]), (WORKER, Gear::default()));
+        assert_eq!(t.w.duty(2).unwrap().shield, 0);
+        // Safe at home, not outside, and not for ever.
+        assert!(t.w.duty(2).unwrap().protected);
+        put(&mut t.w, 2, (50, 100));
+        t.run(1, &[]);
+        assert!(!t.w.duty(2).unwrap().protected);
+        t.w.kill(2, 1);
+        t.run(wait + 500, &[]);
+        assert!(alive(&t.w, 2) && !t.w.duty(2).unwrap().protected);
+    }
+
+    #[test]
+    fn a_new_round_starts_clean() {
+        let mut t = begin();
+        t.go();
+        // One docked, one in a station, one dead, a dash on.
+        let l = t.g.layout().unwrap().clone();
+        let h = t.g.freighter.dock_place(&l.track, 0);
+        let s = &mut t.w.players[2].ship;
+        (s.x, s.y) = (h.x, h.y);
+        t.type_(3, ".kw claim");
+        t.type_(3, ".kw pod");
+        put(&mut t.w, 3, l.stations[0].sides[0].1[4]);
+        t.run(5, &[0]);
+        assert!(t.g.freighter.dock[0].is_some() && t.g.stations.inside[0].is_some());
+        t.w.kill(1, 0);
+        t.g.lives[1] = 1;
+        t.run(1, &[]);
+        assert_eq!(t.g.rounds, [1, 0]);
+        for id in 0..4 {
+            let d = t.w.duty(id).unwrap();
+            assert!(d.hold.is_none() && d.strike.is_none());
+        }
+        t.run(300 + 500, &[]);
+        assert_eq!(t.g.phase, Phase::Playing(0));
+        let v = t.g.view();
+        assert_eq!((v.lives, v.pods.len()), ([3, 3], 48));
+        assert_eq!(v.freighter.unwrap().along, 500);
+        assert!(v
+            .stations
+            .iter()
+            .all(|s| s.owner.is_none() && s.inside.is_none()));
+        assert_eq!(v.filled[0], vec![false; 12]);
+    }
+
+    #[test]
+    fn three_rounds_win_the_match_then_idle() {
+        let mut t = begin();
+        t.go();
+        for n in 1..=3 {
+            t.g.cargo.filled[1] = vec![true; 12];
+            t.run(1, &[]);
+            assert_eq!(t.g.rounds, [0, n]);
+            if n < 3 {
+                t.run(800, &[]);
+            }
+        }
+        assert_eq!(t.g.phase, Phase::Idle);
+        assert!(t.out.contains(&Out::MatchWon { team: 1 }));
+        assert!(t.type_(0, ".startkw").unwrap().contains("started"));
+        assert_eq!(t.g.rounds, [0, 0]);
+    }
+
+    #[test]
+    fn weapons_fire_at_their_own_rate() {
+        // How many attacks in 1,000 ticks with the key held.
+        let count = |words: &[&str]| {
+            let mut t = begin_with(WaspRules::default(), &[WORKER]);
+            t.w.ships[ShipKind::Lancaster.index()].weapons.initial_guns = 1;
+            t.w.ships[ShipKind::Lancaster.index()].weapons.max_guns = 1;
+            t.go();
+            for w in words {
+                t.type_(0, &format!(".kw {w}")).unwrap();
+            }
+            let (mut n, mut before) = (0, false);
+            for _ in 0..1000 {
+                t.run(1, &[0]);
+                n +=
+                    t.w.events
+                        .iter()
+                        .filter(|e| matches!(e, Event::Fired { .. }))
+                        .count();
+                let s = t.w.duty(0).unwrap().strike.as_ref().map(|s| s.age);
+                n += usize::from(s == Some(0) && !before);
+                before = s == Some(0);
+            }
+            n
+        };
+        assert_eq!(count(&["laser"]), 3);
+        assert_eq!(count(&["speed", "laser"]), 4);
+        assert_eq!(count(&["sword"]), 25);
+        assert_eq!(count(&["speed", "sword"]), 34);
+        assert_eq!(count(&["mace"]), 17);
+        assert_eq!(count(&["queen"]), 34);
+        assert_eq!(count(&["worker"]), 0);
+    }
+
+    #[test]
+    fn practising_alone() {
+        let mut t = begin_with(WaspRules::default(), &[WORKER]);
+        assert!(t
+            .type_(0, ".kw sword")
+            .unwrap()
+            .starts_with("Type .startkw"));
+        t.go();
+        assert!(t.type_(0, ".kw").unwrap().starts_with("To try things"));
+        assert!(t
+            .type_(0, ".kw banana")
+            .unwrap()
+            .starts_with("To try things"));
+        t.type_(0, ".kw pod");
+        t.run(1, &[]);
+        assert!(t.g.view().pods.contains(&PodView::Carried(0)));
+        t.type_(0, ".kw claim");
+        assert!(t.g.view().stations.iter().all(|s| s.owner == Some(0)));
+        // An enemy in front, killed with the sword.
+        put(&mut t.w, 0, (50, 100));
+        t.run(1, &[]);
+        t.type_(0, ".kw enemy");
+        t.run(4, &[]);
+        let id = t.g.dummy.unwrap();
+        let far = (place(&t.w, 0).1 - place(&t.w, id).1) / 1000;
+        assert!((79..=81).contains(&far), "{far}");
+        t.type_(0, ".kw sword");
+        put(&mut t.w, id, (50, 97));
+        t.run(45, &[0]);
+        assert!(t.w.players[id as usize].is_dead());
+        t.type_(0, ".kw clear");
+        t.run(2, &[]);
+        assert!(t.w.players[id as usize].left);
+        // Blocked by him.
+        t.type_(0, ".kw worker");
+        let l = t.g.layout().unwrap().clone();
+        let h = t.g.freighter.dock_place(&l.track, 0);
+        let s = &mut t.w.players[0].ship;
+        (s.x, s.y, s.vx, s.vy) = (h.x, h.y, 0, 0);
+        t.run(5, &[]);
+        t.type_(0, ".kw block");
+        t.run(10, &[]);
+        assert!(
+            t.g.view().freighter.unwrap().heat[1] > 0,
+            "{:?}",
+            t.g.freighter
+        );
+        t.run(460, &[]);
+        assert!(t.said("blocks the freighter"));
+        // Not in a zone with others.
+        t.w.role = Computer::Host;
+        assert!(t.type_(0, ".kw sword").is_none());
+    }
+
+    #[test]
+    fn a_time_limit_decides_by_what_was_done() {
+        let r = WaspRules {
+            time_limit: 2,
+            ..Default::default()
+        };
+        let mut t = begin_with(r, &[QUEEN, QUEEN]);
+        t.go();
+        t.g.cargo.filled[1][3] = true;
+        t.run(200, &[]);
+        assert!(t.said("Blue was ahead when time ran out"));
+        t.run(800 + 200, &[]);
+        assert!(t.said("Time is up: nobody wins the round."));
+    }
+
+    #[test]
+    fn the_same_keys_give_the_same_match() {
+        let play = || {
+            let mut t = begin();
+            t.go();
+            for n in 0..15_000u32 {
+                let input: Vec<sim::ship::Input> = (0..4u32)
+                    .map(|i| sim::ship::Input {
+                        forward: (n / 40 + i) % 5 != 0,
+                        left: (n / 60 + i * 7) % 3 == 0,
+                        right: (n / 90 + i) % 4 == 0,
+                        bullet: (n / 20 + i) % 3 == 0,
+                        ..sim::ship::Input::NONE
+                    })
+                    .collect();
+                t.w.step(&input);
+                t.out.extend(t.g.tick(&mut t.w, &name));
+            }
+            (t.g.view(), t.w.players, t.out)
+        };
+        let (a, b) = (play(), play());
+        assert_eq!(a.0, b.0);
+        assert!(a == b);
+        // And something happened.
+        assert!(a.0.pods.len() < 48 || a.0.stations.iter().any(|s| s.owner.is_some()));
+    }
+}

@@ -60,11 +60,20 @@ const SHOT_OPEN: u32 = 20;
 pub struct Strike {
     pub kind: StrikeKind,
     pub age: u32,
+    /// Ticks it lasts: the usual, or less for who strikes faster.
+    pub long: u32,
     /// The dash's direction, and the speed the ship had before it.
     pub direction: u8,
     before: (i64, i64),
     /// Whom it has hit already.
     hit: Vec<u16>,
+}
+
+impl Strike {
+    /// Where the blade is now ([`blade`]).
+    pub fn blade(&self) -> (i64, i64) {
+        blade(self.age * StrikeKind::Sword.ticks() / self.long.max(1))
+    }
 }
 
 /// What a game mode decided for one ship.
@@ -116,6 +125,17 @@ pub fn in_front(direction: u32, dx: i64, dy: i64) -> bool {
     dot > 0 && 4 * dot * dot >= i128::from(hx * hx + hy * hy) * i128::from(dx * dx + dy * dy)
 }
 
+impl Duty {
+    /// Nothing holds, protects or drives the ship any more; its home stays.
+    pub fn clear(&mut self) {
+        *self = Duty {
+            home: self.home,
+            down: self.down,
+            ..Duty::default()
+        };
+    }
+}
+
 impl World {
     /// Take player `id` in hand, or let him go for good.
     pub fn on_duty(&mut self, id: u16, on: bool) {
@@ -146,11 +166,7 @@ impl World {
     /// He left, died, or took another ship: nothing holds on to him.
     pub(crate) fn duty_over(&mut self, id: u16) {
         if let Some(d) = self.duty_mut(id) {
-            *d = Duty {
-                home: d.home,
-                down: d.down,
-                ..Duty::default()
-            };
+            d.clear();
         }
     }
 
@@ -177,14 +193,20 @@ impl World {
         let Some(d) = self.duty_mut(id) else {
             return false;
         };
-        if !fit || d.ready_in > 0 || d.strike.is_some() || d.hold.is_some() {
+        let busy = d.strike.as_ref().is_some_and(|s| s.age < s.long);
+        if !fit || d.ready_in > 0 || busy || d.hold.is_some() {
             return false;
         }
+        let long = match ready_in {
+            0 => kind.ticks(),
+            n => kind.ticks().min(n),
+        };
         d.ready_in = ready_in;
-        d.open = kind.ticks();
+        d.open = long;
         d.strike = Some(Strike {
             kind,
             age: 0,
+            long,
             direction,
             before,
             hit: Vec::new(),
@@ -221,7 +243,7 @@ impl World {
             if let Some(s) = &mut d.strike {
                 s.age += 1;
                 let dash = s.kind == StrikeKind::Dash;
-                if s.age > s.kind.ticks() {
+                if s.age > s.long {
                     if dash {
                         (p.ship.vx, p.ship.vy) = s.before;
                     }
@@ -300,7 +322,7 @@ impl World {
             StrikeKind::Dash => radius(p) + radius(q),
             StrikeKind::Mace => radius(p) + radius(q) + MACE_REACH * UNITS_PER_PIXEL,
             StrikeKind::Sword => {
-                let (long, degrees) = blade(s.age);
+                let (long, degrees) = s.blade();
                 let angle = (i64::from(p.ship.direction()) * 9 + degrees) * ANGLE_PER_DEGREE;
                 let (bx, by) = scaled_angle(angle, BLADE * UNITS_PER_PIXEL * long / 1000);
                 // The point of the blade nearest the other ship.

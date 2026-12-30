@@ -37,6 +37,8 @@ pub enum ModeKind {
     Turf(TurfRules),
     /// Base Duel, built from one map's regions (`baseduel`).
     BaseDuel(baseduel::BaseDuelRules),
+    /// Killer Wasp, built from one map's regions (`wasp`).
+    KillerWasp(wasp::rules::WaspRules),
 }
 
 impl ModeKind {
@@ -45,6 +47,13 @@ impl ModeKind {
         use baseduel::GraphicSlot::*;
         let mut slots = match self {
             Self::BaseDuel(_) => return baseduel::graphic_slots(),
+            Self::KillerWasp(_) => vec![
+                MatchStartCountdown,
+                NextRoundCountdown,
+                RoundStarted,
+                RoundResult,
+                MatchVictory,
+            ],
             Self::Turf(rules) => {
                 let mut slots = vec![RoundStarted, RoundResult, FlagClaimed];
                 if rules.countdown > 0
@@ -74,6 +83,7 @@ impl ModeKind {
             ModeKind::TurfFlags => "Turf flags (FlagMode 2)",
             ModeKind::Turf(_) => "Turf rounds (FlagMode 2)",
             ModeKind::BaseDuel(_) => "Base Duel (built from a map)",
+            ModeKind::KillerWasp(_) => "Killer Wasp (built from a map)",
         }
     }
 }
@@ -310,9 +320,9 @@ impl Mode {
 
     /// Whether the mode turns the flag game off whatever the settings say,
     /// and warping to a random spot (Warp key, Warp prize): Base Duel
-    /// (owner, 2026-12-10).
+    /// (owner, 2026-12-10), and Killer Wasp.
     pub fn no_flags_no_warp(&self) -> bool {
-        matches!(self.kind, ModeKind::BaseDuel(_))
+        matches!(self.kind, ModeKind::BaseDuel(_) | ModeKind::KillerWasp(_))
     }
 
     /// Whether the mode needs static flags on the map.
@@ -340,6 +350,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     let mut bd_settings_folder = None;
     let mut bd_settings = None;
     let mut bases = Vec::new();
+    // Killer Wasp: its numbers, and the first line that has one.
+    let mut wasp = wasp::rules::WaspRules::default();
+    let mut wasp_line = None;
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim_start_matches('\u{feff}').trim();
         let err = |m: &str| format!("line {}: {m}", n + 1);
@@ -382,21 +395,18 @@ pub fn parse(text: &str) -> Result<Mode, String> {
         match key.as_str() {
             "name" => name = Some(value.to_owned()),
             "graphics" => graphics = (!value.is_empty()).then(|| value.to_ascii_lowercase()),
-            "kind" => {
-                kind = Some(match value.to_ascii_lowercase().as_str() {
-                    "none" => "none",
-                    "carry" => "carry",
-                    "warzone" => "warzone",
-                    "turf flags" => "turf flags",
-                    "turf" => "turf",
-                    "base duel" => "base duel",
-                    _ => {
-                        return Err(err(
-                            "kind must be none, carry, warzone, turf flags, turf or base duel",
-                        ))
-                    }
-                })
-            }
+            "kind" => kind = Some(match value.to_ascii_lowercase().as_str() {
+                "none" => "none",
+                "carry" => "carry",
+                "warzone" => "warzone",
+                "turf flags" => "turf flags",
+                "turf" => "turf",
+                "base duel" => "base duel",
+                "killer wasp" => "killer wasp",
+                _ => return Err(err(
+                    "kind must be none, carry, warzone, turf flags, turf, base duel or killer wasp",
+                )),
+            }),
             "map" => bd_map = Some(value.to_owned()),
             "map folder" => bd_map_folder = Some(value.to_owned()),
             "settings folder" => bd_settings_folder = Some(value.to_owned()),
@@ -453,10 +463,29 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                 list.retain(|s| s.0 != freq);
                 list.push((freq, x, y));
             }
-            _ => return Err(err(&format!("unknown setting \"{key}\""))),
+            k => match wasp.set(k, value) {
+                Some(done) => {
+                    done.map_err(|e| err(&e))?;
+                    wasp_line.get_or_insert(err(&format!("unknown setting \"{key}\"")));
+                }
+                None => return Err(err(&format!("unknown setting \"{key}\""))),
+            },
         }
     }
+    if let (Some(e), false) = (wasp_line, kind == Some("killer wasp")) {
+        return Err(e);
+    }
     let kind = match kind {
+        Some("killer wasp") => ModeKind::KillerWasp(wasp::rules::WaspRules {
+            map: bd_map
+                .ok_or("missing \"map = ...\" (the map this Killer Wasp mode was built for)")?,
+            map_size: bd_size.ok_or("missing \"map size = ...\"")?,
+            map_check: bd_check.ok_or("missing \"map check = ...\"")?,
+            map_folder: bd_map_folder,
+            settings_folder: bd_settings_folder,
+            settings_file: bd_settings,
+            ..wasp
+        }),
         Some("turf") => ModeKind::Turf(turf),
         Some("carry") => ModeKind::Carry,
         Some("warzone") => ModeKind::Warzone,
@@ -604,7 +633,7 @@ mod tests {
         );
         assert_eq!(
             parse("kind = racing\n"),
-            Err("line 1: kind must be none, carry, warzone, turf flags, turf or base duel".into())
+            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel or killer wasp".into())
         );
         assert!(
             !parse("kind = turf flags\n").unwrap().needs_flags(),
