@@ -46,8 +46,19 @@ impl StrikeKind {
     }
 }
 
-/// The dash: 9 tiles in 30 ticks (units per tick, which is also the speed).
-pub const DASH_SPEED: i64 = 9 * UNITS_PER_TILE / 30;
+/// The dash: this far in 30 ticks, the last of them slower and slower.
+const DASH_LONG: i64 = 9 * UNITS_PER_TILE;
+const DASH_EASE: i64 = 10;
+
+/// The dash's speed at `age` (from 1), if it ends with `out`: even, then
+/// down to `out` in equal steps, and always `DASH_LONG` in total.
+fn dash_speed(age: u32, out: i64) -> i64 {
+    let (long, ease) = (i64::from(StrikeKind::Dash.ticks()), DASH_EASE);
+    // long * v - (v - out) * (1 + 2 + ... + ease) / ease = DASH_LONG
+    let v = (2 * DASH_LONG - out * (ease + 1)) / (2 * long - ease - 1);
+    let k = (i64::from(age) - (long - ease)).max(0);
+    v - (v - out) * k / ease
+}
 /// The beam: ticks in which it kills (then it only fades), and half its
 /// width in pixels.
 pub const BEAM_KILLS: u32 = 12;
@@ -70,9 +81,9 @@ pub struct Strike {
     pub age: u32,
     /// Ticks it lasts: the usual, or less for who strikes faster.
     pub long: u32,
-    /// The dash's direction, and the speed the ship had before it.
+    /// The dash's direction, and the speed she glides on with after it.
     pub direction: u8,
-    before: (i64, i64),
+    out: i64,
     /// The beam's start and end.
     pub beam: Option<[(i64, i64); 2]>,
     /// Whom it has hit already.
@@ -208,7 +219,12 @@ impl World {
         let Some(p) = self.players.get(id as usize) else {
             return false;
         };
-        let (direction, before) = (p.ship.direction() as u8, (p.ship.vx, p.ship.vy));
+        let direction = p.ship.direction() as u8;
+        // After a dash she keeps what she flew forward before it, half her
+        // top speed at least; never what she drifted aside or backwards.
+        let (hx, hy) = scaled(u32::from(direction), 1000);
+        let top = i64::from(p.ship.speed);
+        let out = ((p.ship.vx * hx + p.ship.vy * hy) / 1000).clamp(top / 2, top);
         let through = self.duty(id).is_some_and(|d| d.through);
         let beam = (kind == StrikeKind::Laser).then(|| self.beam(id as usize, through));
         let fit = p.in_game && !p.is_dead();
@@ -230,7 +246,7 @@ impl World {
             age: 0,
             long,
             direction,
-            before,
+            out,
             beam,
             hit: Vec::new(),
         });
@@ -304,14 +320,12 @@ impl World {
                 s.age += 1;
                 let dash = s.kind == StrikeKind::Dash;
                 if s.age > s.long {
-                    if dash {
-                        (p.ship.vx, p.ship.vy) = s.before;
-                    }
                     d.strike = None;
                 } else if dash {
+                    let speed = dash_speed(s.age, s.out);
                     let slowed = match d.thick {
-                        0 => DASH_SPEED,
-                        n => DASH_SPEED * i64::from(n) / 100,
+                        0 => speed,
+                        n => speed * i64::from(n) / 100,
                     };
                     (p.ship.vx, p.ship.vy) = scaled(u32::from(s.direction), slowed);
                 }
@@ -483,12 +497,13 @@ impl World {
         ship.vy += scale_to(dy, sq, PUSH);
     }
 
+    /// Something stops a strike short. Whoever dashed stands still then.
     fn end_strike(&mut self, i: usize) {
         if let Some(d) = self.duties[i].as_mut() {
             if let Some(s) = d.strike.take() {
                 if s.kind == StrikeKind::Dash {
                     let ship = &mut self.players[i].ship;
-                    (ship.vx, ship.vy) = s.before;
+                    (ship.vx, ship.vy) = (0, 0);
                 }
             }
         }
@@ -512,8 +527,6 @@ impl World {
                     .is_some_and(|d| matches!(&d.strike, Some(s) if s.kind == StrikeKind::Dash))
             {
                 self.end_strike(i);
-                let ship = &mut self.players[i].ship;
-                (ship.vx, ship.vy) = (0, 0);
             }
         }
         let mut hits = Vec::new();
@@ -886,11 +899,54 @@ mod tests {
             by: 0,
             kind: StrikeKind::Dash
         }));
-        assert_eq!((w.players[0].ship.vx, w.players[0].ship.vy), (40, 0));
+        // Out of it she glides on, and doesn't drift aside.
+        let (s, half) = (w.players[0].ship, i64::from(w.players[0].ship.speed) / 2);
+        assert!(
+            s.vx == 0 && (-half - 5..=-half + 5).contains(&s.vy),
+            "{}",
+            s.vy
+        );
         // Ready again after 35.
         assert!(!w.strike(0, StrikeKind::Dash, 30));
         run(&mut w, 4);
         assert!(w.strike(0, StrikeKind::Dash, 30));
+    }
+
+    /// Owner, 2026-12-30: "sometimes ... at the end i get sent backwards
+    /// without flying in reverse". She got her old speed back, whatever way
+    /// that was.
+    #[test]
+    fn a_dash_never_ends_backwards_or_sideways_nor_with_a_jolt() {
+        for (vx, vy) in [(0, 0), (0, 2000), (0, -2000), (2000, 0), (-1500, 1500)] {
+            let mut w = world(&[(0, 512, 512)]);
+            let top = i64::from(w.players[0].ship.speed);
+            (w.players[0].ship.vx, w.players[0].ship.vy) = (vx, vy);
+            let y = w.players[0].ship.y;
+            assert!(w.strike(0, StrikeKind::Dash, 30));
+            let mut speeds = Vec::new();
+            let mut at = y;
+            for _ in 0..40 {
+                w.step(&[]);
+                let now = w.players[0].ship.y;
+                speeds.push(at - now);
+                at = now;
+            }
+            let s = &w.players[0].ship;
+            assert!(s.vx.abs() < 5, "{vx},{vy}: {}", s.vx);
+            assert!(
+                (top / 2 - 5..=top).contains(&-s.vy),
+                "{vx},{vy}: {} of {top}",
+                -s.vy
+            );
+            // Always forward, and it slows down bit by bit.
+            assert!(speeds.iter().all(|&v| v > 0), "{speeds:?}");
+            assert!(
+                speeds.windows(2).all(|p| (p[0] - p[1]).abs() < 700),
+                "{speeds:?}"
+            );
+            let gone: i64 = speeds[..30].iter().sum();
+            assert!((142_000..=146_000).contains(&gone), "{gone}");
+        }
     }
 
     #[test]

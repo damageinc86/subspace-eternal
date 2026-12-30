@@ -355,3 +355,10 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - The freighter's lights run seven times slower, its radar a little slower.
 - **Touching an empty bay with a pod places it, in either hive** (owner): as in the own hive before, now in the enemy's too, where it counts for them, as a thrown
   one does. Throwing and bouncing them in from afar is the quick way, flying in the sure one.
+
+## 18. How the dash ends (owner's report, 2026-12-30: thrown backwards or sideways after a dash)
+
+- She used to get back the speed she had before the dash, whatever way that was. Now a dash always ends **forward**: she glides on at what she flew forward
+  before it, at least half and at most all of her top speed. Drift aside or backwards is gone [call].
+- Nine tiles in 0.3 seconds as before; the last tenth of a second slows down evenly, so there is no jolt.
+- A wall, a shield or a clash ends it at once: she stands still there, and shield and clash push her away.
