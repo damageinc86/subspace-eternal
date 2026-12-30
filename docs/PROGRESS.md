@@ -2437,3 +2437,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - A dash into a wall bounces off softly, along a wall it slides (his wish).
 - Speed upgrade +2.5%, a real mace with a slower swing (picture only), our own sound when a round begins (metal guitar on the note of the original shout, a dive at the end).
 - Round start sound: **chosen**, the AdLib one like Raptor's time (`scripts/make_round_start_opl.py`).
+- The bell at the end of a Killer Wasp match echoes away.

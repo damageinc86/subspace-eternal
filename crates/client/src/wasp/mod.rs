@@ -31,6 +31,21 @@ fn faded(c: Color, a: f32) -> Color {
     Color { a: c.a * a, ..c }
 }
 
+/// The bell at a match's end echoes away (owner, 2026-12-30): it rings this
+/// often again, each time softer. (The bell itself comes with the message.)
+const ECHOES: u32 = 5;
+
+/// How loud echo `n` is, once it is time for it.
+fn echo(ticks: u64, n: u32) -> Option<f32> {
+    (ticks >= 32 * u64::from(n)).then(|| 0.55f32.powi(n as i32))
+}
+
+/// A round was won, and with it the match.
+fn match_won(old: &View, new: &View) -> bool {
+    let rounds = |v: &View| v.rounds[0] + v.rounds[1];
+    new.phase == Phase::Idle && old.phase != Phase::Idle && rounds(new) > rounds(old)
+}
+
 /// Where a nugget has just been knocked away.
 fn knocks(old: &View, new: &View) -> Vec<(i64, i64)> {
     let loose = |v: &View| -> Vec<(i64, i64)> {
@@ -84,6 +99,8 @@ pub struct Screen {
     seen: u64,
     /// Behind thrown nuggets.
     sparks: Vec<art::Spark>,
+    /// When the match's bell rings, and which echo is next.
+    bell: Option<(u64, u32)>,
 }
 
 impl Screen {
@@ -98,6 +115,7 @@ impl Screen {
             self.view = None;
             self.striking.clear();
             self.sparks.clear();
+            self.bell = None;
             self.engines = Default::default();
             return;
         };
@@ -108,6 +126,9 @@ impl Screen {
         if let Some(old) = &self.view {
             for sfx in news(old, &new, game.me) {
                 sounds.play(sfx);
+            }
+            if match_won(old, &new) {
+                self.bell = Some((game.tick, 1));
             }
             for at in knocks(old, &new) {
                 sounds.play_at(Sfx::BallBounce, near_point(game, at));
@@ -127,6 +148,12 @@ impl Screen {
                 .as_ref()
                 .is_some_and(|f| f.dock[t].is_some() && f.dock[1 - t].is_none() && f.heat[t] == 0);
             self.engines[t].go(on, ticks);
+        }
+        if let Some((since, n)) = self.bell {
+            if let Some(volume) = echo(game.tick.saturating_sub(since), n) {
+                sounds.play_at(Sfx::Victory, volume);
+                self.bell = (n < ECHOES).then_some((since, n + 1));
+            }
         }
         leave_sparks(&mut self.sparks, &new, game.tick);
         self.view = Some(new);
@@ -363,6 +390,15 @@ mod tests {
         assert!(news(&a, &b, 0).is_empty());
         (b.phase, b.rounds) = (Phase::Idle, [3, 0]);
         assert!(news(&a, &b, 0).is_empty());
+        // That one is the bell, which echoes; given up, it doesn't ring.
+        assert!(match_won(&a, &b) && !match_won(&b, &b.clone()));
+        b.rounds = a.rounds;
+        assert!(!match_won(&a, &b));
+        assert_eq!(
+            (echo(31, 1), echo(32, 1), echo(63, 2)),
+            (None, Some(0.55), None)
+        );
+        assert!(echo(160, ECHOES).is_some_and(|v| v < 0.06));
     }
 
     #[test]
