@@ -221,6 +221,10 @@ in `CLAUDE.md`.
 *Recheck* = reported before later changes and not confirmed since. Check
 that it still happens before fixing it.
 
+- **F23. Two tests that fail now and then on GitHub's Windows computer** (2026-12-30): `accounts` `accidents_convict_nobody` ("New names have to wait a
+  few minutes") and `headless` `a_directory_begins_on_the_server` (after 60 seconds). One each in two runs of the same build, the third run passed.
+  Both depend on time; make them independent of how busy the computer is.
+
 ## L. Later ideas and planned work
 
 - **L1.** Online play: designed and approved 2026-12-25
