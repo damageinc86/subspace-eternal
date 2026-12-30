@@ -241,6 +241,31 @@ def fm(p, s, bright, held, back, ratio=1.0):
     return np.sin(turn + depth * middle)
 
 
+def opl(p, s, bright, held, back, ratio=1.0, shape="abs"):
+    """A voice of the FM chip on DOS sound cards: two waves only. The first
+    bends itself (`back`) and the second, whose shape isn't a plain sine: its
+    lower half folded up ("abs") or left out ("half"). Volumes go in steps."""
+    depth = held + (bright - held) * np.exp(-s * 5)
+    own, a, b = np.empty(len(p)), 0.0, 0.0
+    turn = 2 * np.pi * p
+    for i in range(len(p)):
+        a, b = np.sin(turn[i] * ratio + back * (a + b) / 2), a
+        own[i] = a
+    x = np.sin(turn + np.round(depth * 8) / 8 * own)
+    x = np.abs(x) * 2 - 1.27 if shape == "abs" else np.maximum(x, 0) * 2 - 0.64 if shape == "half" else x
+    return np.round(x * 256) / 256
+
+
+def opl_cymbal(seconds):
+    """The chip's cymbal: two high square waves that chop each other, and its
+    one-bit noise."""
+    t = np.arange(int(RATE * seconds)) / RATE
+    ring = ((t * 3460) % 1 < 0.5) ^ ((t * 5170) % 1 < 0.5) ^ ((t * 1235) % 1 < 0.25)
+    hiss = np.repeat(rng.integers(0, 2, len(t) // 2 + 1), 2)[: len(t)]
+    x = (ring * 1.0 - 0.5) * 0.7 + (hiss - 0.5) * 1.0
+    return high(x, 2600) * np.exp(-t * 2.6)
+
+
 def snare(seconds=0.2):
     t = np.arange(int(RATE * seconds)) / RATE
     body = np.sin(2 * np.pi * (185 * t + 3 * (1 - np.exp(-t * 40)))) * np.exp(-t * 26)
@@ -256,7 +281,8 @@ def go(kind="guitar", name="kwgo.wav"):
     last one dives on the whammy bar, and its echo fades out. A crash cymbal on
     the first beat (owner, 2026-12-30). `kind`: "guitar"; "card", the same on
     square waves and rougher; "speaker", one voice that is only on or off;
-    "console", the FM voices, slap bass and sampled drums of a 16-bit console."""
+    "console", the FM voices, slap bass and sampled drums of a 16-bit console;
+    "adlib", the FM chip of DOS sound cards."""
     total = int(RATE * 5.2)
     rhythm, lead, drums = np.zeros(total), np.zeros(total), np.zeros(total)
     saw = lambda p: 2 * (p % 1) - 1
@@ -282,6 +308,16 @@ def go(kind="guitar", name="kwgo.wav"):
         if kind == "card":
             rhythm[i : i + n] = (0.5 * beep(p) + 0.4 * beep(p * 1.4983) + 0.5 * beep(p * 2.004, 0.3) + 0.3 * bite) * ends
             lead[i : i + n] = (beep(p * 4) + 0.5 * beep(p * 4.01 + 0.3, 0.25)) * ends
+        elif kind == "adlib":
+            x = opl(p * 2, s, 3.4, 2.4, 1.4) + 0.75 * opl(p * 2.9966, s, 3.0, 2.0, 1.3) + 0.6 * opl(p, s, 3.6, 2.2, 1.5, 2, "half")
+            lead[i : i + n] = (opl(p * 4, s, 2.6, 1.6, 1.3, 1, "half") + 0.7 * opl(p * 4.012, s, 2.2, 1.4, 1.2, 2, "sine")) * ends
+            rhythm[i : i + n] = 0.55 * x * ends
+            # Its own drums: a sine that falls, and noise.
+            d = np.sin(2 * np.pi * (52 * s + 5 * (1 - np.exp(-s * 38)))) * np.exp(-s * 15)
+            if 0 < at < 2.4:
+                d = 0.6 * d + 0.7 * opl_cymbal(long)[:n] * np.exp(-s * 16)
+            drums[i : i + 400 + int(0.2 * RATE)] = 0
+            drums[i : i + n] += 1.1 * d * np.minimum(1, (long - s) / 0.02)
         elif kind == "console":
             x = fm(p * 2, s, 4.2, 2.3, 1.1) + 0.8 * fm(p * 2.9966, s, 3.6, 1.9, 1.0) + 0.7 * fm(p * 2.006, s, 3.4, 2.0, 1.2, 3)
             bass = fm(p, s, 6.0, 1.3, 0.8) * (0.55 + 0.45 * np.exp(-s * 9))
@@ -303,7 +339,7 @@ def go(kind="guitar", name="kwgo.wav"):
         g = 0.55 * low(high(rhythm, 80), 3200) + 0.5 * low(high(lead, 300), 3400)
     else:
         g = low(0.55 * rhythm + 0.5 * lead, 5200)
-        if kind == "console":
+        if kind in ("console", "adlib"):
             g = high(g, 40)
     g /= np.abs(g).max()
     # The echo of the last note comes back every 0.27 seconds.
@@ -319,13 +355,13 @@ def go(kind="guitar", name="kwgo.wav"):
         tail = low(np.concatenate([np.zeros(int(0.15 * RATE)), tail])[:total], 2400) * 0.55
         out += 0.55 * tail * np.clip((at - 1.5) / 0.08, 0, 1)
     out += 0.38 * drums / np.abs(drums).max()
-    c = crash(2.6)
+    c = crash(2.6) if kind != "adlib" else 0.8 * opl_cymbal(2.6)
     out[: len(c)] += 0.5 * c
     out *= np.clip((5.2 - np.arange(total) / RATE) / 0.8, 0, 1)
     if kind != "guitar":
         # Few steps and a low rate, as those cards had.
         out = np.repeat(out[::2], 2)[:total]
-        steps = {"card": 24, "speaker": 10, "console": 110}[kind]
+        steps = {"card": 24, "speaker": 10, "console": 110, "adlib": 110}[kind]
         out = low(np.round(out / np.abs(out).max() * steps) / steps, 6500)
     save(name, out)
 
