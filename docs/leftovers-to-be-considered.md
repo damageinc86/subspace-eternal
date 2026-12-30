@@ -225,7 +225,6 @@ that it still happens before fixing it.
 
 - **L1.** Online play: designed and approved 2026-12-25
   (`docs/superpowers/specs/2026-12-25-internet-play-design.md`), built in eight steps.
-- **L2.** King of the Hill (crowns), as an add-on module or its own mode.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
   notices, extra announcements, flair).
 - **L4.** Bots inside arena packs, and saving bot line-ups in zones with
@@ -376,6 +375,9 @@ that it still happens before fixing it.
   the `internet-multiplayer` branch.)
 
 ## Settled
+
+- **L2. King of the Hill** (crowns, 2026-12-30): **both**, its own mode and a "Crowns" switch in each arena. Built on the branch
+  `legacy-mode-king-of-the-hill`; `docs/DESIGN.md`, "King of the Hill and crowns in any arena".
 
 - **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.
 

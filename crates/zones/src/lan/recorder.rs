@@ -614,7 +614,8 @@ impl Recorder {
             // (`?resetkoth` takes them too; and who left the arena was
             // counted then, somebody else may have his number.)
             Cause::Left => {
-                let out = (game.world.players.get(id as usize)).is_some_and(|p| p.spectating);
+                let out =
+                    (game.world.players.get(id as usize)).is_some_and(|p| p.spectating || p.left);
                 if !out || !self.get(id).is_some_and(|w| w.crown) {
                     return;
                 }

@@ -1125,7 +1125,11 @@ mod tests {
             let mut news = self.0.borrow_mut().take_news(all);
             for n in news.iter_mut().filter(|_| self.1.get() > 0) {
                 if let Some(p) = n.people.first_mut() {
-                    p.2.stats.add(Number::KillsPeople, self.1.take());
+                    // (100 and more: crowns.)
+                    match self.1.take() {
+                        n @ 100.. => p.2.stats.add(Number::KingWon, n - 99),
+                        n => p.2.stats.add(Number::KillsPeople, n),
+                    }
                 }
             }
             news
@@ -2370,6 +2374,24 @@ mod tests {
         }
         // (The match's own table says the truth: they don't fit.)
         assert_eq!(marks(&l), [Mark::Altered]);
+    }
+
+    /// Nor one with a round for the crown that nobody won.
+    #[test]
+    fn a_false_crown_isnt_signed() {
+        let mut l = Lan::zone("king", 2, 0, 0);
+        l.cheated = true;
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        l.run(700, &[]);
+        l.host.1.set(100);
+        die(&mut l, a, b);
+        l.run(7000, &[]);
+        let f = [l.faults(a), l.faults(b)].concat();
+        assert!(
+            f.iter()
+                .any(|f| f.contains("rounds for the crown won or lost")),
+            "{f:?}"
+        );
     }
 
     /// Her connection breaks and she joins again at once: her old self makes

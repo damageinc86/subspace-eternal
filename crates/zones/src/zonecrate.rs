@@ -111,6 +111,33 @@ pub fn new_number() -> String {
     format!("{:016x}{:016x}", n(), n())
 }
 
+/// The Crowns switch of arena `arena` in a zone of several arenas, where it
+/// was changed in Zone Admin: a line `crowns.NAME = on` in `zone.txt`.
+pub fn arena_crowns(c: &ZoneCrate, arena: &str) -> Option<bool> {
+    let key = format!("crowns.{}", arena.to_lowercase());
+    let (_, v) = c.extra.iter().find(|(k, _)| *k == key)?;
+    Some(v.eq_ignore_ascii_case("on"))
+}
+
+/// The file of such a zone with that switch set; everything else stays.
+pub fn with_arena_crowns(bytes: &[u8], arena: &str, on: bool) -> Result<Vec<u8>, String> {
+    let mut files = crate::arena_builder::zip::read(bytes)?;
+    let txt = (files
+        .iter_mut()
+        .find(|f| f.0.eq_ignore_ascii_case("zone.txt")))
+    .ok_or("This zone file has no zone.txt.")?;
+    let key = format!("crowns.{}", arena.to_lowercase());
+    let old = String::from_utf8_lossy(&txt.1).into_owned();
+    let ours = |l: &str| (l.split_once('=')).is_some_and(|(k, _)| k.trim().to_lowercase() == key);
+    let mut new: String = (old.lines())
+        .filter(|l| !ours(l))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    new += &format!("{key} = {}\n", if on { "on" } else { "off" });
+    txt.1 = new.into_bytes();
+    Ok(crate::arena_builder::zip::write(&files))
+}
+
 /// The hidden number of the zone in a crate file.
 pub fn number_of(bytes: &[u8]) -> Option<String> {
     let c = if is_zip(bytes) {

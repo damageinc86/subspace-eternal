@@ -205,6 +205,13 @@ impl King {
     pub fn restart(&mut self, w: &World) -> Vec<Out> {
         let mut out = Vec::new();
         self.look(w, &mut out);
+        if flying(w).count() < MIN_PLAYING {
+            out.push(Out::Message {
+                text: format!("King of the Hill needs {MIN_PLAYING} pilots flying."),
+                sound: None,
+            });
+            return out;
+        }
         for (id, p) in self.pilots.iter_mut().enumerate() {
             if std::mem::take(&mut p.crown) {
                 out.push(gone(id as u16, Cause::Left));
@@ -281,11 +288,13 @@ impl King {
             .collect();
         for (n, &(player, killer)) in killed.iter().enumerate() {
             // A ship already dead can be hit again: that is no second death.
-            let again = killed[..n].iter().any(|e| e.0 == player);
+            // (Another computer's pilot tells each of his own, once.)
+            let here = w.players[player as usize].remote.is_none();
+            let again = here && killed[..n].iter().any(|e| e.0 == player);
             let Some(dead) = self.pilots.get_mut(player as usize) else {
                 continue;
             };
-            if again || dead.dead {
+            if again || here && dead.dead {
                 continue;
             }
             let crowned = dead.had;
@@ -769,6 +778,13 @@ mod tests {
         assert!(out.contains(&Out::CrownsGiven {
             pilots: vec![0, 1, 2, 3]
         }));
+        // With too few for a new one the round goes on.
+        for p in &mut g.w.players[2..4] {
+            p.spectating = true;
+        }
+        let out = g.k.restart(&g.w);
+        assert_eq!(g.k.crowns(), [0, 1]);
+        assert!(g.k.playing() && !out.iter().any(|o| matches!(o, Out::CrownsGiven { .. })));
     }
 
     #[test]

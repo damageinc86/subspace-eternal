@@ -40,6 +40,8 @@ pub struct ZoneArenas {
     pub zone: crate::zonecrate::ZoneCrate,
     /// The arena we're in (index in `zone.arenas`; 0 is the main arena).
     pub current: usize,
+    /// Its Crowns switch as the file has it.
+    pub crowns: bool,
 }
 
 /// The local game: one arena ([`World`]) with our player in it, stepped at
@@ -255,7 +257,12 @@ impl Game {
                 g
             }
         };
+        if let Some(on) = crate::zonecrate::arena_crowns(c, &a.name) {
+            g.crowns = on;
+            g.apply_mode_rules();
+        }
         g.zone_arenas = Some(ZoneArenas {
+            crowns: g.crowns,
             file: file.to_owned(),
             zone: c.clone(),
             current: i,
@@ -295,7 +302,16 @@ impl Game {
         if self.lan {
             return Err("A LAN beacon can't keep its bots yet. Use Save as set.".into());
         }
-        if self.zone_arenas.is_some() {
+        if let Some(z) = &mut self.zone_arenas {
+            if z.crowns != self.crowns {
+                let arena = &z.zone.arenas[z.current].name;
+                crate::bot_files::save_arena_crowns(&z.file, arena, self.crowns)?;
+                z.crowns = self.crowns;
+                return Err(
+                    "The Crowns switch is saved. Bots can't be saved in zones of several arenas yet."
+                        .into(),
+                );
+            }
             return Err("Saving bots isn't available for zones of several arenas yet.".into());
         }
         let mut text = crate::bot_files::zone_text(&self.bots.lineup, &self.permissions);
@@ -713,6 +729,7 @@ impl Game {
         }
         match self.mode.restart_king(&self.world) {
             Some(out) => {
+                self.log_crowns(&out);
                 self.mode_out.extend(out);
                 true
             }
@@ -1205,6 +1222,12 @@ impl Game {
             self.world.change_ship(id, kind);
             let p = &mut self.world.players[i];
             p.set_score(Default::default());
+        }
+        // A round for the crown begins anew too.
+        if self.world.role != sim::remote::Role::Member
+            && self.mode.king().is_some_and(|k| k.playing())
+        {
+            self.restart_king();
         }
     }
 
@@ -2126,6 +2149,27 @@ mod tests {
         assert_eq!(g.find_arena("svs"), Some(0));
         assert_eq!(g.find_arena("min"), None);
         assert_eq!(svs_game().find_arena("svs"), None, "not an arena zone");
+    }
+
+    #[test]
+    fn an_arenas_crowns_switch_is_kept_in_its_zone() {
+        use crate::zonecrate::{read_zone, with_arena_crowns, write_zone};
+        let lib = crate::library::Library::builtin();
+        let mut bytes = write_zone("My zone", &arena_zone().arenas);
+        let on = |bytes: &[u8], i| {
+            let c = read_zone(bytes).unwrap();
+            let g = Game::from_zone_arena("z", &c, i, &lib, ShipKind::Warbird).unwrap();
+            assert_eq!(g.mode.king().is_some(), g.crowns_on());
+            g.crowns_on()
+        };
+        assert!(!on(&bytes, 0) && !on(&bytes, 1));
+        for (name, i) in [("svs", 0), ("mine", 1)] {
+            bytes = with_arena_crowns(&bytes, name, true).unwrap();
+            assert!(on(&bytes, i));
+            assert_eq!(on(&bytes, 1), i == 1);
+        }
+        bytes = with_arena_crowns(&bytes, "mine", false).unwrap();
+        assert!(on(&bytes, 0) && !on(&bytes, 1));
     }
 
     #[test]

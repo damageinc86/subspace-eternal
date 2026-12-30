@@ -2383,3 +2383,11 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 ## 2026-12-29, night — Hand-off for more game modes
 
 - The owner wants to talk about more game modes in a new chat. `docs/HANDOFF.md` is new, for that; the old one is `docs/HANDOFF-internet.md`.
+
+## 2026-12-30 — King of the Hill (branch `legacy-mode-king-of-the-hill`)
+
+- The original mode with the disc's KING map and settings, the Crowns switch in every arena, bots who know about
+  crowns, LAN, internet and records. `docs/DESIGN.md`, last section; design and plan in `docs/superpowers/`.
+- Everybody he plays with needs the build (network version 21). If the Killer Wasp branch raised it too, whichever is merged second
+  raises it again.
+- Next: his test of the build, then his squash-merge.

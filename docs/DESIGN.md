@@ -3239,3 +3239,21 @@ Design: `docs/superpowers/specs/2026-12-30-king-of-the-hill-design.md`. Decided 
   SVS set and its bots stay as they are.
 - **Statistics of every mode and add-on are always recorded and saved**, in LAN and internet
   games: the default for the whole game.
+
+How it is built (2026-12-30):
+
+- Rules: `modes::king`, run by `modes::Runner` beside whichever mode runs; `mode kind = king`
+  is nothing but these. At least 3 flying, bots counted. The host runs them, the others show them.
+- The switch: `crowns = on` in a pack's `arena.txt` and in a zone crate; the values are the
+  arena's `[King]`. Also Zone Admin > Arena settings, while playing. `?crown` and `?resetkoth` (host only).
+- Bots: set "King of the Hill" (`KingFighter`, `KingDuelist`): prefer crowned enemies, stay alive
+  while crowned, press on when their time runs out. Without crowns they fight exactly as the SVS bots.
+  Measured on the King map against Pub fighters: 50 of 75 rounds.
+- Records: each round is a match ("King round", "Ann is king") in King of the Hill and in Free
+  play with crowns. Beside a flag game, turf or Base Duel, winners are a line in its story. Numbers
+  `king-*`, `crown*`, `reign`; also `greens`, `bricks`, `rockets`, `decoys`, `portals`. The players'
+  games check rounds, winners and crowns lost and won; crown time, crown kills and the longest
+  crown are the host's word, held to what is possible.
+- In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
+- [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
+- Network version 21.

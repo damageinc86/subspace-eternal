@@ -330,9 +330,11 @@ pub fn plan(
             (Teams::AsSet, Freq::Auto) | (Teams::Even, _) => {
                 let (a, c) = (count(&freqs, 0), count(&freqs, 1));
                 let order = if c < a { [1, 0] } else { [0, 1] };
-                let more = lineup.dispersal.teams == Teams::AsSet;
-                // (As the original where both are full: the next team. King
-                // of the Hill's zone has room for four in each.)
+                // (King of the Hill's zone has room for four in each: its
+                // bots go on to the next team, as in the original.)
+                use crate::behaviours::Behaviour::{KingDuelist, KingFighter};
+                let king = matches!(b.spec.behaviour, KingFighter | KingDuelist);
+                let more = king && lineup.dispersal.teams == Teams::AsSet;
                 (order.into_iter())
                     .chain((2..10).filter(|_| more))
                     .find(|&f| !full(&freqs, f))
@@ -538,6 +540,12 @@ mod tests {
             b.spec.freq = Freq::Auto;
         }
         l.deploy_all = true;
+        // As ever; only King of the Hill's bots go on.
+        let (_, note) = plan(&l, &[0], Some(2), 0, 0);
+        assert_eq!(note.as_deref(), Some("Teams are full."));
+        for b in &mut l.bots {
+            b.spec.behaviour = crate::behaviours::Behaviour::KingFighter;
+        }
         let (a, note) = plan(&l, &[0], Some(2), 0, 0);
         assert_eq!(apply(&mut l, &a, 0), vec![1, 0, 1, 2]);
         assert_eq!(note, None);
