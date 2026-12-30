@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Makes Killer Wasp's own sounds (original, computed here; no samples):
 kwstart.wav (a heavy guitar riff that ends in a sword clang), kwsword.wav (a
-laser sword's swing) and kwmace.wav (the mace swung round).
+laser sword's swing), kwmace.wav (the mace swung round), kwdash.wav (the queen's
+dash: a quiet slash), kwlaser.wav (the laser) and kwround.wav (a round is won).
 
     python3 scripts/make_wasp_sounds.py
 """
@@ -142,7 +143,55 @@ def mace():
     save("kwmace.wav", whirl + chain, 0.75)
 
 
+
+def dash():
+    """A quiet slash: air cut fast, and the thin ring of the edge."""
+    t = np.arange(int(RATE * 0.3)) / RATE
+    air = np.zeros(len(t))
+    noise = rng.normal(size=len(t))
+    # The hiss sweeps down as the blade goes by.
+    for i, cut in enumerate((5200, 3800, 2600, 1700)):
+        band = low(high(noise, cut * 0.6), cut)
+        air += band * np.exp(-(((t - 0.05 - 0.035 * i) / 0.035) ** 2))
+    ring = sum(np.sin(2 * np.pi * hz * t) for hz in (3150, 4270)) * np.exp(-t * 26)
+    ring *= np.clip(t / 0.03, 0, 1)
+    save("kwdash.wav", air / np.abs(air).max() + 0.12 * ring, 0.42)
+
+
+def laser():
+    """A crack, then a thick beam that dies away."""
+    t = np.arange(int(RATE * 0.75)) / RATE
+    hz = 70 + 900 * np.exp(-t * 14)
+    phase = 2 * np.pi * np.cumsum(hz) / RATE
+    beam = np.tanh(3 * sum(np.sin(phase * k * d) / k for k in (1, 2, 3) for d in (1, 1.007)))
+    crack = high(rng.normal(size=len(t)), 1500) * np.exp(-t * 45)
+    fizz = low(high(rng.normal(size=len(t)), 2500), 6000) * np.exp(-t * 6)
+    save("kwlaser.wav", beam * np.exp(-t * 4.5) + 0.9 * crack + 0.3 * fizz, 0.85)
+
+
+def won():
+    """Three rising power chords and a held one, with a clang on top."""
+    total = int(RATE * 2.2)
+    guitar, drums = np.zeros(total), np.zeros(total)
+    for at, semi, long in ((0, 3, 0.16), (0.18, 5, 0.16), (0.36, 7, 0.16), (0.54, 12, 1.5)):
+        c = chord(82.4 * 2 ** (semi / 12), long, False)
+        i = int(at * RATE)
+        guitar[i : i + len(c)] += c
+        d = drum()
+        drums[i : i + len(d)] += d
+    g = amp(guitar / 2.2)
+    g *= np.interp(np.arange(total) / RATE, [0, 1.0, 2.1], [1, 1, 0])
+    out = 0.6 * g / np.abs(g).max() + 0.4 * drums / np.abs(drums).max()
+    c = clang(0.9)
+    i = int(0.54 * RATE)
+    out[i : i + len(c)] += 0.35 * c / np.abs(c).max()
+    save("kwround.wav", out)
+
+
 if __name__ == "__main__":
     start()
     sword()
     mace()
+    dash()
+    laser()
+    won()

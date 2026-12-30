@@ -21,6 +21,15 @@ pub struct WaspRules {
     pub cargo_returns: u32,
     /// Seconds a push takes from the middle to a finish line.
     pub push_time: u32,
+    /// The queen's dashes: how many follow each other at once, the short
+    /// pause between them and the rest after the last (hundredths of a second).
+    pub dashes: u32,
+    pub dash_pause: u32,
+    pub dash_rest: u32,
+    /// Molasses: percent of a ship's top speed that is left.
+    pub molasses: u32,
+    /// 1: the laser goes through walls.
+    pub laser_walls: u32,
     /// The queen's lives.
     pub lives: u32,
     /// Rounds that win a match.
@@ -42,6 +51,11 @@ impl Default for WaspRules {
             cargo: 48,
             cargo_returns: 0,
             push_time: 75,
+            dashes: 3,
+            dash_pause: 5,
+            dash_rest: 90,
+            molasses: 35,
+            laser_walls: 0,
             lives: 3,
             rounds: 3,
             time_limit: 0,
@@ -68,6 +82,17 @@ impl WaspRules {
             "cargo" => (&mut self.cargo, 0),
             "cargo returns" => (&mut self.cargo_returns, 0),
             "push time" => (&mut self.push_time, 1),
+            "dashes in a row" => (&mut self.dashes, 1),
+            "dash pause" => (&mut self.dash_pause, 0),
+            "dash rest" => (&mut self.dash_rest, 0),
+            "molasses speed" => {
+                most = 100;
+                (&mut self.molasses, 5)
+            }
+            "laser through walls" => {
+                most = 1;
+                (&mut self.laser_walls, 0)
+            }
             "queen lives" => (&mut self.lives, 1),
             "rounds to win" => (&mut self.rounds, 1),
             "time limit" => (&mut self.time_limit, 0),
@@ -89,14 +114,14 @@ impl WaspRules {
 pub const DETAILS: [&str; 10] = [
     "Teams: freq 0 is Orange, freq 1 is Blue: a queen and four workers each. Type .startkw, then click your role. First to 3 rounds.",
     "Three ways to win a round: kill the enemy's queen three times, fill all your cargo bays, or bring the freighter over your finish line.",
-    "Queen: claims upgrade stations by touching them. Ctrl: a short, deadly dash. She has 3 lives.",
-    "Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it in.",
+    "Queen: claims upgrade stations by touching them. Ctrl: a deadly dash, up to three in a row, then a short rest. She has 3 lives.",
+    "Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it in. Careful: a pod that lands in the enemy's bay counts for them.",
     "Upgrade stations: once your queen has claimed one, fly in with a pod. The side you fly in is the upgrade you get.",
-    "Laser, mace and sword make you a warrior: you fight, but can't carry or dock. Speed and shield leave you a worker: fetch them before the weapon.",
+    "Laser (a beam as far as the next wall, slow to reload), mace and sword make you a warrior: you fight, but can't carry or dock. Speed and shield leave you a worker: fetch them before the weapon.",
     "Shield: stops 4 hits from the front. It is down while you attack.",
     "Freighter: fly a worker into your team's dock to push it to your finish line. Ctrl lets go.",
     "Blocking: dock while the enemy pushes and the freighter stops. After 4.6 seconds you burn up, unless the pusher is shot first: then you push.",
-    "Gravity pits pull workers. Whoever falls in is back in his hive; a pod goes back where it came from.",
+    "Molasses slows down everybody who flies through it.",
 ];
 
 /// The text of a Killer Wasp mode file.
@@ -123,6 +148,18 @@ pub fn mode_text(name: &str, r: &WaspRules) -> String {
     ));
     t.push_str("; Seconds a push takes from the middle to a finish line.\n");
     t.push_str(&format!("push time = {}\n", r.push_time));
+    t.push_str(
+        "; The queen's dashes: how many without a break, the pause after each, and the rest\n",
+    );
+    t.push_str("; after the last, in hundredths of a second. (Killer Queen Black: 1, 0 and 30.)\n");
+    t.push_str(&format!(
+        "dashes in a row = {}\ndash pause = {}\ndash rest = {}\n",
+        r.dashes, r.dash_pause, r.dash_rest
+    ));
+    t.push_str("; Percent of its top speed a ship keeps in molasses.\n");
+    t.push_str(&format!("molasses speed = {}\n", r.molasses));
+    t.push_str("; 1: the laser goes through walls. 0: walls stop it.\n");
+    t.push_str(&format!("laser through walls = {}\n", r.laser_walls));
     t.push_str(&format!(
         "queen lives = {}\nrounds to win = {}\n",
         r.lives, r.rounds
@@ -154,6 +191,11 @@ mod tests {
             cargo: 40,
             cargo_returns: 90,
             push_time: 60,
+            dashes: 2,
+            dash_pause: 7,
+            dash_rest: 120,
+            molasses: 50,
+            laser_walls: 1,
             lives: 2,
             rounds: 1,
             time_limit: 600,

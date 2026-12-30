@@ -15,13 +15,14 @@ This build is for you alone, in the Game mode builder. The other pilots come nex
 
 | Do this | You should see |
 |---|---|
-| Worker: fly over a yellow pod | It hangs behind your ship |
-| Fly with it into one of the square pockets in your hive | The pocket is full, `Cargo 01/12` on top |
-| Worker with a pod: press **Ctrl** | You throw it |
+| Worker: fly over a yellow pod | You hold it in front of your nose |
+| Fly with it into one of the outlined squares in your hive | The square is full, `Cargo 01/12` on top |
+| Worker with a pod: press **Ctrl** | You throw it. If it lands in one of the enemy's empty squares, it counts for them |
+| Fly through the brown molasses | You slow down |
 | Worker: fly into the orange ring at the freighter | You are locked in and push it towards your finish line |
 | Press **Ctrl** there | You are let go; nothing is fired |
 | Queen: touch a station | It turns your colour |
-| Queen: **Ctrl** | The short deadly dash |
+| Queen: **Ctrl** | The deadly dash; hold it: three in a row, then a short rest |
 | Worker with a pod: fly into one half of your station | It closes round you; 2.5 seconds later you have that half's upgrade |
 
 Three ways to win a round: fill 12 bays, freighter over your line (about 75 seconds of pushing), or kill the enemy queen three times. Three rounds win.
@@ -49,6 +50,16 @@ Paint it in DCME, with these regions (capital letters, spaces and `_` don't matt
 `freq0 finish line`, `freq1 finish line`, `freq0 base`, `freq1 base`, `freq0_cb_01` ... , `freq1_cb_01` ... (4 to 20 each), `cargo field 1` ...,
 `station 1 laser` + `station 1 mace` and so on. Close the hive's openings with **door tiles** (162 to 169 in the tileset): the mode opens and closes them.
 Put the map in a folder inside `maps`, choose it in the Game mode builder: what is missing is listed in red.
+
+## Numbers you can change
+
+Save the mode in the Game mode builder (**Save mode as...**), then open its file in the folder `library\modes` next to the game with Notepad:
+
+- `dashes in a row = 3`, `dash pause = 5`, `dash rest = 90` (hundredths of a second; Killer Queen Black is 1, 0 and 30)
+- `molasses speed = 35` (percent of the top speed)
+- `laser through walls = 0` (1: it crosses the whole map)
+
+In your own map, regions called `molasses 1`, `molasses 2` ... are molasses.
 
 ## Something odd?
 

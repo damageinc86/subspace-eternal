@@ -134,6 +134,8 @@ pub struct Wasp {
     seats: [Vec<Option<u16>>; 2],
     /// The cargo as every round begins with it.
     laid_out: Cargo,
+    /// By player: the queen's dashes in a row, and ticks since the last.
+    dashes: Vec<(u32, u32)>,
     /// Ticks without anybody on either team.
     empty: u32,
     /// Which players are bots: nobody waits for them to pick.
@@ -195,6 +197,7 @@ impl Wasp {
             queen: [None, None],
             seats: Default::default(),
             laid_out: Cargo::default(),
+            dashes: Vec::new(),
             empty: 0,
             bots: Vec::new(),
             dummy: None,
@@ -669,6 +672,10 @@ impl Wasp {
         self.teams.resize(n, None);
         self.safe.resize(n, 0);
         self.dead.resize(n, false);
+        self.dashes.resize(n, (0, 0));
+        for d in &mut self.dashes {
+            d.1 = d.1.saturating_add(1);
+        }
         let playing = matches!(self.phase, Phase::Playing(_));
         let on = self.phase != Phase::Idle;
         let mut crowd = Vec::new();
@@ -710,8 +717,12 @@ impl Wasp {
                 }
             }
             let slow = matches!(self.roles[i], Role::Worker);
+            let at = tile_of(place(world, id));
+            let thick = self.layout.as_ref().is_some_and(|l| has(&l.molasses, at));
             if let Some(d) = world.duty_mut(id) {
                 d.slow = slow;
+                d.through = self.rules.laser_walls == 1;
+                d.thick = if thick { self.rules.molasses } else { 0 };
             }
             if let Some(d) = world.duty_mut(id) {
                 d.homes = [0, 1].map(|f| {
@@ -951,8 +962,23 @@ impl Wasp {
         }
         for n in self.cargo.tick(world, &l) {
             self.log.push(format!("cargo {n:?}"));
-            if let CargoNews::Delivered { player, .. } | CargoNews::ThrownIn { player, .. } = n {
-                let f = world.players[player as usize].frequency as usize;
+            let f = match n {
+                CargoNews::Delivered { player, .. } => {
+                    Some(world.players[player as usize].frequency as usize)
+                }
+                CargoNews::ThrownIn { player, team, .. } => {
+                    if world.players[player as usize].frequency != team {
+                        out.push(say(format!(
+                            "{} threw a pod into {}'s hive: it counts for them!",
+                            name(player),
+                            TEAMS[team as usize]
+                        )));
+                    }
+                    Some(team as usize)
+                }
+                _ => None,
+            };
+            if let Some(f) = f {
                 let left = self.cargo.filled[f].iter().filter(|b| !**b).count();
                 if (1..=3).contains(&left) {
                     out.push(call(
@@ -1066,7 +1092,22 @@ impl Wasp {
         match self.roles[i] {
             Role::Worker => {}
             Role::Queen => {
-                world.strike(id, StrikeKind::Dash, 30);
+                // As many as she may one right after the other, then a rest.
+                let (long, r) = (StrikeKind::Dash.ticks(), &self.rules);
+                let (n, since) = self.dashes[i];
+                let n = if since >= long + r.dash_rest {
+                    1
+                } else {
+                    n + 1
+                };
+                let (n, wait) = if n >= r.dashes {
+                    (0, r.dash_rest.max(r.dash_pause))
+                } else {
+                    (n, r.dash_pause)
+                };
+                if world.strike(id, StrikeKind::Dash, long + wait) {
+                    self.dashes[i] = (n, 0);
+                }
             }
             Role::Warrior(Upgrade::Mace) => {
                 world.strike(id, StrikeKind::Mace, pick(60, 50));
@@ -1075,7 +1116,7 @@ impl Wasp {
                 world.strike(id, StrikeKind::Sword, pick(40, 30));
             }
             Role::Warrior(_) => {
-                world.shoot(id, pick(400, 280));
+                world.strike(id, StrikeKind::Laser, pick(400, 280));
             }
         }
     }
@@ -1127,10 +1168,14 @@ impl Wasp {
         self.log.push(format!("{t} {how}; rounds {a} - {b}"));
         let over = self.rounds[f as usize] >= self.rules.rounds;
         out.push(Out::RoundWon { team: f });
-        out.push(call(
-            format!("{t} {how} and wins the round. {a} - {b}"),
-            if over { SOUND_VICTORY_BELL } else { SOUND_GOAL },
-        ));
+        let text = format!("{t} {how} and wins the round. {a} - {b}");
+        // (A round that doesn't end the match has its own sound, played by the
+        // client: owner, 2026-12-30.)
+        out.push(if over {
+            call(text, SOUND_VICTORY_BELL)
+        } else {
+            say(text)
+        });
         if over {
             self.phase = Phase::Idle;
             self.seats = Default::default();
@@ -1603,8 +1648,6 @@ mod tests {
         // How many attacks in 1,000 ticks with the key held.
         let count = |words: &[&str]| {
             let mut t = begin_with(WaspRules::default(), &[WORKER]);
-            t.w.ships[ShipKind::Lancaster.index()].weapons.initial_guns = 1;
-            t.w.ships[ShipKind::Lancaster.index()].weapons.max_guns = 1;
             t.go();
             for w in words {
                 t.type_(0, &format!(".kw {w}")).unwrap();
@@ -1612,11 +1655,6 @@ mod tests {
             let (mut n, mut before) = (0, false);
             for _ in 0..1000 {
                 t.run(1, &[0]);
-                n +=
-                    t.w.events
-                        .iter()
-                        .filter(|e| matches!(e, Event::Fired { .. }))
-                        .count();
                 let s = t.w.duty(0).unwrap().strike.as_ref().map(|s| s.age);
                 n += usize::from(s == Some(0) && !before);
                 before = s == Some(0);
@@ -1628,8 +1666,37 @@ mod tests {
         assert_eq!(count(&["sword"]), 25);
         assert_eq!(count(&["speed", "sword"]), 34);
         assert_eq!(count(&["mace"]), 17);
-        assert_eq!(count(&["queen"]), 34);
+        // Three dashes of 30 + 5, 5 and 90, over and over.
+        assert_eq!(count(&["queen"]), 17);
         assert_eq!(count(&["worker"]), 0);
+    }
+
+    #[test]
+    fn molasses_slows_whoever_is_in_it() {
+        let mut t = begin_with(WaspRules::default(), &[WORKER]);
+        t.go();
+        put(&mut t.w, 0, (42, 72));
+        t.run(1, &[]);
+        assert_eq!(t.w.duty(0).unwrap().thick, 35);
+        put(&mut t.w, 0, (42, 78));
+        t.run(1, &[]);
+        assert_eq!(t.w.duty(0).unwrap().thick, 0);
+    }
+
+    #[test]
+    fn a_rest_forgets_the_dashes_before_it() {
+        let mut t = begin_with(WaspRules::default(), &[WORKER]);
+        t.go();
+        t.type_(0, ".kw queen").unwrap();
+        for _ in 0..3 {
+            // Two dashes with a break after them never need the long rest.
+            for _ in 0..2 {
+                t.run(1, &[0]);
+                assert!(t.w.duty(0).unwrap().strike.is_some());
+                t.run(36, &[]);
+            }
+            t.run(120, &[]);
+        }
     }
 
     #[test]

@@ -2403,3 +2403,8 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Tried in the real program by script, with pictures: roles, countdown and doors, all five upgrades, dash, blocking until he burns up, Ctrl to let go,
   a round won with cargo. Test list for him: `docs/KILLER-WASP-TEST-GUIDE.md`.
 - Next: his test and what he wants changed; then step 2, bots for the four jobs (hauler, pusher, fighter, queen); then LAN and internet.
+
+## 2026-12-30, morning — Killer Wasp, the owner's first notes
+
+- All eight built, see section 12 of the design. Three new sounds and the molasses are placeholders made here. Pictures checked in the real program.
+- To ask him: should the laser go through walls? (KQB: no. One line in the mode's file.)

@@ -7,11 +7,12 @@ use crate::art::{ship_rect, Art, Rgba};
 use crate::game::Game;
 use crate::ui::{BitmapFont, TextColour};
 use macroquad::prelude::*;
+use modes::wasp::cargo::NOSE;
 use modes::wasp::freighter::{HALF_LONG, HALF_WIDE};
 use modes::wasp::game::{FreighterView, PodView, Role, View};
 use modes::wasp::scan::{Layout, Upgrade};
 use modes::wasp::QUEEN;
-use sim::duty::{StrikeKind, BLADE, MACE_REACH};
+use sim::duty::{StrikeKind, BEAM_KILLS, BLADE, MACE_REACH};
 
 /// Rings of plate around a warrior.
 pub const PLATE: u32 = 4;
@@ -228,6 +229,67 @@ fn pod(x: f32, y: f32, size: f32, a: f32) {
     draw_poly(x, y, 6, size * 0.45, 0.0, faded(WHITE, 0.75 * a));
 }
 
+/// One tile of molasses: a thick brown floor with slow waves of light, bubbles
+/// that swell and burst, and a wobbling edge.
+fn goo(all: &[(i64, i64)], (tx, ty): (i64, i64), (x, y): (f32, f32), tick: u64) {
+    let time = tick as f32 / 100.0;
+    let (fx, fy) = (tx as f32, ty as f32);
+    let dark = Color::new(0.17, 0.085, 0.03, 0.88);
+    let light = Color::new(0.55, 0.29, 0.09, 1.0);
+    draw_rectangle(x, y, TILE, TILE, dark);
+    // Two slow waves, in small squares.
+    for i in 0..16 {
+        let (cx, cy) = ((i % 4) as f32 * 4.0, (i / 4) as f32 * 4.0);
+        let (wx, wy) = (fx + cx / TILE, fy + cy / TILE);
+        let wave =
+            (wx * 0.55 + wy * 1.1 + time * 0.8).sin() + (wy * 0.9 - wx * 0.35 - time * 0.5).sin();
+        if wave > 0.35 {
+            let c = faded(light, (wave - 0.35) * 0.2);
+            draw_rectangle(x + cx, y + cy, 4.0, 4.0, c);
+        }
+    }
+    // A bubble on some tiles, each at its own pace.
+    let odd = (tx * 73 + ty * 151).rem_euclid(97) as f32;
+    if odd < 26.0 {
+        let age = (time * (0.22 + odd * 0.006) + odd * 0.37).fract();
+        let (bx, by) = (x + 4.0 + odd % 9.0, y + 4.0 + (odd * 3.0) % 9.0);
+        if age < 0.85 {
+            let r = 1.5 + 6.0 * age;
+            draw_circle(bx, by, r, faded(light, 0.55));
+            draw_circle(bx, by, r - 1.0, faded(dark, 0.8));
+            draw_circle(bx - r * 0.35, by - r * 0.35, 1.2, faded(WHITE, 0.6));
+        } else {
+            let a = (1.0 - age) / 0.15;
+            ring(
+                vec2(bx, by),
+                7.0 + 4.0 * (1.0 - a),
+                1.5,
+                0.0,
+                360.0,
+                faded(light, 0.7 * a),
+            );
+        }
+    }
+    // The edge hangs over by a few wobbling drops.
+    for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+        if modes::wasp::has(all, (tx + dx, ty + dy)) {
+            continue;
+        }
+        for i in 0..2 {
+            let along = 4.0 + i as f32 * 8.0;
+            let r = 5.0 + 1.6 * (time * 1.3 + fx * 1.9 + fy * 2.3 + i as f32 * 2.0).sin();
+            let (cx, cy) = match (dx, dy) {
+                (0, -1) => (x + along, y),
+                (0, _) => (x + along, y + TILE),
+                (-1, _) => (x, y + along),
+                _ => (x + TILE, y + along),
+            };
+            draw_circle(cx, cy, r, dark);
+            draw_circle(cx, cy, r * 0.5, faded(light, 0.25));
+        }
+    }
+}
+
 /// The sign of an upgrade, about 2 x `s` wide.
 pub fn sign(u: Upgrade, x: f32, y: f32, s: f32, c: Color) {
     let at = vec2(x, y);
@@ -346,6 +408,12 @@ impl WaspArt {
                 }
             }
         }
+        for &t in &l.molasses {
+            let (x, y) = tile(t);
+            if near(x, y) {
+                goo(&l.molasses, t, (x, y), tick);
+            }
+        }
         for t in 0..2 {
             for &b in &l.bases[t] {
                 let (x, y) = tile(b);
@@ -427,6 +495,52 @@ impl WaspArt {
                     pod(x, y, 7.0, 1.0);
                 }
             }
+        }
+    }
+
+    /// The lasers: a white core in a glow of the team's colour, thick while it
+    /// kills, then fading.
+    pub fn draw_beams(&self, game: &Game, cam: (f32, f32)) {
+        for p in &game.world.players {
+            let strike = game.world.duty(p.id).and_then(|d| d.strike.as_ref());
+            let Some((s, [a, b])) = strike.and_then(|s| Some((s, s.beam?))) else {
+                continue;
+            };
+            let to = |(x, y): (i64, i64)| {
+                let (x, y) = crate::to_screen(cam, x as f32 / 1000.0, y as f32 / 1000.0);
+                vec2(x, y)
+            };
+            let (a, b) = (to(a), to(b));
+            let c = TEAM[p.frequency as usize % 2];
+            let rest = (s.long - BEAM_KILLS.min(s.long)).max(1) as f32;
+            let left = match s.age.checked_sub(BEAM_KILLS) {
+                None => 1.0,
+                Some(late) => (1.0 - late as f32 / rest).clamp(0.0, 1.0),
+            };
+            let beat = 1.0 + 0.12 * (game.tick as f32 * 1.7).sin();
+            for (wide, alpha) in [(34.0, 0.10), (22.0, 0.20), (13.0, 0.55)] {
+                draw_line(
+                    a.x,
+                    a.y,
+                    b.x,
+                    b.y,
+                    wide * left * beat,
+                    faded(c, alpha * left),
+                );
+            }
+            draw_line(
+                a.x,
+                a.y,
+                b.x,
+                b.y,
+                6.0 * left * beat,
+                faded(WHITE, left.sqrt()),
+            );
+            // Where it burns into the wall.
+            for (r, alpha) in [(26.0, 0.25), (14.0, 0.5)] {
+                draw_circle(b.x, b.y, r * left * beat, faded(c, alpha * left));
+            }
+            draw_circle(b.x, b.y, 6.0 * left, faded(WHITE, left));
         }
     }
 
@@ -554,6 +668,12 @@ impl WaspArt {
                     draw_circle(ball.x, ball.y, 7.0, ACCENT[team]);
                     draw_poly(ball.x, ball.y, 5, 8.0, a, faded(TEAM[team], 0.8));
                 }
+                StrikeKind::Laser => {
+                    // (The beam itself: `draw_beams`.)
+                    let a = 1.0 - s.age as f32 / s.long.max(1) as f32;
+                    let nose = at + turned(f32::from(s.direction), 18.0, 0.0);
+                    draw_circle(nose.x, nose.y, 14.0 * a, faded(TEAM[team], 0.5 * a));
+                }
                 StrikeKind::Sword => {
                     // The trail of the last few ticks.
                     let ticks = StrikeKind::Sword.ticks();
@@ -572,12 +692,12 @@ impl WaspArt {
                 }
             }
         }
-        // His pod, held under the ship.
+        self.draw_picture(team, role, p.kind.index(), heading, (x, y), 1.0, 1.0);
+        // His pod, held in front of the nose like a ball.
         if v.pods.contains(&PodView::Carried(id)) {
-            let p = at + turned(d, -15.0, 0.0);
+            let p = at + turned(d, NOSE as f32, 0.0);
             pod(p.x, p.y, 7.0, 1.0);
         }
-        self.draw_picture(team, role, p.kind.index(), heading, (x, y), 1.0, 1.0);
         if heat > 0.0 {
             self.draw_picture(2, role, p.kind.index(), heading, (x, y), 1.0, heat.sqrt());
         }

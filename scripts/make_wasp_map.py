@@ -57,26 +57,24 @@ for r in ((24, 33, 24, 38), (44, 26, 44, 32), (42, 44, 42, 50), (20, 38, 20, 44)
     build(*r)
 build(48, 8, 56, 8)
 build(48, 16, 56, 16)
-# The hive: a comb of 12 pockets, two ways out with doors.
+# The hive: 12 places for cargo with only a back wall each (owner, 2026-12-30),
+# and two wide ways out with doors.
 build(30, 0, 30, 21)
 build(0, 21, 30, 21)
 bays = []
 for row in range(3):
     for col in range(4):
         x, y = 5 + col * 6, 3 + row * 6
-        build(x - 1, y, x - 1, y + 2)
-        build(x + 2, y, x + 2, y + 2)
         build(x - 1, y, x + 2, y)
         bays.append((x, y + 1))
-for x, y in rect(30, 8, 30, 12):
+for x, y in rect(30, 5, 30, 16):
     gap(x, y, x, y)
     for t in both(x, y):
         door[t] = 162
-for x, y in rect(13, 21, 17, 21):
+for x, y in rect(9, 21, 20, 21):
     gap(x, y, x, y)
     for t in both(x, y):
         door[t] = 166
-pits = [both(61, 56), both(30, 44)]
 
 tiles = []
 for x, y in sorted(wall, key=lambda t: (t[1], t[0])):
@@ -84,8 +82,6 @@ for x, y in sorted(wall, key=lambda t: (t[1], t[0])):
     down = (x, y - 1) in wall or (x, y + 1) in wall
     tiles.append((x, y, 114 if across == down else 116 if across else 101))
 tiles += [(x, y, t) for (x, y), t in door.items()]
-# A wormhole's record is its upper left corner, two tiles from its middle.
-tiles += [(x - 2, y - 2, 220) for pair in pits for x, y in pair]
 body = b"".join(struct.pack("<I", (x + OX) | (y + OY) << 12 | t << 24) for x, y, t in tiles)
 
 regions = []
@@ -112,6 +108,13 @@ n = 1
 for r in ((3, 28, 14, 35), (49, 41, 60, 48), (20, 53, 31, 60), (30, 79, 41, 86)):
     for area in (rect(*r), mirrored(rect(*r))):
         region(f"cargo field {n}", area, GOLD)
+        n += 1
+
+# Molasses slows whoever flies through (owner, 2026-12-30, instead of wormholes).
+n = 1
+for r in ((56, 52, 65, 60), (26, 40, 35, 48)):
+    for area in (rect(*r), mirrored(rect(*r))):
+        region(f"molasses {n}", area, (96, 56, 24))
         n += 1
 
 
@@ -204,11 +207,10 @@ for s in SHIPS:
            CloakStatus=0, StealthStatus=0, XRadarStatus=0, AntiWarpStatus=0, DamageFactor=0,
            InitialRotation=280, MaximumRotation=280, InitialThrust=18, MaximumThrust=22,
            InitialSpeed=2600, MaximumSpeed=3300, AfterburnerEnergy=9000, Radius=18)
-# The worker: small and slow; pits pull it.
-change("Spider", Gravity=60, InitialThrust=15, MaximumThrust=19, InitialSpeed=1800, MaximumSpeed=2500, Radius=12)
+# The worker: small and slow.
+change("Spider", InitialThrust=15, MaximumThrust=19, InitialSpeed=1800, MaximumSpeed=2500, Radius=12)
 change("Nightwasp", InitialThrust=22, MaximumThrust=26, InitialSpeed=3100, MaximumSpeed=3900,
        InitialRotation=320, MaximumRotation=320, Radius=14)
-change("Lancaster", InitialGuns=1, MaxGuns=1, BulletSpeed=6000)
 change("Bullet", BulletDamageLevel=5000, BulletDamageUpgrade=0, BulletAliveTime=250, ExactDamage=1)
 change("Prize", PrizeFactor=0, PrizeMinExist=0, PrizeMaxExist=1, DeathPrizeTime=0)
 change("Flag", MaxFlags=0, CarryFlags=0, EnterGameFlaggingDelay=0)

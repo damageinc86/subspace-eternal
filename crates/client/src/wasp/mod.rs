@@ -68,11 +68,16 @@ impl Screen {
             *on = strike.is_some();
             if let (Some(s), false) = (strike, self.striking.get(i).copied().unwrap_or(false)) {
                 let sfx = match s.kind {
-                    StrikeKind::Dash => Sfx::Rocket1,
+                    StrikeKind::Dash => Sfx::KwDash,
+                    StrikeKind::Laser => Sfx::KwLaser,
                     StrikeKind::Mace => Sfx::KwMace,
                     StrikeKind::Sword => Sfx::KwSword,
                 };
-                sounds.play_at(sfx, near(game, i));
+                // The beam is heard wherever it passes.
+                let from = strike
+                    .and_then(|s| s.beam)
+                    .map_or(near(game, i), |b| near_beam(game, b));
+                sounds.play_at(sfx, from);
             }
         }
         self.striking = striking;
@@ -86,6 +91,7 @@ impl Screen {
             game.mode.wasp().and_then(|w| w.layout()),
         ) {
             a.draw_under(v, l, font, cam, game.tick);
+            a.draw_beams(game, cam);
         }
     }
 
@@ -160,12 +166,27 @@ fn near(game: &Game, i: usize) -> f32 {
     (1.0 - d / 1200.0).clamp(0.0, 1.0)
 }
 
+/// The same for the nearest point of a laser beam.
+fn near_beam(game: &Game, [a, b]: [(i64, i64); 2]) -> f32 {
+    let me = game.view_ship();
+    let v = |x: i64, y: i64| vec2(((x - me.x) / 1000) as f32, ((y - me.y) / 1000) as f32);
+    let (a, b) = (v(a.0, a.1), v(b.0, b.1));
+    let along = b - a;
+    let t = (-a.dot(along) / along.length_squared().max(1.0)).clamp(0.0, 1.0);
+    (1.0 - (a + along * t).length() / 1200.0).clamp(0.0, 1.0)
+}
+
 /// The sounds of what changed between two frames, for player `me`.
 fn news(old: &View, new: &View, me: u16) -> Vec<Sfx> {
     let mut out = Vec::new();
     let was = |p: fn(&Phase) -> bool| p(&old.phase);
     if matches!(new.phase, Phase::Confirmed(_)) && !was(|p| matches!(p, Phase::Confirmed(_))) {
         out.push(Sfx::KwStart);
+    }
+    // (The last round has the match's own sound.)
+    let rounds = |v: &View| v.rounds[0] + v.rounds[1];
+    if matches!(new.phase, Phase::Between(_)) && rounds(new) > rounds(old) {
+        out.push(Sfx::KwRound);
     }
     if !matches!(new.phase, Phase::Playing(_)) || !was(|p| matches!(p, Phase::Playing(_))) {
         return out;
@@ -233,6 +254,20 @@ mod tests {
         );
         assert_eq!(news(&a, &b, 0), [Sfx::KwStart]);
         assert!(news(&b, &c, 0).is_empty());
+    }
+
+    #[test]
+    fn a_won_round_has_its_own_sound() {
+        let a = playing();
+        let mut b = playing();
+        (b.phase, b.rounds) = (Phase::Between(300), [1, 0]);
+        assert_eq!(news(&a, &b, 0), [Sfx::KwRound]);
+        assert!(news(&b, &b.clone(), 0).is_empty());
+        // Nobody's round and the match's last one don't.
+        b.rounds = [0, 0];
+        assert!(news(&a, &b, 0).is_empty());
+        (b.phase, b.rounds) = (Phase::Idle, [3, 0]);
+        assert!(news(&a, &b, 0).is_empty());
     }
 
     #[test]

@@ -378,11 +378,13 @@ that it still happens before fixing it.
 - **L53. Killer Wasp, what comes next** (2026-12-30; branch `possible-game-mode-killer-wasp`): step 2, bots for its four jobs (hauler, pusher,
   fighter, queen) with a Bots section in the Game mode builder; step 3, LAN and internet, arena packs, stats and records (`PROTOCOL` goes up); step 4,
   real pictures and polish. The guitar, the sword clang and the sounds of sword and mace are computed placeholders: files called `kwstart.wav`,
-  `kwsword.wav` and `kwmace.wav` in a sound pack replace them.
-- **Q45. Killer Wasp, a pod whose carrier falls into a gravity pit** (2026-12-30): it goes back to its place in the field, since nobody could fetch it out of
-  the pit. Fine, or should it lie beside the pit?
+  `kwsword.wav`, `kwmace.wav`, `kwdash.wav`, `kwlaser.wav` and `kwround.wav` in a sound pack replace them.
+- **Q46. Killer Wasp, the laser and walls** (2026-12-30): he wants it "across the entire map". In Killer Queen Black walls stop it, so they do here.
+  `laser through walls = 1` in the mode's file changes that. Which one shall be the usual?
 
 ## Settled
+
+- **Q45** (2026-12-30): a pod lost in a gravity pit. Settled by itself: he wants no gravity pits in Killer Wasp.
 
 - **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.
 

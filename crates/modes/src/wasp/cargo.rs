@@ -10,6 +10,8 @@ use sim::world::{Event, World};
 
 /// A thrown pod is this much faster than its thrower (pixels per 10 s).
 const THROW: i64 = 3000;
+/// Where a pod is held: this far in front of the ship's middle, in pixels.
+pub const NOSE: i64 = 16;
 /// Ticks it flies at most, and between two throws.
 const FLIGHT: u32 = 150;
 pub const THROW_DELAY: u32 = 100;
@@ -47,8 +49,16 @@ pub struct Pod {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CargoNews {
     Picked(u16),
-    Delivered { player: u16, bay: usize },
-    ThrownIn { player: u16, bay: usize },
+    Delivered {
+        player: u16,
+        bay: usize,
+    },
+    /// `team`: whose bay it is; also the other team's.
+    ThrownIn {
+        player: u16,
+        team: u16,
+        bay: usize,
+    },
     Dropped(u16),
     Lost(u16),
 }
@@ -59,6 +69,23 @@ pub struct Cargo {
     /// Which bays of each team are full.
     pub filled: [Vec<bool>; 2],
     returns: u32,
+}
+
+/// Where player `id` holds his pod; his middle if a wall is there.
+fn open_nose(world: &World, id: u16) -> (i64, i64) {
+    let s = &world.players[id as usize].ship;
+    let (dx, dy) = scaled(s.direction(), PIXEL);
+    let free = |far: i64| {
+        let (x, y) = (s.x + dx * far, s.y + dy * far);
+        !world
+            .map
+            .is_wall_pixel(x.div_euclid(PIXEL), y.div_euclid(PIXEL), 9999)
+    };
+    if (1..=NOSE).all(free) {
+        (s.x + dx * NOSE, s.y + dy * NOSE)
+    } else {
+        (s.x, s.y)
+    }
 }
 
 impl Cargo {
@@ -183,9 +210,10 @@ impl Cargo {
                 _ => continue,
             }
             let (dx, dy) = scaled(s.direction(), THROW);
+            let (x, y) = open_nose(world, id);
             self.pods[i].place = Place::Flying {
-                x: s.x,
-                y: s.y,
+                x,
+                y,
                 vx: s.vx + dx,
                 vy: s.vy + dy,
                 by: id,
@@ -226,14 +254,18 @@ impl Cargo {
                     y += vy / steps;
                 }
             }
-            let team = world.players[by as usize].frequency;
-            if let Some(bay) = (team < 2)
-                .then(|| self.empty_bay(l, team, (x, y)))
-                .flatten()
-            {
+            // It counts for whoever has the bay, as in the original.
+            let hit = [0, 1]
+                .into_iter()
+                .find_map(|t| Some((t, self.empty_bay(l, t, (x, y))?)));
+            if let Some((team, bay)) = hit {
                 self.filled[team as usize][bay] = true;
                 self.pods[i].place = Place::Used(returns);
-                out.push(CargoNews::ThrownIn { player: by, bay });
+                out.push(CargoNews::ThrownIn {
+                    player: by,
+                    team,
+                    bay,
+                });
             } else if ticks + 1 >= FLIGHT {
                 self.pods[i].place = Cargo::lay(&world.map, (x, y));
             } else {
@@ -255,7 +287,11 @@ impl Cargo {
             }
             let at = place(world, id);
             if let Some(i) = self.carried_by(id) {
-                if let Some(bay) = self.empty_bay(l, f, at) {
+                let front = open_nose(world, id);
+                if let Some(bay) = self
+                    .empty_bay(l, f, front)
+                    .or_else(|| self.empty_bay(l, f, at))
+                {
                     self.filled[f as usize][bay] = true;
                     self.pods[i].place = Place::Used(returns);
                     out.push(CargoNews::Delivered { player: id, bay });
@@ -380,7 +416,14 @@ mod tests {
             }
             let mut news = run(&mut w, &l, &mut c, &[0], 1);
             news.extend(run(&mut w, &l, &mut c, &[], 140));
-            assert_eq!(news, vec![CargoNews::ThrownIn { player: 0, bay: 11 }]);
+            assert_eq!(
+                news,
+                vec![CargoNews::ThrownIn {
+                    player: 0,
+                    team: 0,
+                    bay: 11
+                }]
+            );
             assert!(c.filled[0][11]);
         }
     }
@@ -442,6 +485,47 @@ mod tests {
             );
             assert!(matches!(c.pods[0].place, Place::Lying { .. }));
         }
+    }
+
+    #[test]
+    fn a_pod_thrown_into_the_enemys_hive_counts_for_them() {
+        let (mut w, l, mut c) = begin(&[(0, WORKER, 50, 40)]);
+        c.pods[0].place = Place::Carried(0);
+        // Below freq 1's bay 9, facing up.
+        let (x, y) = l.bays[1][8][0];
+        put(&mut w, 0, (x, y + 5));
+        w.players[0].ship.rotation = 0;
+        let mut news = run(&mut w, &l, &mut c, &[0], 1);
+        news.extend(run(&mut w, &l, &mut c, &[], 60));
+        assert_eq!(
+            news,
+            vec![CargoNews::ThrownIn {
+                player: 0,
+                team: 1,
+                bay: 8
+            }]
+        );
+        assert!(c.filled[1][8] && !c.filled[0].contains(&true));
+        // Carried in, it stays his.
+        c.pods[1].place = Place::Carried(0);
+        put(&mut w, 0, l.bays[1][7][0]);
+        assert!(run(&mut w, &l, &mut c, &[], 5).is_empty());
+    }
+
+    #[test]
+    fn the_pod_in_front_is_what_goes_into_the_bay() {
+        let (mut w, l, mut c) = begin(&[(0, WORKER, 50, 40)]);
+        c.pods[0].place = Place::Carried(0);
+        let (x, y) = l.bays[0][4][0];
+        // One tile below the bay (two tiles high), nose up.
+        put(&mut w, 0, (x, y + 2));
+        w.players[0].ship.rotation = 20_000;
+        assert!(run(&mut w, &l, &mut c, &[], 2).is_empty());
+        w.players[0].ship.rotation = 0;
+        assert_eq!(
+            run(&mut w, &l, &mut c, &[], 1),
+            vec![CargoNews::Delivered { player: 0, bay: 4 }]
+        );
     }
 
     #[test]

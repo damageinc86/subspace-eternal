@@ -194,9 +194,8 @@ First map: made by Claude, mirrored left and right, about 160 x 90 tiles
 What stands in for jumping from platform to platform:
 
 - **Shelves:** long walls across the map whose gaps never line up, and half walls that break up straight runs. Every gap is wide enough for every ship.
-- **Gravity pits:** wormholes. `Gravity` is a setting of each ship in the original: here it pulls workers, and not warriors or
-  queens. That is KQB's "workers jump, the others fly", with unchanged physics. Whoever touches the middle is back in his hive;
-  a worker's pod goes back to its place in the field [call: where he fell in, nobody could fetch it].
+- **Molasses** [owner, 2026-12-30, instead of gravity pits]: regions called `molasses` (or `molasses 1` ...). Whoever flies through keeps 35% of
+  his top speed, the queen's dash too (`molasses speed` in the mode's file). An animated placeholder is drawn over them.
 - **The comb:** each cargo bay is a pocket open to one side.
 - **A shaft in the middle**, the quick way between the levels.
 
@@ -291,3 +290,14 @@ They use the path finding and the dodging the game's bots already have. A team a
 KQB's facts: killerqueenblack.wiki (cooldowns, berries, queen guide), the Killer Queen arcade site and wiki, Wikipedia,
 Giant Bomb, reviews. The seconds come from the wiki's table of about 2019; later updates may have changed them.
 Not found: how fast KQB's snail is, and how many pods its maps hold. Those are our own first guesses.
+
+## 12. After the owner's first test (2026-12-30)
+
+- The ways into the hive are 12 tiles wide (they were 5). A cargo bay has only a back wall.
+- A pod thrown into the enemy's hive that lands in one of their empty bays counts for them, as in KQB.
+- A worker holds his pod in front of the nose, like a powerball; it is thrown from there, and it is what goes into the bay.
+- The queen's dash is 9 tiles long (it was 6) and has a quiet slash for a sound. KQB: 0.3 seconds of cooldown after every dash. Here: three in a row with
+  0.05 seconds between them, then 0.9 seconds, the same pause in total. In the mode's file: `dashes in a row`, `dash pause`, `dash rest`.
+- The laser is a beam that kills everybody on its way, as far as the next wall, 4 seconds to reload (2.8 with speed), as in KQB, where walls stop it
+  too. `laser through walls = 1` in the mode's file lets it cross the whole map.
+- "Go go go" only when a round begins. A round that is won has its own sound (`kwround`); the match keeps the victory bell.

@@ -44,7 +44,7 @@ pub(crate) fn tile_of(p: (i64, i64)) -> (i64, i64) {
 }
 
 /// Whether an area holds a tile (areas are sorted by row, then column).
-pub(crate) fn has(tiles: &[(i64, i64)], t: (i64, i64)) -> bool {
+pub fn has(tiles: &[(i64, i64)], t: (i64, i64)) -> bool {
     tiles
         .binary_search_by_key(&(t.1, t.0), |&(x, y)| (y, x))
         .is_ok()

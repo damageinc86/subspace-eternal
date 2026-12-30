@@ -3242,5 +3242,7 @@ kill the queen three times, fill 12 cargo bays, or bring the freighter over your
 - In the code: `crates/sim/src/duty.rs` (a mode takes ships in hand: hold, change in place, protect, dash, mace, sword, shield; nothing of it runs in
   other modes), `crates/modes/src/wasp/` (map scan, cargo, stations, freighter, match), `crates/client/src/wasp/` (pictures, role window, bar on top,
   sounds). Map, settings and sounds are made by `scripts/make_wasp_map.py` and `scripts/make_wasp_sounds.py`.
+- After his first test (2026-12-30): molasses instead of gravity pits, wide ways into the hive, bays with only a back wall, a pod in the enemy's bay
+  counts for them, laser as a beam to the next wall, dashes three in a row. All in section 12 of the design.
 - Not yet: bots that know it, LAN and internet, arena packs, stats (steps 2 and 3). The Arena builder says so if such a mode is chosen.
 - Developer option `SSR_SCRIPT=<file>`: types mode commands, places the ship, holds keys and saves pictures at given ticks (`dev_script.rs`).

@@ -18,4 +18,5 @@ portal), `warppnt` (portal placed); toggles `multion`, `multioff`,
 `victoryl` (music); `hum` (not used by either reference); `arena-enter`.
 
 Our own, made by `scripts/make_wasp_sounds.py` for Killer Wasp (placeholders):
-`kwstart` (heavy guitar, then a sword clang), `kwsword`, `kwmace`.
+`kwstart` (heavy guitar, then a sword clang), `kwsword`, `kwmace`,
+`kwdash` (the queen's dash), `kwlaser`, `kwround` (a round is won).

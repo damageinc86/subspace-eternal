@@ -75,6 +75,8 @@ pub struct Layout {
     pub bases: [Tiles; 2],
     pub fields: Vec<Field>,
     pub stations: Vec<Station>,
+    /// Where ships only crawl along (`molasses`).
+    pub molasses: Tiles,
     /// Closed doors keep both teams in their hives.
     pub gated: bool,
 }
@@ -179,6 +181,7 @@ pub fn scan(map: &TileMap) -> Scan {
 
     let mut bays: [BTreeMap<u32, Tiles>; 2] = Default::default();
     let mut fields = Vec::new();
+    let mut molasses = Tiles::new();
     let mut stations: BTreeMap<u32, Vec<(Upgrade, Tiles)>> = BTreeMap::new();
     for (k, tiles) in &named {
         let words: Vec<&str> = k.split(' ').collect();
@@ -206,6 +209,8 @@ pub fn scan(map: &TileMap) -> Scan {
                     });
                 }
             }
+            // (Any number, and any spelling that starts right.)
+            [w, ..] if w.starts_with("molas") => molasses.extend(tiles),
             ["station", n, what] => match (n.parse(), Upgrade::from_name(what)) {
                 (Ok(n), Some(u)) => stations.entry(n).or_default().push((u, tiles.clone())),
                 _ => out.warnings.push(format!(
@@ -216,6 +221,8 @@ pub fn scan(map: &TileMap) -> Scan {
         }
     }
     fields.sort_by_key(|f| f.number);
+    molasses.sort_by_key(|&(x, y)| (y, x));
+    molasses.dedup();
 
     let counts = [bays[0].len(), bays[1].len()];
     if counts[0] != counts[1] {
@@ -303,6 +310,7 @@ pub fn scan(map: &TileMap) -> Scan {
         bases,
         fields,
         stations: whole,
+        molasses,
         gated: false,
     };
     ways(&open, &layout, &mut out.warnings);
@@ -559,6 +567,7 @@ pub(crate) mod tests {
             Region::rect("freq1 base", 90, 10, 110, 30),
             Region::rect("cargo field 1", 20, 60, 29, 69),
             Region::rect("cargo field 2", 91, 60, 100, 69),
+            Region::rect("Molassas 2", 40, 70, 44, 74),
             Region::rect("station 1 laser", 58, 20, 60, 24),
             Region::rect("station 1 mace", 61, 20, 63, 24),
             Region::rect("station 2 speed", 58, 80, 60, 84),
@@ -617,6 +626,7 @@ pub(crate) mod tests {
         assert_eq!([l.bays[0].len(), l.bays[1].len()], [12, 12]);
         assert_eq!(l.bays[0][9][0], (16, 20)); // number 10 comes tenth
         assert_eq!(l.fields.len(), 2);
+        assert_eq!((l.molasses.len(), l.molasses[0]), (25, (40, 70)));
         assert_eq!(l.stations.len(), 3);
         assert!(!l.gated);
         assert_eq!(l.stations[0].sides[0].0, Upgrade::Laser);

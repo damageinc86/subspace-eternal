@@ -29,21 +29,29 @@ pub enum StrikeKind {
     Mace,
     /// A blade from the ship's middle, which swoops left, then right.
     Sword,
+    /// A beam from the nose, straight on until a wall. It stays where it was
+    /// fired, whatever the ship does.
+    Laser,
 }
 
 impl StrikeKind {
     /// Ticks it lasts.
     pub fn ticks(self) -> u32 {
         match self {
-            StrikeKind::Dash => 25,
+            StrikeKind::Dash => 30,
             StrikeKind::Mace => 20,
             StrikeKind::Sword => 40,
+            StrikeKind::Laser => 40,
         }
     }
 }
 
-/// The dash: 6 tiles in 25 ticks (units per tick, which is also the speed).
-pub const DASH_SPEED: i64 = 6 * UNITS_PER_TILE / 25;
+/// The dash: 9 tiles in 30 ticks (units per tick, which is also the speed).
+pub const DASH_SPEED: i64 = 9 * UNITS_PER_TILE / 30;
+/// The beam: ticks in which it kills (then it only fades), and half its
+/// width in pixels.
+pub const BEAM_KILLS: u32 = 12;
+pub const BEAM_HALF: i64 = 5;
 /// The mace: 2.5 tiles beyond the hull, in pixels.
 pub const MACE_REACH: i64 = 40;
 /// The blade from the ship's middle, in pixels: 3 tiles past the nose.
@@ -65,6 +73,8 @@ pub struct Strike {
     /// The dash's direction, and the speed the ship had before it.
     pub direction: u8,
     before: (i64, i64),
+    /// The beam's start and end.
+    pub beam: Option<[(i64, i64); 2]>,
     /// Whom it has hit already.
     hit: Vec<u16>,
 }
@@ -89,6 +99,11 @@ pub struct Duty {
     pub shield: u8,
     /// The afterburner key does nothing.
     pub slow: bool,
+    /// It flies through something thick: this many percent of its top speed at
+    /// most; 0: nothing there.
+    pub thick: u32,
+    /// His beam goes through walls.
+    pub through: bool,
     /// Fire the guns on the next tick, whatever the keys.
     pub fire: bool,
     pub strike: Option<Strike>,
@@ -191,6 +206,8 @@ impl World {
             return false;
         };
         let (direction, before) = (p.ship.direction() as u8, (p.ship.vx, p.ship.vy));
+        let through = self.duty(id).is_some_and(|d| d.through);
+        let beam = (kind == StrikeKind::Laser).then(|| self.beam(id as usize, through));
         let fit = p.in_game && !p.is_dead();
         let Some(d) = self.duty_mut(id) else {
             return false;
@@ -211,9 +228,39 @@ impl World {
             long,
             direction,
             before,
+            beam,
             hit: Vec::new(),
         });
         true
+    }
+
+    /// The beam player `i` would fire: from his nose to the first wall, or to
+    /// the edge of the map.
+    fn beam(&self, i: usize, through: bool) -> [(i64, i64); 2] {
+        let p = &self.players[i];
+        let nose = self.ships[p.kind.index()].radius_pixels() * UNITS_PER_PIXEL;
+        // (`scaled` itself can't go across a whole map.)
+        const ONE: i64 = 100_000;
+        let (hx, hy) = scaled(p.ship.direction(), ONE);
+        let at = |far: i64| (p.ship.x + hx * far / ONE, p.ship.y + hy * far / ONE);
+        let edge = 1024 * UNITS_PER_TILE;
+        let open = |(x, y): (i64, i64)| {
+            (0..edge).contains(&x)
+                && (0..edge).contains(&y)
+                && (through
+                    || !self.map.is_wall_pixel(
+                        x.div_euclid(UNITS_PER_PIXEL),
+                        y.div_euclid(UNITS_PER_PIXEL),
+                        p.frequency,
+                    ))
+        };
+        // From the middle on, so that a nose in a wall shoots nowhere.
+        let step = 2 * UNITS_PER_PIXEL;
+        let mut far = 0;
+        while open(at(far + step)) {
+            far += step;
+        }
+        [at(nose.min(far)), at(far)]
     }
 
     /// Player `id` fires his guns once; `ready_in` ticks until he can again.
@@ -242,6 +289,14 @@ impl World {
                 (d.strike, d.fire) = (None, false);
                 continue;
             }
+            if d.thick > 0 {
+                // A tenth of what is too fast goes with every tick.
+                let most = i64::from(p.ship.speed) * i64::from(d.thick) / 100;
+                let (vx, vy) = (p.ship.vx, p.ship.vy);
+                if vx * vx + vy * vy > most * most {
+                    (p.ship.vx, p.ship.vy) = (vx * 9 / 10, vy * 9 / 10);
+                }
+            }
             if let Some(s) = &mut d.strike {
                 s.age += 1;
                 let dash = s.kind == StrikeKind::Dash;
@@ -251,7 +306,11 @@ impl World {
                     }
                     d.strike = None;
                 } else if dash {
-                    (p.ship.vx, p.ship.vy) = scaled(u32::from(s.direction), DASH_SPEED);
+                    let slowed = match d.thick {
+                        0 => DASH_SPEED,
+                        n => DASH_SPEED * i64::from(n) / 100,
+                    };
+                    (p.ship.vx, p.ship.vy) = scaled(u32::from(s.direction), slowed);
                 }
             }
         }
@@ -324,6 +383,22 @@ impl World {
         let radius = |p: &Player| self.ships[p.kind.index()].radius_pixels() * UNITS_PER_PIXEL;
         let (dx, dy) = (q.ship.x - p.ship.x, q.ship.y - p.ship.y);
         let reach = match s.kind {
+            StrikeKind::Laser => {
+                let Some([(x0, y0), (x1, y1)]) = s.beam.filter(|_| s.age <= BEAM_KILLS) else {
+                    return false;
+                };
+                let (bx, by) = (i128::from(x1 - x0), i128::from(y1 - y0));
+                let (dx, dy) = (i128::from(q.ship.x - x0), i128::from(q.ship.y - y0));
+                let r = i128::from(radius(q) + BEAM_HALF * UNITS_PER_PIXEL);
+                let sq = bx * bx + by * by;
+                // The point of the beam nearest the other ship.
+                let dot = (bx * dx + by * dy).clamp(0, sq);
+                let (ex, ey) = match sq {
+                    0 => (dx, dy),
+                    _ => (dx - bx * dot / sq, dy - by * dot / sq),
+                };
+                return ex * ex + ey * ey < r * r;
+            }
             StrikeKind::Dash => radius(p) + radius(q),
             StrikeKind::Mace => radius(p) + radius(q) + MACE_REACH * UNITS_PER_PIXEL,
             StrikeKind::Sword => {
@@ -446,7 +521,12 @@ impl World {
                 }
             }
         }
+        let beams = |w: &World, i: usize| matches!(w.duties[i].as_ref().and_then(|d| d.strike.as_ref()), Some(s) if s.kind == StrikeKind::Laser);
         for &(a, b) in &hits {
+            // A beam is nothing to push against.
+            if beams(self, a) || self.duty(b as u16).is_some() && beams(self, b) {
+                continue;
+            }
             let (p, q) = (self.players[a].ship, self.players[b].ship);
             if striking(self, a)
                 && striking(self, b)
@@ -482,6 +562,9 @@ impl World {
             }
             let from = self.players[a].ship;
             if self.shield_stops(b, a as u16, from.x, from.y) {
+                if kind == StrikeKind::Laser {
+                    continue;
+                }
                 if kind == StrikeKind::Dash {
                     stopped.push(a);
                     self.end_strike(a);
@@ -742,14 +825,14 @@ mod tests {
     }
 
     #[test]
-    fn the_dash_goes_six_tiles_and_kills_what_it_touches() {
+    fn the_dash_goes_nine_tiles_and_kills_what_it_touches() {
         let mut w = world(&[(0, 512, 512), (1, 512, 508), (0, 512, 510)]);
         w.players[0].ship.vx = 40;
-        assert!(w.strike(0, StrikeKind::Dash, 30));
+        assert!(w.strike(0, StrikeKind::Dash, 35));
         let y = w.players[0].ship.y;
-        let e = run(&mut w, 26);
+        let e = run(&mut w, 31);
         let gone = y - w.players[0].ship.y;
-        assert!((95_000..=97_000).contains(&gone), "{gone}");
+        assert!((143_000..=145_000).contains(&gone), "{gone}");
         assert!(dead(&w, 1) && !dead(&w, 2));
         assert!(e.contains(&Event::Struck {
             player: 1,
@@ -757,7 +840,7 @@ mod tests {
             kind: StrikeKind::Dash
         }));
         assert_eq!((w.players[0].ship.vx, w.players[0].ship.vy), (40, 0));
-        // Ready again after 30.
+        // Ready again after 35.
         assert!(!w.strike(0, StrikeKind::Dash, 30));
         run(&mut w, 4);
         assert!(w.strike(0, StrikeKind::Dash, 30));
@@ -775,6 +858,85 @@ mod tests {
         assert!(w.players[0].ship.y > 510 * T);
         assert!(!dead(&w, 1));
         assert_eq!(w.players[0].ship.vy, 0);
+    }
+
+    #[test]
+    fn the_beam_kills_everybody_on_its_way_however_far() {
+        // Up from (512, 900): one near, one far, a friend, one beside it.
+        let at = [
+            (0, 512, 900),
+            (1, 512, 890),
+            (1, 512, 30),
+            (0, 512, 700),
+            (1, 515, 600),
+        ];
+        let mut w = world(&at);
+        assert!(w.strike(0, StrikeKind::Laser, 400));
+        run(&mut w, 2);
+        let down: Vec<bool> = (0..5).map(|i| dead(&w, i)).collect();
+        assert_eq!(down, [false, true, true, false, false]);
+        // It stays where it was fired, and only fades later.
+        let beam = w.duty(0).unwrap().strike.as_ref().unwrap().beam;
+        face(&mut w, 0, 10);
+        run(&mut w, BEAM_KILLS);
+        assert_eq!(w.duty(0).unwrap().strike.as_ref().unwrap().beam, beam);
+        place(&mut w, 4, 512 * T, 600 * T);
+        run(&mut w, 10);
+        assert!(!dead(&w, 4));
+        run(&mut w, 40);
+        assert!(w.duty(0).unwrap().strike.is_none());
+    }
+
+    #[test]
+    fn walls_stop_the_beam_unless_the_mode_says_otherwise() {
+        for through in [false, true] {
+            let mut map = TileMap::empty();
+            map.set(512, 700, 1);
+            let mut w = world_on(map, &[(0, 512, 800), (1, 512, 600)]);
+            w.duty_mut(0).unwrap().through = through;
+            w.strike(0, StrikeKind::Laser, 400);
+            let end = w.duty(0).unwrap().strike.as_ref().unwrap().beam.unwrap()[1].1;
+            run(&mut w, 3);
+            assert_eq!(dead(&w, 1), through);
+            assert_eq!(end < 700 * T, through);
+        }
+    }
+
+    #[test]
+    fn a_shield_stops_the_beam() {
+        let mut w = shielded(20);
+        w.strike(0, StrikeKind::Laser, 400);
+        let e = run(&mut w, 30);
+        assert!(!dead(&w, 1));
+        let hits = e.iter().filter(|e| matches!(e, Event::ShieldHit { .. }));
+        assert_eq!(hits.count(), 1);
+    }
+
+    #[test]
+    fn what_is_thick_slows_ships_and_dashes() {
+        let go = |thick: u32, dash: bool| {
+            let mut w = world(&[(0, 512, 512)]);
+            let y = w.players[0].ship.y;
+            if dash {
+                w.strike(0, StrikeKind::Dash, 30);
+            }
+            let up = Input {
+                forward: true,
+                ..Input::NONE
+            };
+            for _ in 0..if dash { 30 } else { 300 } {
+                w.duty_mut(0).unwrap().thick = thick;
+                w.step(&[up]);
+            }
+            (y - w.players[0].ship.y, -w.players[0].ship.vy)
+        };
+        let (free, slow) = (go(0, false).1, go(40, false).1);
+        assert!(slow > 0 && slow <= free * 42 / 100, "{slow} of {free}");
+        let (free, slow) = (go(0, true).0, go(40, true).0);
+        assert!(
+            (free * 38..=free * 42).contains(&(slow * 100)),
+            "{slow} of {free}"
+        );
     }
 
     #[test]
