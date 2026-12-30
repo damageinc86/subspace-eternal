@@ -1138,11 +1138,16 @@ mod tests {
         assert!(a.shows("?squadjoin="));
         a.chats.command("?squadcreate=The Aces:tiger").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[0].shows("1 online"));
-        assert!(a.heard("successfully created") && a.shows("#The Aces"));
+        // (Its answer comes on a line of its own.)
+        until(&mut [&mut a, &mut b2], |s| {
+            s[0].heard("successfully created") && s[0].shows("#The Aces")
+        });
         b2.chats.command("?squadjoin=the aces:lion").unwrap();
         b2.chats.command("?squadjoin=the aces:tiger").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[0].shows("2 online"));
-        assert!(b2.heard("Invalid password") && b2.heard("successfully changed"));
+        until(&mut [&mut a, &mut b2], |s| {
+            s[1].heard("Invalid password") && s[1].heard("successfully changed")
+        });
         until(&mut [&mut a, &mut b2], |s| s[1].chats.squad.is_some());
         let before = b2.chats.new_lines();
         a.chat.send_line("#hi aces");
