@@ -3,7 +3,7 @@
 (assets/ships/killer-wasp.conf). Run from the project's folder.
 
 The map is 160 x 90 tiles around the middle of the arena, mirrored left and
-right (docs/mockups/killer-wasp-first-map.png). Region names as in the design.
+right (docs/mockups/killer-wasp-first-map-open.png). Region names as in the design.
 """
 import re
 
@@ -36,28 +36,25 @@ def gap(*r):
 build(0, 0, 79, 0)
 build(0, 89, 79, 89)
 build(0, 0, 0, 89)
-# Shelves: long walls whose gaps never line up.
-for y, gaps in (
-    (26, ((36, 40), (60, 64))),
-    (38, ((10, 14), (48, 52))),
-    (50, ((28, 32), (62, 66))),
-    (62, ((12, 16), (50, 54))),
-    (76, ((24, 28), (60, 64))),
+# No rooms (owner, 2026-12-30: "a lot of open space to fly and jump from
+# platform to platform", as in Killer Queen Black): short platforms in one open
+# space, never less than ten tiles apart, staggered from row to row.
+for x0, x1, y in (
+    (46, 57, 17),  # under station 1
+    (72, 79, 11),
+    (35, 45, 27),
+    (62, 71, 28),
+    (2, 17, 38),  # under cargo field 1
+    (76, 79, 39),
+    (43, 56, 45),  # under field 3
+    (6, 17, 52),  # under station 3
+    (24, 37, 60),  # under field 5
+    (66, 73, 54),
+    (47, 56, 61),
+    (14, 25, 77),
+    (50, 61, 77),
 ):
-    build(0, y, 71, y)
-    for a, b in gaps:
-        gap(a, y, b, y)
-build(66, 76, 79, 76)
-# The shaft in the middle.
-build(71, 26, 71, 62)
-gap(71, 30, 71, 34)
-gap(71, 53, 71, 58)
-# Half walls.
-for r in ((24, 33, 24, 38), (44, 26, 44, 32), (42, 44, 42, 50), (20, 38, 20, 44),
-          (40, 56, 40, 62), (64, 38, 64, 43), (44, 76, 44, 82), (14, 82, 14, 89)):
-    build(*r)
-build(48, 8, 56, 8)
-build(48, 16, 56, 16)
+    build(x0, y, x1, y)
 # The hive: 12 places for cargo with only a back wall each (owner, 2026-12-30),
 # and two wide ways out with doors.
 build(30, 0, 30, 21)
@@ -105,14 +102,14 @@ for n, (x, y) in enumerate(bays, 1):
     region(f"freq0_cb_{n:02}", rect(x, y, x + 1, y + 1), ORANGE)
     region(f"freq1_cb_{n:02}", mirrored(rect(x, y, x + 1, y + 1)), BLUE)
 n = 1
-for r in ((3, 28, 14, 35), (49, 41, 60, 48), (20, 53, 31, 60), (30, 79, 41, 86)):
+for r in ((4, 30, 15, 37), (44, 37, 55, 44), (25, 52, 36, 59), (30, 80, 41, 87)):
     for area in (rect(*r), mirrored(rect(*r))):
         region(f"cargo field {n}", area, GOLD)
         n += 1
 
 # Molasses slows whoever flies through (owner, 2026-12-30, instead of wormholes).
 n = 1
-for r in ((56, 52, 65, 60), (26, 40, 35, 48)):
+for r in ((24, 36, 34, 44), (58, 40, 67, 48)):
     for area in (rect(*r), mirrored(rect(*r))):
         region(f"molasses {n}", area, (96, 56, 24))
         n += 1
@@ -124,8 +121,8 @@ def station(n, x, y, left, right):
 
 station(1, 52, 12, "speed", "shield")
 station(2, 108, 12, "shield", "speed")
-station(3, 12, 45, "laser", "mace")
-station(4, 148, 45, "mace", "laser")
+station(3, 12, 47, "laser", "mace")
+station(4, 148, 47, "mace", "laser")
 station(5, 80, 83, "sword", "laser")
 
 
@@ -155,8 +152,9 @@ for s in SHIPS:
            CloakStatus=0, StealthStatus=0, XRadarStatus=0, AntiWarpStatus=0, DamageFactor=0,
            InitialRotation=280, MaximumRotation=280, InitialThrust=18, MaximumThrust=22,
            InitialSpeed=2600, MaximumSpeed=3300, AfterburnerEnergy=9000, Radius=18)
-# The worker: small and slow.
-change("Spider", InitialThrust=15, MaximumThrust=19, InitialSpeed=1800, MaximumSpeed=2500, Radius=12)
+# The worker: small and slow; his afterburner only turns him tighter (owner,
+# 2026-12-30), so its thrust is high.
+change("Spider", InitialThrust=15, MaximumThrust=26, InitialSpeed=1800, MaximumSpeed=2500, Radius=12)
 change("Nightwasp", InitialThrust=22, MaximumThrust=26, InitialSpeed=3100, MaximumSpeed=3900,
        InitialRotation=320, MaximumRotation=320, Radius=14)
 change("Bullet", BulletDamageLevel=5000, BulletDamageUpgrade=0, BulletAliveTime=250, ExactDamage=1)

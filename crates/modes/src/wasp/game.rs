@@ -724,11 +724,11 @@ impl Wasp {
                     }
                 }
             }
-            let slow = matches!(self.roles[i], Role::Worker);
+            let tight = matches!(self.roles[i], Role::Worker);
             let at = tile_of(place(world, id));
             let thick = self.layout.as_ref().is_some_and(|l| has(&l.molasses, at));
             if let Some(d) = world.duty_mut(id) {
-                d.slow = slow;
+                d.tight = tight;
                 d.through = self.rules.laser_walls == 1;
                 d.thick = if thick { self.rules.molasses } else { 0 };
             }
@@ -934,6 +934,13 @@ impl Wasp {
             match e {
                 Event::Struck { player, by, kind } => {
                     self.log.push(format!("{kind:?} of {by} hit {player}"));
+                    // A dash that kills is paid back: no pause after it.
+                    if kind == StrikeKind::Dash && self.rules.dash_reward > 0 {
+                        if let Some(d) = world.duty_mut(by) {
+                            d.ready_in = 0;
+                        }
+                        self.dashes[by as usize].0 = 0;
+                    }
                 }
                 Event::ShieldHit { player, by, left } => {
                     self.log
@@ -973,13 +980,11 @@ impl Wasp {
         for n in self.cargo.tick(world, &l) {
             self.log.push(format!("cargo {n:?}"));
             let f = match n {
-                CargoNews::Delivered { player, .. } => {
-                    Some(world.players[player as usize].frequency as usize)
-                }
-                CargoNews::ThrownIn { player, team, .. } => {
+                CargoNews::Delivered { player, team, .. }
+                | CargoNews::ThrownIn { player, team, .. } => {
                     if world.players[player as usize].frequency != team {
                         out.push(say(format!(
-                            "{} threw a pod into {}'s hive: it counts for them!",
+                            "{} put a pod into {}'s hive: it counts for them!",
                             name(player),
                             TEAMS[team as usize]
                         )));
@@ -1323,11 +1328,11 @@ mod tests {
     }
 
     #[test]
-    fn workers_have_no_afterburner() {
+    fn a_workers_afterburner_is_for_turning() {
         let mut t = begin();
         t.go();
-        assert!(!t.w.duty(0).unwrap().slow);
-        assert!(t.w.duty(2).unwrap().slow);
+        assert!(!t.w.duty(0).unwrap().tight);
+        assert!(t.w.duty(2).unwrap().tight);
     }
 
     #[test]
@@ -1677,7 +1682,7 @@ mod tests {
         assert_eq!(count(&["sword"]), 25);
         assert_eq!(count(&["speed", "sword"]), 34);
         assert_eq!(count(&["mace"]), 17);
-        // Three dashes of 30 + 5, 5 and 90, over and over.
+        // A dash of 30 and a pause of 30, over and over.
         assert_eq!(count(&["queen"]), 17);
         assert_eq!(count(&["worker"]), 0);
     }
@@ -1695,8 +1700,54 @@ mod tests {
     }
 
     #[test]
+    fn a_dash_that_kills_is_followed_by_another_at_once() {
+        for reward in [0, 1] {
+            let rules = WaspRules {
+                dash_reward: reward,
+                ..Default::default()
+            };
+            let mut t = begin_with(rules, &[WORKER, WORKER]);
+            t.go();
+            t.type_(0, ".kw queen").unwrap();
+            // Two enemies one after the other, ten tiles apart.
+            t.type_(0, ".kw enemy").unwrap();
+            put(&mut t.w, 0, (50, 100));
+            t.w.players[0].ship.rotation = 10_000;
+            t.run(4, &[]);
+            let foe = t.g.dummy.unwrap();
+            put(&mut t.w, foe, (54, 100));
+            // Held down: the next one comes as soon as it may.
+            let mut starts = Vec::new();
+            for n in 0..130 {
+                t.run(1, &[0]);
+                if t.w
+                    .duty(0)
+                    .unwrap()
+                    .strike
+                    .as_ref()
+                    .is_some_and(|s| s.age == 0)
+                {
+                    starts.push(n);
+                }
+            }
+            assert!(t.w.players[foe as usize].is_dead());
+            let gaps: Vec<i32> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+            // The kill's gap is a dash long; after a miss there is the pause.
+            assert!((60..=61).contains(&gaps[1]), "{gaps:?}");
+            let first = if reward > 0 { 30..=31 } else { 60..=61 };
+            assert!(first.contains(&gaps[0]), "{gaps:?}");
+        }
+    }
+
+    #[test]
     fn a_rest_forgets_the_dashes_before_it() {
-        let mut t = begin_with(WaspRules::default(), &[WORKER]);
+        let rules = WaspRules {
+            dashes: 3,
+            dash_pause: 5,
+            dash_rest: 90,
+            ..Default::default()
+        };
+        let mut t = begin_with(rules, &[WORKER]);
         t.go();
         t.type_(0, ".kw queen").unwrap();
         for _ in 0..3 {

@@ -77,6 +77,9 @@ pub struct Screen {
     view: Option<View>,
     /// The strikes seen on the last frame, by player.
     striking: Vec<bool>,
+    /// The freighter's, by the team that pushes; and when they were last seen to.
+    engines: [art::Engines; 2],
+    seen: u64,
     /// Behind thrown nuggets.
     sparks: Vec<art::Spark>,
 }
@@ -93,6 +96,7 @@ impl Screen {
             self.view = None;
             self.striking.clear();
             self.sparks.clear();
+            self.engines = Default::default();
             return;
         };
         if self.art.is_none() {
@@ -111,6 +115,16 @@ impl Screen {
                     sounds.play_at(sfx, near_point(game, (b.x, b.y)));
                 }
             }
+        }
+        let ticks = game.tick.saturating_sub(self.seen);
+        self.seen = game.tick;
+        for t in 0..2 {
+            // Pushed, and nobody blocks.
+            let on = new
+                .freighter
+                .as_ref()
+                .is_some_and(|f| f.dock[t].is_some() && f.dock[1 - t].is_none() && f.heat[t] == 0);
+            self.engines[t].go(on, ticks);
         }
         leave_sparks(&mut self.sparks, &new, game.tick);
         self.view = Some(new);
@@ -142,7 +156,7 @@ impl Screen {
             &self.art,
             game.mode.wasp().and_then(|w| w.layout()),
         ) {
-            a.draw_under(v, l, font, cam, game, &self.sparks);
+            a.draw_under(v, l, font, cam, game, &self.sparks, &self.engines);
             a.draw_beams(game, cam);
         }
     }

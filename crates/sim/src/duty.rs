@@ -97,8 +97,9 @@ pub struct Duty {
     pub homes: [Option<(i64, i64)>; 2],
     /// Hits the shield in front still takes.
     pub shield: u8,
-    /// The afterburner key does nothing.
-    pub slow: bool,
+    /// The afterburner only pushes harder, for tight turns: no higher top
+    /// speed, and it takes no energy.
+    pub tight: bool,
     /// It flies through something thick: this many percent of its top speed at
     /// most; 0: nothing there.
     pub thick: u32,
@@ -341,7 +342,7 @@ impl World {
         let (pressed, fire) = (input.bullet && !d.down, d.fire);
         d.down = input.bullet;
         d.fire = false;
-        let (held, slow) = (d.hold.is_some(), d.slow);
+        let held = d.hold.is_some();
         let turn = [input.left, input.right];
         let tapped = [0, 1].map(|k| held && turn[k] && !d.turning[k]);
         d.turning = turn;
@@ -365,7 +366,7 @@ impl World {
             backward: input.backward && !held && !dashing,
             left: input.left && !held,
             right: input.right && !held,
-            afterburner: input.afterburner && !held && !dashing && !slow,
+            afterburner: input.afterburner && !held && !dashing,
             bullet: fire,
             ..Input::NONE
         }
@@ -723,22 +724,28 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_ship_flies_as_if_without_the_afterburner_key() {
-        let fly = |slow: bool, afterburner: bool| {
+    fn a_tight_afterburner_pushes_harder_but_no_faster_and_costs_nothing() {
+        let fly = |tight: bool, afterburner: bool, ticks: u32| {
             let mut w = world(&[(0, 512, 512)]);
-            w.duty_mut(0).unwrap().slow = slow;
+            w.duty_mut(0).unwrap().tight = tight;
+            let full = w.players[0].ship.energy;
             let push = Input {
                 forward: true,
                 afterburner,
                 ..Input::NONE
             };
-            for _ in 0..100 {
+            for _ in 0..ticks {
                 w.step(&[push]);
             }
-            w.players[0].ship.vy
+            let s = &w.players[0].ship;
+            (-s.vy, s.energy == full)
         };
-        assert_eq!(fly(true, true), fly(false, false));
-        assert_ne!(fly(false, true), fly(false, false));
+        // Sooner up to the same speed.
+        assert!(fly(true, true, 20).0 > fly(true, false, 20).0);
+        assert_eq!(fly(true, true, 400), fly(false, false, 400));
+        // An ordinary one is faster, and is paid for.
+        let ordinary = fly(false, true, 120);
+        assert!(ordinary.0 > fly(true, true, 120).0 && !ordinary.1);
     }
 
     #[test]

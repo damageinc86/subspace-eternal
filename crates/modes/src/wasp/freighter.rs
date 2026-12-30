@@ -414,6 +414,26 @@ mod tests {
         assert!(t.run(3, &[]).is_empty());
     }
 
+    /// Owner, 2026-12-30: the hull stays open, so that a queen can dash through
+    /// it at whoever is docked, as at the snail's rider in KQB.
+    #[test]
+    fn a_queen_dashes_through_the_hull_and_kills_who_is_docked() {
+        let mut t = begin();
+        t.dock(0);
+        t.run(1, &[]);
+        t.w.refit(3, crate::wasp::QUEEN);
+        // On the hull, five tiles in front of him, facing him.
+        let h = t.f.dock_place(&t.l.track, 0);
+        let s = &mut t.w.players[3].ship;
+        (s.x, s.y, s.vx, s.vy) = (h.x - 7 * TILE, h.y, 0, 0);
+        s.rotation = 10_000;
+        assert!(t.w.strike(3, sim::duty::StrikeKind::Dash, 0));
+        t.run(30, &[]);
+        assert!(t.w.players[0].is_dead());
+        let x = place(&t.w, 3).0;
+        assert!(x > h.x - 2 * TILE, "{} tiles short", (h.x - x) / TILE);
+    }
+
     /// Team 0 pushes, team 1 blocks since `n` ticks.
     fn blocked(n: u32) -> Test {
         let mut t = begin();

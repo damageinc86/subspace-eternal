@@ -3263,13 +3263,15 @@ kill the queen three times, fill 12 cargo bays, or bring the freighter over your
   other modes), `crates/modes/src/wasp/` (map scan, cargo, stations, freighter, match), `crates/client/src/wasp/` (pictures, role window, bar on top,
   sounds). Map, settings and sounds are made by `scripts/make_wasp_map.py` and `scripts/make_wasp_sounds.py`.
 - After his first test (2026-12-30): molasses instead of gravity pits, wide ways into the hive, bays with only a back wall, a pod in the enemy's bay
-  counts for them, laser as a beam to the next wall, dashes three in a row. All in section 12 of the design.
+  counts for them, laser as a beam to the next wall. All in section 12 of the design.
 - **Any map** (owner, 2026-12-30: "we want to allow all sorts of maps to be created"): every picture of the mode is put where the map's regions are, at their
   size and shape, never at fixed places or for one map only. Areas (finish lines, cargo fields) are made of pieces for middle, edge and corner, molasses
   of drifting puffs of gas (owner: cloudy, not slimy);
   a cargo bay fits its region; freighter and stations have one size, and the scan says where a map has no room for them.
 - The nugget is treated like the original's powerball (owner, 2026-12-30): its size, place under the ship's nose, pace, dim flight and sparks. A station is one
   rectangle, `station 1 laser & mace`, 8 x 4 tiles lying or 4 x 8 standing (his idea). Section 15 of the design.
+- One dash and a pause as in KQB, but none after a kill; the freighter's hull is never solid, so that a queen can dash through it at whoever is docked
+  (owner, 2026-12-30; section 17).
 - The style notes come to `main` with this branch's own merge, not before (owner, 2026-12-30).
 - Not yet: bots that know it, LAN and internet, arena packs, stats (steps 2 and 3). The Arena builder says so if such a mode is chosen.
 - Developer option `SSR_SCRIPT=<file>`: types mode commands, places the ship, holds keys and saves pictures at given ticks (`dev_script.rs`).

@@ -5,7 +5,7 @@
 
 use super::ground::heart;
 use super::{faded, ACCENT, NAME, TEAM};
-use crate::art::{ship_rect, Art, Rgba};
+use crate::art::{ship_rect, Art, Effect, Rgba};
 use crate::game::Game;
 use crate::ui::{BitmapFont, TextColour};
 use macroquad::prelude::*;
@@ -209,8 +209,30 @@ pub struct WaspArt {
     dock: [Texture2D; 2],
     station: super::station::Pictures,
     nugget: Texture2D,
+    /// The original's exhaust pictures, and the size of one.
+    exhaust: (Texture2D, (f32, f32)),
     rail: [Texture2D; 2],
     ground: super::ground::Ground,
+}
+
+/// How much the freighter's engines burn and smoke, 0 to 1: they take their
+/// time to start and to go out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Engines {
+    pub flame: f32,
+    pub smoke: f32,
+}
+
+impl Engines {
+    /// `ticks` later, running or not.
+    pub fn go(&mut self, on: bool, ticks: u64) {
+        let to = |v: f32, long: f32| {
+            let step = ticks as f32 / long;
+            (v + if on { step } else { -step }).clamp(0.0, 1.0)
+        };
+        self.flame = to(self.flame, 80.0);
+        self.smoke = to(self.smoke, 250.0);
+    }
 }
 
 /// What a thrown nugget leaves behind, in map pixels.
@@ -325,6 +347,11 @@ impl WaspArt {
                 built_in(include_bytes!("../../../../assets/wasp/dock-lights.png")),
             ],
             station: super::station::Pictures::new(),
+            exhaust: {
+                let sheet = art.effect(Effect::Exhaust);
+                let (w, h) = sheet.frame_size();
+                (texture(&sheet.image), (w as f32, h as f32))
+            },
             nugget: built_in(include_bytes!("../../../../assets/wasp/nugget.png")),
             rail: [
                 built_in(include_bytes!("../../../../assets/wasp/rail.png")),
@@ -369,6 +396,7 @@ impl WaspArt {
 
     /// Everything on the ground: track, finish lines, bays, stations, cargo
     /// and the freighter.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_under(
         &self,
         v: &View,
@@ -377,6 +405,7 @@ impl WaspArt {
         cam: (f32, f32),
         game: &Game,
         sparks: &[Spark],
+        engines: &[Engines; 2],
     ) {
         let tick = game.tick;
         let to = |x: f32, y: f32| crate::to_screen(cam, x, y);
@@ -457,7 +486,7 @@ impl WaspArt {
         if let Some(f) = &v.freighter {
             let (x, y) = to(f.x as f32 / 1000.0, f.y as f32 / 1000.0);
             if near(x, y) {
-                self.freighter(f, vec2(x, y), tick);
+                self.freighter(f, engines, vec2(x, y), tick);
             }
         }
         for s in sparks {
@@ -588,7 +617,53 @@ impl WaspArt {
         }
     }
 
-    fn freighter(&self, f: &FreighterView, at: Vec2, tick: u64) {
+    /// The two engines that burn when team `t` pushes: the original's exhaust
+    /// pictures, four times as slow as a ship's, then faint grey smoke from
+    /// the very ends (owner, 2026-12-30). Blue's are the original's blue ones.
+    fn engines(&self, at: Vec2, d: f32, t: usize, e: &Engines, tick: u64) {
+        // Team 0 goes back along the track.
+        let behind = if t == 0 { 1.0 } else { -1.0 };
+        const LIFE: u64 = 88;
+        const SMOKE: u64 = 300;
+        for (n, side) in [-34.0f32, 34.0].into_iter().enumerate() {
+            let n = n as u64;
+            // Smoke first, it lies under the flames.
+            for k in 0..7u64 {
+                let now = tick + n * 23 + k * SMOKE / 7;
+                let (age, which) = ((now % SMOKE) as f32 / SMOKE as f32, now / SMOKE + k + n);
+                let sway = (which as f32 * 2.4).sin() * 9.0 * age;
+                let p = at + turned(d, behind * (112.0 + 74.0 * age), side + sway);
+                let a = e.smoke * 0.34 * (age * 6.0).min(1.0) * (1.0 - age).powf(1.3);
+                let grey = Color::new(0.62, 0.63, 0.66, a);
+                self.ground.wisp(p, 18.0 + 40.0 * age, which, grey);
+            }
+            for lane in [-4.0f32, 4.0] {
+                for k in 0..4u64 {
+                    let now = tick + n * 11 + k * LIFE / 4 + if lane > 0.0 { LIFE / 8 } else { 0 };
+                    let age = (now % LIFE) as f32 / LIFE as f32;
+                    // It is pushed out and slows down, as a ship's.
+                    let far = 100.0 + 24.0 * (1.0 - (1.0 - age).powi(2));
+                    let p = at + turned(d, behind * far, side + lane * (0.5 + 0.5 * age));
+                    // (The later pictures are smoke: ours is above.)
+                    let frame = 1.0 + (age * 9.0).floor();
+                    let (w, h) = self.exhaust.1;
+                    let a = e.flame * ((1.0 - age) * 2.5).min(1.0);
+                    draw_texture_ex(
+                        &self.exhaust.0,
+                        (p.x - w / 2.0).round(),
+                        (p.y - h / 2.0).round(),
+                        faded(WHITE, a),
+                        DrawTextureParams {
+                            source: Some(Rect::new(frame * w, t as f32 * h, w, h)),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn freighter(&self, f: &FreighterView, engines: &[Engines; 2], at: Vec2, tick: u64) {
         let d = f32::from(f.facing);
         let long = HALF_LONG as f32 / 1000.0;
         // Who pushes, if nobody blocks him; team 0 goes back along the track.
@@ -598,17 +673,8 @@ impl WaspArt {
             _ => None,
         };
         let time = tick as f32;
-        // The engines behind burn.
-        if let Some((t, ahead)) = pushed {
-            for side in [-37.0, 37.0] {
-                let beat = 1.0 + 0.25 * (time * 0.9 + side).sin();
-                for (far, r, a) in [(0.0, 7.0, 0.55), (7.0, 5.5, 0.35), (13.0, 4.0, 0.2)] {
-                    let p = at + turned(d, -ahead * (100.0 + far * beat), side);
-                    draw_circle(p.x, p.y, r * beat, faded(TEAM[t], a));
-                }
-                let p = at + turned(d, -ahead * 99.0, side);
-                draw_circle(p.x, p.y, 3.0 * beat, faded(WHITE, 0.85));
-            }
+        for (t, e) in engines.iter().enumerate() {
+            self.engines(at, d, t, e, tick);
         }
         for t in 0..2 {
             // Team 1's dock is behind on the way to freq 1's finish line.
@@ -656,16 +722,17 @@ impl WaspArt {
         let [metal, lights] = &self.freighter;
         sprite(metal, at, d, false, WHITE);
         sprite(lights, at, d, false, Color::new(1.0, 0.86, 0.5, 0.95));
-        // Lights run along both walls the way it goes; at rest they glimmer.
+        // Lights run slowly along both walls the way it goes; at rest they
+        // glimmer.
         for i in 0..12 {
             let along = -82.5 + i as f32 * 15.0;
             let (c, a) = match pushed {
                 Some((t, ahead)) => {
-                    let wave = (time * 0.035 - ahead * i as f32 / 6.0).rem_euclid(1.0);
+                    let wave = (time * 0.005 - ahead * i as f32 / 6.0).rem_euclid(1.0);
                     (TEAM[t], (1.0 - wave * 1.6).max(0.12))
                 }
-                None if f.heat != [0, 0] => (HOT, 0.5 + 0.5 * (time * 0.12).sin()),
-                None => (WHITE, 0.16 + 0.1 * (time * 0.03 + i as f32).sin()),
+                None if f.heat != [0, 0] => (HOT, 0.5 + 0.5 * (time * 0.025).sin()),
+                None => (WHITE, 0.16 + 0.1 * (time * 0.008 + i as f32).sin()),
             };
             for side in [-31.3, 31.3] {
                 let p = at + turned(d, along, side);
@@ -674,7 +741,7 @@ impl WaspArt {
             }
         }
         // The dish on the bridge turns.
-        let arm = turned(time * 0.12, 6.5, 0.0);
+        let arm = turned(time * 0.07, 6.5, 0.0);
         let (a, b) = (at + arm, at - arm);
         draw_line(
             a.x + 1.0,

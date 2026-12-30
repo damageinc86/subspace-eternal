@@ -15,8 +15,9 @@ This build is for you alone, in the Game mode builder. The other pilots come nex
 
 | Do this | You should see |
 |---|---|
+| Worker: hold **Shift** (afterburner) while thrusting | You turn much tighter; your top speed stays the same and no energy is used |
 | Worker: fly over a yellow pod | You hold it in front of your nose |
-| Fly with it into one of the outlined squares in your hive | The square is full, `Cargo 01/12` on top |
+| Fly with it into one of the outlined squares in your hive (an enemy's square takes it too, but it counts for them) | The square is full, `Cargo 01/12` on top |
 | Worker with a pod: press **Ctrl** | You throw it: it rolls out and bounces off walls. If it lands in one of the enemy's empty squares, it counts for them |
 | Throw it at a teammate (`.kw friend`) | A worker with free hands catches it and flies on with it |
 | Throw it at an enemy (`.kw enemy`) | It bounces off him and goes dim. Nobody can take it until it lies still, then any worker of either team can |
@@ -24,7 +25,7 @@ This build is for you alone, in the Game mode builder. The other pilots come nex
 | Worker: fly into the orange ring at the freighter | You are locked in and push it towards your finish line |
 | Press **Ctrl** there | You are let go; nothing is fired |
 | Queen: touch a station | It turns your colour |
-| Queen: **Ctrl** | The deadly dash; hold it: three in a row, then a short rest |
+| Queen: **Ctrl** | The deadly dash, then 0.3 seconds of pause. If the dash kills somebody, there is no pause: she can dash again at once |
 | Worker with a pod: fly into the middle of your station | It shuts round you. Tap **left** or **right** at once for the power on that side (**Ctrl** settles it); its sign blazes, it opens, and you come out changed |
 
 Three ways to win a round: fill 12 bays, freighter over your line (about 75 seconds of pushing), or kill the enemy queen three times. Three rounds win.
@@ -61,7 +62,7 @@ Put the map in a folder inside `maps`, choose it in the Game mode builder: what 
 
 Save the mode in the Game mode builder (**Save mode as...**), then open its file in the folder `library\modes` next to the game with Notepad:
 
-- `dashes in a row = 3`, `dash pause = 5`, `dash rest = 90` (hundredths of a second; Killer Queen Black is 1, 0 and 30)
+- `dashes in a row = 1`, `dash pause = 0`, `dash rest = 30` (hundredths of a second), `dash again after a kill = 1` (0: never, as in Killer Queen Black)
 - `molasses speed = 35` (percent of the top speed)
 - `laser through walls = 0` (1: it crosses the whole map)
 

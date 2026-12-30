@@ -70,6 +70,7 @@ pub struct Ground {
     pub bay: [Sheet; 2],
     pub finish: [Sheet; 2],
     pub field: Sheet,
+    /// Wisps of fog, 128 x 128 each.
     puffs: Texture2D,
 }
 
@@ -92,18 +93,32 @@ impl Ground {
         }
     }
 
-    /// Molasses: a field of heavy gas (owner, 2026-12-30: "gaseous cloudy",
-    /// no slime). Every tile has its own soft puffs that wander and turn round
-    /// their place, so it takes any shape and thins out at the edge: dark
-    /// smoke below, then brighter billows, then a few glowing wisps.
+    /// One wisp of fog at `at`.
+    pub fn wisp(&self, at: Vec2, size: f32, which: u64, c: Color) {
+        draw_texture_ex(
+            &self.puffs,
+            at.x - size / 2.0,
+            at.y - size / 2.0,
+            c,
+            DrawTextureParams {
+                source: Some(Rect::new((which % 4) as f32 * 128.0, 0.0, 128.0, 128.0)),
+                dest_size: Some(Vec2::splat(size)),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Molasses: slight fog (owner, 2026-12-30: "gaseous cloudy", no slime, and
+    /// nothing in it that looks like skulls). Every tile has its own large,
+    /// thin wisps that wander round their place, so it takes any shape and
+    /// thins out at the edge. Even in colour, with no light or shadow.
     pub fn molasses(&self, seen: &[((i64, i64), Vec2)], tick: u64) {
         let time = tick as f32 / 100.0;
-        // How many tiles share a puff, its size, how far and fast it wanders,
+        // How many tiles share a wisp, its size, how far and fast it wanders,
         // its colour.
         let layers = [
-            (1, 46.0, 5.0, 0.23, Color::new(0.38, 0.21, 0.10, 0.30)),
-            (2, 50.0, 9.0, 0.31, Color::new(0.92, 0.55, 0.23, 0.30)),
-            (7, 40.0, 13.0, 0.43, Color::new(1.0, 0.78, 0.42, 0.36)),
+            (1, 58.0, 5.0, 0.20, Color::new(0.52, 0.34, 0.18, 0.075)),
+            (3, 84.0, 12.0, 0.26, Color::new(0.82, 0.58, 0.33, 0.10)),
         ];
         for (n, (share, size, far, pace, colour)) in layers.into_iter().enumerate() {
             for &((tx, ty), p) in seen {
@@ -131,9 +146,8 @@ impl Ground {
                     m.y - size / 2.0,
                     faded(colour, 0.85 + 0.15 * breath),
                     DrawTextureParams {
-                        source: Some(Rect::new((odd % 4) as f32 * 64.0, 0.0, 64.0, 64.0)),
+                        source: Some(Rect::new((odd % 4) as f32 * 128.0, 0.0, 128.0, 128.0)),
                         dest_size: Some(Vec2::splat(size)),
-                        // (Only a little: its light comes from the top left.)
                         rotation: 0.35 * (turn * 0.7 * way + own).sin(),
                         ..Default::default()
                     },

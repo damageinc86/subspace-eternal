@@ -65,8 +65,10 @@ pub struct Pod {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CargoNews {
     Picked(u16),
+    /// `team`: whose bay it is; also the other team's.
     Delivered {
         player: u16,
+        team: u16,
         bay: usize,
     },
     /// `team`: whose bay it is; also the other team's.
@@ -394,13 +396,21 @@ impl Cargo {
             let at = place(world, id);
             if let Some(i) = self.carried_by(id) {
                 let front = open_nose(world, id);
-                if let Some(bay) = self
-                    .empty_bay(l, f, front)
-                    .or_else(|| self.empty_bay(l, f, at))
-                {
-                    self.filled[f as usize][bay] = true;
+                // The pod in front first, then he himself; also in the other
+                // team's bays, for them (owner, 2026-12-30).
+                let hit = [front, at].into_iter().find_map(|p| {
+                    [f, 1 - f]
+                        .into_iter()
+                        .find_map(|t| Some((t, self.empty_bay(l, t, p)?)))
+                });
+                if let Some((team, bay)) = hit {
+                    self.filled[team as usize][bay] = true;
                     self.pods[i].place = Place::Used(returns);
-                    out.push(CargoNews::Delivered { player: id, bay });
+                    out.push(CargoNews::Delivered {
+                        player: id,
+                        team,
+                        bay,
+                    });
                 }
                 continue;
             }
@@ -488,16 +498,18 @@ mod tests {
         let (mut w, l, mut c) = begin(&[(0, WORKER, 50, 40)]);
         to_pod(&mut w, &c, 0, 0);
         run(&mut w, &l, &mut c, &[], 1);
-        // The enemy's bay, and a full one of his own: he keeps it.
-        put(&mut w, 0, l.bays[1][0][0]);
-        assert!(run(&mut w, &l, &mut c, &[], 3).is_empty());
+        // A full one of his own: he keeps it.
         c.filled[0][4] = true;
         put(&mut w, 0, l.bays[0][4][0]);
         assert!(run(&mut w, &l, &mut c, &[], 3).is_empty());
         put(&mut w, 0, l.bays[0][5][0]);
         assert_eq!(
             run(&mut w, &l, &mut c, &[], 1),
-            vec![CargoNews::Delivered { player: 0, bay: 5 }]
+            vec![CargoNews::Delivered {
+                player: 0,
+                team: 0,
+                bay: 5
+            }]
         );
         assert!(c.filled[0][5] && c.carried_by(0).is_none());
         // Nobody gets it out again, and it never comes back.
@@ -690,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pod_thrown_into_the_enemys_hive_counts_for_them() {
+    fn a_pod_brought_into_the_enemys_hive_counts_for_them() {
         let (mut w, l, mut c) = begin(&[(0, WORKER, 50, 40)]);
         c.pods[0].place = Place::Carried(0);
         // Below freq 1's bay 9, facing up.
@@ -708,10 +720,18 @@ mod tests {
             }]
         );
         assert!(c.filled[1][8] && !c.filled[0].contains(&true));
-        // Carried in, it stays his.
+        // Carried in, too.
         c.pods[1].place = Place::Carried(0);
         put(&mut w, 0, l.bays[1][7][0]);
-        assert!(run(&mut w, &l, &mut c, &[], 5).is_empty());
+        assert_eq!(
+            run(&mut w, &l, &mut c, &[], 5),
+            [CargoNews::Delivered {
+                player: 0,
+                team: 1,
+                bay: 7
+            }]
+        );
+        assert!(c.filled[1][7] && c.carried_by(0).is_none());
     }
 
     #[test]
@@ -726,7 +746,11 @@ mod tests {
         w.players[0].ship.rotation = 0;
         assert_eq!(
             run(&mut w, &l, &mut c, &[], 1),
-            vec![CargoNews::Delivered { player: 0, bay: 4 }]
+            vec![CargoNews::Delivered {
+                player: 0,
+                team: 0,
+                bay: 4
+            }]
         );
     }
 

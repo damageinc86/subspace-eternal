@@ -74,7 +74,7 @@ other item are off.
 | | Worker | Warrior | Queen |
 |---|---|---|---|
 | Ship | Spider [owner] | Lancaster in bulky armour [owner] | Nightwasp [owner] |
-| Speed | Slow, no afterburner | Fast | Fastest |
+| Speed | Slow; the afterburner only turns tighter | Fast | Fastest |
 | Lives | Endless | Endless; comes back as a worker | 3 |
 | Cargo, docking | Yes | No | No |
 | Stations | Uses them | No | Claims them |
@@ -84,7 +84,7 @@ Speed, gravity and winding ways take the place of KQB's height. **Workers are al
 everybody; queens and warriors can go and fight anywhere** [owner]: no tunnel or door keeps anyone out.
 
 **The queen's dash [owner]:** Ctrl throws her about 6 tiles forward in 0.25 seconds.
-Any enemy she touches dies. She can dash again after 0.3 seconds [KQB]. She has no guns.
+Any enemy she touches dies. She can dash again after 0.3 seconds [KQB], at once if she killed (section 17). She has no guns.
 Armour is only for looks: a warrior dies from one hit like everybody else [call].
 
 ## 5. Cargo
@@ -338,3 +338,20 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
   From then on it is dim and nobody can catch it until it lies still; then any worker of either team can take it.
 - A knocked nugget still counts in an empty bay it rolls into [call]. Ships held at a dock or in a station don't touch it [call].
 - `.kw friend` puts a teammate in front of you to try it.
+
+## 17. The queen's dash, the freighter and the fog (owner, 2026-12-30, afternoon)
+
+- **Dash: KQB plus a reward.** One dash, then 0.3 seconds of pause, as in KQB; a dash that kills has no pause after it, so a queen who hits can chain. This
+  replaces three in a row (section 12). In the mode's file: `dashes in a row = 1`, `dash pause = 0`, `dash rest = 30`, `dash again after a kill = 1`.
+- **The freighter's hull stays open.** He first wanted ships to bounce off it, then decided against it: the queen must be able to dash through it at whoever
+  is docked, as KQB's queen does through the snail at its rider. Don't make it solid.
+- Its engines burn with the original's exhaust pictures, four times as slow as a ship's (Orange the red ones, Blue the blue ones), start and go out slowly,
+  and leave faint grey smoke from the very ends.
+- Molasses is slight fog: thin, even wisps. The first clouds had light and shadow, whose hollows looked like floating skulls.
+- **Workers have the afterburner for tight turns** (owner): thrust 26 instead of 15, no energy used. [Call: their top speed stays 1800, or the speed upgrade
+  would be worth nothing.] In the code `Duty::tight`.
+- **The first map is open** (owner: "a lot of open space to fly and jump from platform to platform"): no rooms, only short platforms; nuggets and stations
+  rest on them. Picture: `docs/mockups/killer-wasp-first-map-open.png`. The old one with rooms: `killer-wasp-first-map.png`.
+- The freighter's lights run seven times slower, its radar a little slower.
+- **Touching an empty bay with a pod places it, in either hive** (owner): as in the own hive before, now in the enemy's too, where it counts for them, as a thrown
+  one does. Throwing and bouncing them in from afar is the quick way, flying in the sure one.

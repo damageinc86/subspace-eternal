@@ -26,6 +26,8 @@ pub struct WaspRules {
     pub dashes: u32,
     pub dash_pause: u32,
     pub dash_rest: u32,
+    /// 1: a dash that kills has no pause after it.
+    pub dash_reward: u32,
     /// Molasses: percent of a ship's top speed that is left.
     pub molasses: u32,
     /// 1: the laser goes through walls.
@@ -51,9 +53,10 @@ impl Default for WaspRules {
             cargo: 48,
             cargo_returns: 0,
             push_time: 75,
-            dashes: 3,
-            dash_pause: 5,
-            dash_rest: 90,
+            dashes: 1,
+            dash_pause: 0,
+            dash_rest: 30,
+            dash_reward: 1,
             molasses: 35,
             laser_walls: 0,
             lives: 3,
@@ -85,6 +88,10 @@ impl WaspRules {
             "dashes in a row" => (&mut self.dashes, 1),
             "dash pause" => (&mut self.dash_pause, 0),
             "dash rest" => (&mut self.dash_rest, 0),
+            "dash again after a kill" => {
+                most = 1;
+                (&mut self.dash_reward, 0)
+            }
             "molasses speed" => {
                 most = 100;
                 (&mut self.molasses, 5)
@@ -114,8 +121,8 @@ impl WaspRules {
 pub const DETAILS: [&str; 10] = [
     "Teams: freq 0 is Orange, freq 1 is Blue: a queen and four workers each. Type .startkw, then click your role. First to 3 rounds.",
     "Three ways to win a round: kill the enemy's queen three times, fill all your cargo bays, or bring the freighter over your finish line.",
-    "Queen: claims upgrade stations by touching them. Ctrl: a deadly dash, up to three in a row, then a short rest. She has 3 lives.",
-    "Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it: teammates can catch it, enemies knock it away. Careful: a pod that lands in the enemy's bay counts for them.",
+    "Queen: claims upgrade stations by touching them. Ctrl: a deadly dash, then a short pause. If the dash kills, she can dash again at once. She has 3 lives.",
+    "Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it: teammates can catch it, enemies knock it away. Careful: a pod in the enemy's bay counts for them, thrown or carried in.",
     "Upgrade stations: once your queen has claimed one, fly into its middle with a pod. It closes: tap left or right at once for the upgrade on that side.",
     "Laser (a beam as far as the next wall, slow to reload), mace and sword make you a warrior: you fight, but can't carry or dock. Speed and shield leave you a worker: fetch them before the weapon.",
     "Shield: stops 4 hits from the front. It is down while you attack.",
@@ -151,10 +158,10 @@ pub fn mode_text(name: &str, r: &WaspRules) -> String {
     t.push_str(
         "; The queen's dashes: how many without a break, the pause after each, and the rest\n",
     );
-    t.push_str("; after the last, in hundredths of a second. (Killer Queen Black: 1, 0 and 30.)\n");
+    t.push_str("; after the last, in hundredths of a second. (Killer Queen Black: 1, 0 and 30.)\n; 1: a dash that kills has no pause after it.\n");
     t.push_str(&format!(
-        "dashes in a row = {}\ndash pause = {}\ndash rest = {}\n",
-        r.dashes, r.dash_pause, r.dash_rest
+        "dashes in a row = {}\ndash pause = {}\ndash rest = {}\ndash again after a kill = {}\n",
+        r.dashes, r.dash_pause, r.dash_rest, r.dash_reward
     ));
     t.push_str("; Percent of its top speed a ship keeps in molasses.\n");
     t.push_str(&format!("molasses speed = {}\n", r.molasses));
@@ -194,6 +201,7 @@ mod tests {
             dashes: 2,
             dash_pause: 7,
             dash_rest: 120,
+            dash_reward: 0,
             molasses: 50,
             laser_walls: 1,
             lives: 2,

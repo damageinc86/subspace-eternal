@@ -2430,3 +2430,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 ## 2026-12-30, afternoon — Killer Wasp: catching and deflecting
 
 - Throws roll out like the original's ball; teammates catch, enemies knock away, then nobody has it until it lies still (his rules). `.kw friend` is new.
+- The queen dashes once, then pauses 0.3 s; a kill cancels the pause (his pick of three ideas). Hull stays open (his decision). Engines with the original's
+  exhaust, slowly, and smoke. Molasses as slight fog.
+- The first map is open now: platforms instead of rooms. Workers' afterburner: more thrust, same top speed, no energy. Freighter lights and radar slower.

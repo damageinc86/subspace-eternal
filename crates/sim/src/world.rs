@@ -691,7 +691,11 @@ impl World {
             }
             let carrying = !self.turrets_of(i as u16).is_empty();
             self.players[i].ship.carrying_turrets = carrying;
-            let s = self.settings_of(i);
+            let mut s = self.settings_of(i);
+            if self.duty(i as u16).is_some_and(|d| d.tight) {
+                s.maximum_speed = self.players[i].ship.speed;
+                s.afterburner_energy = 0;
+            }
             let (multi, status) = {
                 let sh = &self.players[i].ship;
                 (sh.multifire, sh.status)

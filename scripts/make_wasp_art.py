@@ -378,27 +378,21 @@ def field(a, m):
 
 
 def puffs():
-    """Four puffs of gas, 64 x 64 each: billowing, lit from the top left, with
-    soft edges. White; the game colours them."""
+    """Four wisps of fog, 128 x 128 each: only thicker and thinner, with no
+    light or shadow (that looked like floating skulls). White; the game
+    colours them."""
     g = np.random.default_rng(12)
-    out = Image.new("RGBA", (256, 64))
-    yy, xx = np.mgrid[0:64, 0:64] - 31.5
+    out = Image.new("RGBA", (512, 128))
+    yy, xx = np.mgrid[0:128, 0:128] - 63.5
     for i in range(4):
-        def cloud(sizes):
-            n = sum(nd.gaussian_filter(g.normal(size=(64, 64)), w, mode="wrap") * w * w ** 0.35 for w in sizes)
-            return n / n.std()
-        # The outline is pushed in and out, so that no puff is round.
-        r = np.hypot(xx, yy) + 3.6 * cloud((5, 9))
-        body = np.clip((27 - r) / 22, 0, 1)
-        body = body * body * (3 - 2 * body)
-        high = 7 * body + 1.5 * cloud((2.2, 4, 7)) * body
-        dy, dx = np.gradient(nd.gaussian_filter(high, 0.8))
-        light = np.clip(0.66 + 0.42 * (dx + dy), 0.25, 1)
-        thick = np.clip(body * (0.8 + 0.22 * cloud((3, 6))), 0, 1)
-        # Nothing at the picture's edge.
-        thick *= np.clip((31.5 - np.maximum(abs(xx), abs(yy))) / 5, 0, 1)
-        grey = (light * 255)[..., None].repeat(3, 2)
-        out.paste(Image.fromarray(np.dstack([grey, thick * 255]).astype("uint8"), "RGBA"), (i * 64, 0))
+        # Long soft streaks, slightly aslant.
+        n = sum(nd.gaussian_filter(g.normal(size=(128, 128)), (w, w * 2.2), mode="wrap") * w for w in (7, 12))
+        n = nd.rotate(np.tile(n / n.std(), (2, 2)), 14 * (i - 1.5), reshape=False, mode="wrap")[64:192, 64:192]
+        r = np.hypot(xx, yy) / 62
+        body = np.cos(np.clip(r, 0, 1) * np.pi / 2) ** 2
+        thick = np.clip(body * (0.72 + 0.17 * n), 0, 1)
+        white = np.full((128, 128, 3), 255.0)
+        out.paste(Image.fromarray(np.dstack([white, thick * 255]).astype("uint8"), "RGBA"), (i * 128, 0))
     return out
 
 
