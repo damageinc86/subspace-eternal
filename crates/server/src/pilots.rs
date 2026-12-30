@@ -1,0 +1,866 @@
+//! The pilots a public zone knows: its own copy of those of its directory.
+//! It is fetched here, checked, and asked at the door ([`Roll`]).
+
+use crate::arena::House;
+use crate::book::Book;
+use crate::played::Played;
+use accounts::board::zone_line;
+use accounts::book::{Deed, WAIT};
+use accounts::people::{Parcel, People, Word};
+use accounts::pilot::{unix, Pass};
+use accounts::say::{proven_directory, Say, Tell};
+use accounts::swap::{Kind, Mate};
+use accounts::talk::{Down, Up, MOST_OFFERED};
+use net::cert::Identity;
+use net::directory::PORT;
+use net::link::{Link, LinkEvent};
+use net::msg::W;
+use net::player::Id;
+use net::quic::{connect_to, is_home, Reach, Target};
+use net::veil::{self, Lock};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard};
+
+/// A directory without an answer is tried again.
+const AGAIN: u32 = 3000;
+/// For its first answer, and for any sign of life.
+const PATIENCE: u32 = 1500;
+const SILENT: u32 = 40_000;
+/// Between two directories.
+const NEXT: u32 = 200;
+/// How often it is written down that we are on.
+const STAMP: u32 = 6000;
+/// Longest story a game is handed.
+const STORY: usize = 15_000;
+
+/// How often the zone is looked at for who is in it.
+const LOOK: u32 = 100;
+/// Records are looked through for news so often (seconds); of who is here
+/// they are told no sooner than after so long; and so many each second.
+const OFFER: u64 = 5;
+const HERE: u64 = 300;
+const SOON: u64 = 20;
+const SHEETS: usize = 20;
+/// All of them again: a pilot may have said only now that he was here.
+const ALL: u64 = 6 * 3600;
+/// Lines of time played sent at once.
+const AT_ONCE: usize = accounts::board::SESSIONS;
+
+pub use net::control::PilotsNow;
+
+struct Inner {
+    people: People,
+    /// The group of our directory's new pilots; none: it never had any.
+    mark: Option<Id>,
+    now: PilotsNow,
+}
+
+pub struct Roll {
+    dir: PathBuf,
+    inner: Mutex<Inner>,
+    /// When we were on last, before this start; and the start.
+    off: (u64, u64),
+    /// Who has no account may come in.
+    guests: AtomicBool,
+    /// The owner changed something: don't wait until the next try.
+    now: AtomicBool,
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_id(t: &str) -> Option<Id> {
+    let t = t.trim();
+    let mut id = [0; 32];
+    if t.len() != 64 || !t.is_ascii() {
+        return None;
+    }
+    for (i, b) in id.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(id)
+}
+
+/// Somebody at the door, as the zone takes him.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The zone knows no pilots: names are as they are typed.
+    AsTyped(String),
+    /// Without an account.
+    Guest(String),
+    /// What he must know at once, in words.
+    Pilot {
+        id: Id,
+        name: String,
+        warnings: Vec<String>,
+        /// With requests in it, his story: his directory may not tell him.
+        story: Vec<u8>,
+    },
+}
+
+/// "2 January"
+pub fn day(unix: u64) -> String {
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    // (Howard Hinnant's days-to-date.)
+    let z = (unix / 86_400) as i64 + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    format!("{d} {}", months[(m - 1) as usize])
+}
+
+/// A request in words, for the pilot it is about.
+pub fn warning(name: &str, deed: &Deed, due: u64) -> String {
+    let what = match deed {
+        Deed::Words(_) => "Recovery words were set",
+        _ => "Somebody asked for a new password",
+    };
+    format!(
+        "WARNING: {what} for {name} on {}. It counts on {}. If this wasn't you, type ?password, open \
+         your pilot and press [Stop this].",
+        day(due.saturating_sub(WAIT)),
+        day(due)
+    )
+}
+
+/// (Who is in it is nobody's business.)
+impl std::fmt::Debug for Roll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Roll(..)")
+    }
+}
+
+impl Roll {
+    pub fn open(dir: &Path, guests: bool) -> (Roll, Vec<String>) {
+        let (mut log, now) = (Vec::new(), unix());
+        let id = |f: &str| {
+            let t = veil::read_text(&dir.join(f), Lock::default()).ok();
+            t.and_then(|t| read_id(&t))
+        };
+        let at = dir.join("people.bin");
+        let old = id("database.txt").filter(|_| !at.exists());
+        let people = People::open_copy(&at).map(|(p, wrong)| {
+            log.extend(wrong);
+            p
+        });
+        let mut people = people.unwrap_or_else(|e| {
+            log.push(format!("ERROR {e}"));
+            People::new()
+        });
+        let mut mark = id("mark.txt");
+        if let Some(old) = old {
+            // (Kept beside it: from before directories were equals.)
+            accounts::old::take_over(&dir.join("pilots.bin"), old, &mut people, now);
+            mark = Some(old);
+            let _ = veil::write(&dir.join("mark.txt"), Lock::default(), hex(&old).as_bytes());
+        }
+        people.home = mark;
+        let last = veil::read_text(&dir.join("on.txt"), Lock::default());
+        // (Unknown: then nobody's word counts for the time before.)
+        let last = last.ok().and_then(|t| t.trim().parse().ok()).unwrap_or(now);
+        let state = PilotsNow {
+            guests,
+            knows: mark.is_some(),
+            pilots: people.len() as u32,
+            ..Default::default()
+        };
+        let roll = Roll {
+            dir: dir.to_owned(),
+            inner: Mutex::new(Inner {
+                people,
+                mark,
+                now: state,
+            }),
+            off: (last, now),
+            guests: AtomicBool::new(guests),
+            now: AtomicBool::new(false),
+        };
+        (roll, log)
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Which group of pilots, if any, and whether guests may come in: for
+    /// the games.
+    pub fn about(&self) -> (Option<Id>, bool) {
+        let id = self.inner().mark;
+        (id, id.is_none() || self.guests.load(Relaxed))
+    }
+
+    pub fn now(&self) -> PilotsNow {
+        self.inner().now.clone()
+    }
+
+    pub fn set_guests(&self, may: bool) {
+        self.guests.store(may, Relaxed);
+        self.inner().now.guests = may;
+    }
+
+    /// Who has this key (proven already) and brings this pass along. `Err`:
+    /// he doesn't get in, and why.
+    pub fn take(&self, key: &Id, name: &str, pass: Option<&Pass>) -> Result<Taken, String> {
+        // ("^" in front is the zone's to give.)
+        let typed = crate::name::clean(name.trim_start_matches(['^', ' ']));
+        let now = unix();
+        let mut i = self.inner();
+        if i.mark.is_none() {
+            return Ok(Taken::AsTyped(typed));
+        }
+        let told = pass.and_then(|p| p.told.clone());
+        let mut his = None;
+        if let Some(told) = told {
+            // (It proves itself: also a pilot our directory never heard of.)
+            let p = Parcel::only(told);
+            his = p.id();
+            let _ = i.people.take(&p, Word::None, now);
+            i.now.pilots = i.people.len() as u32;
+        }
+        let p = &i.people;
+        let has = |id: &Id| {
+            let f = p.view(id, now);
+            f.is_some_and(|f| f.devices.contains(key))
+        };
+        let his = his.filter(|id| p.story(id).is_some());
+        let who = match his {
+            Some(id) => Some((id, has(&id))),
+            None => p.whose(key, now),
+        };
+        let name = |id: &Id| p.shown(id).unwrap_or_default();
+        match who {
+            Some((id, true)) => {
+                let s = p.story(&id).ok_or("?")?;
+                let f = s.view(now);
+                let story = match f.open.is_empty() {
+                    true => Vec::new(),
+                    false => {
+                        let mut t = s.told();
+                        t.seen = None;
+                        t.write(W(Vec::new())).0
+                    }
+                };
+                let name = name(&id);
+                Ok(Taken::Pilot {
+                    warnings: (f.open.iter())
+                        .map(|o| warning(&name, &o.deed, s.due(o)))
+                        .collect(),
+                    story: if story.len() > STORY { Vec::new() } else { story },
+                    id,
+                    name,
+                })
+            }
+            Some((id, false)) => {
+                let s = p.story(&id).ok_or("?")?;
+                let own = |o: &&accounts::story::Asked| {
+                    matches!(&o.deed, Deed::Ask { device, .. } if device == key)
+                };
+                let name = name(&id);
+                // His own request, but younger here than at the directory.
+                if let Some(o) = s.view(now).open.iter().find(own) {
+                    return Err(format!(
+                        "This zone heard of {name}'s new password only lately, so it counts here \
+                         from {} on. Until then it takes his old computers.",
+                        day(s.due(o))
+                    ));
+                }
+                Err(format!(
+                    "This computer isn't on {name}'s list of computers. In the hangar open Zones, \
+                     \"Directories...\", \"Your pilot\", and enter name and password again."
+                ))
+            }
+            None if pass.is_some_and(|p| p.told.is_some()) => Err(
+                "Your pilot isn't known here yet. His directory is told while your game runs: try \
+                 again in a minute."
+                    .into(),
+            ),
+            None if !self.guests.load(Relaxed) => Err(
+                "This zone is only for pilots with an account. In the hangar open Zones, \"Directories...\", \"Your pilot\", to make one."
+                    .into(),
+            ),
+            None => {
+                let mut n = format!("^{}", if typed.is_empty() { "Player" } else { &typed });
+                n.truncate(crate::name::LONGEST);
+                Ok(Taken::Guest(n))
+            }
+        }
+    }
+
+    /// Since when this pilot is known here; 0: he isn't.
+    pub fn since(&self, id: &Id) -> u64 {
+        let i = self.inner();
+        let s = i.people.story(id);
+        s.and_then(|s| s.seen().first().copied()).unwrap_or(0)
+    }
+
+    /// The squads of these pilots; empty: none.
+    pub fn squads(&self, all: &[Id]) -> Vec<String> {
+        let i = self.inner();
+        let one = |id| i.people.squad_name(id).unwrap_or_default();
+        all.iter().map(one).collect()
+    }
+
+    /// The pilot of that name.
+    pub fn named(&self, name: &str) -> Option<Id> {
+        self.inner().people.named(name)
+    }
+
+    /// A rule with names of pilots (`zones::rights`: "pilot = - Dave"): who
+    /// they are is put in. Also the first name nobody has.
+    pub fn who_is_who(&self, rule: &str) -> (String, Option<String>) {
+        let mut unknown = None;
+        let line = |l: &str| {
+            let Some(name) = l.strip_prefix("pilot = - ") else {
+                return format!("{l}\n");
+            };
+            match self.named(name) {
+                Some(id) => format!("pilot = {} {name}\n", hex(&id)),
+                None => {
+                    unknown.get_or_insert(name.to_owned());
+                    format!("{l}\n")
+                }
+            }
+        };
+        let all = rule.lines().map(line).collect();
+        // (Before the first copy came nobody can say.)
+        (all, unknown.filter(|_| !self.inner().people.is_empty()))
+    }
+
+    fn stamp(&self) {
+        let at = self.dir.join("on.txt");
+        let _ = veil::write(&at, Lock::default(), unix().to_string().as_bytes());
+    }
+
+    /// Our directory's new pilots are of this group.
+    fn follow(&self, mark: Id) -> Result<(), String> {
+        let mut i = self.inner();
+        if i.mark == Some(mark) {
+            return Ok(());
+        }
+        veil::write(
+            &self.dir.join("mark.txt"),
+            Lock::default(),
+            hex(&mark).as_bytes(),
+        )?;
+        i.mark = Some(mark);
+        i.people.home = Some(mark);
+        i.now.knows = true;
+        Ok(())
+    }
+}
+
+enum Step {
+    Which,
+    /// Both tell what they know.
+    Swap(Box<Mate>),
+}
+
+/// Keeps the copy up to date.
+pub struct Clerk {
+    pub roll: std::sync::Arc<Roll>,
+    link: Option<Box<dyn Link>>,
+    /// The directory sent us to another one.
+    sent: Option<String>,
+    /// The zone's directories, others that one of them knows, and which is
+    /// tried.
+    directories: Vec<String>,
+    known: Vec<String>,
+    turn: usize,
+    step: Step,
+    since: u32,
+    again: Option<u32>,
+    played: Option<Played>,
+    house: std::sync::Arc<House>,
+    id: Identity,
+    name: String,
+    /// The directory knows this zone, and who is in it.
+    welcome: bool,
+    /// Time played it has, up to this number; `None` while more is on its way.
+    has: Option<u64>,
+    /// The most any directory had.
+    counted: u64,
+    /// The zone's records; whose the directory was offered, when, how new,
+    /// and whether it wanted them; and which it wants now.
+    pub book: Option<std::sync::Arc<Book>>,
+    offered: HashMap<(Id, usize), (u64, u64, bool)>,
+    wanted: VecDeque<(Id, usize)>,
+    looked: u64,
+    /// Why stays can't be written.
+    unkept: Option<String>,
+    pub log: Vec<String>,
+}
+
+impl Clerk {
+    /// `zone`: who it is, and its name.
+    pub fn new(
+        roll: std::sync::Arc<Roll>,
+        house: std::sync::Arc<House>,
+        zone: (&Identity, &str),
+    ) -> Clerk {
+        let mut log = Vec::new();
+        let played = Played::open(&roll.dir, zone.0.clone());
+        let played = played.map_err(|e| log.push(format!("ERROR {e}"))).ok();
+        let known = veil::read_text(&roll.dir.join("known.txt"), Lock::default());
+        let known = known.unwrap_or_default();
+        let counted = veil::read_text(&roll.dir.join("counted.txt"), Lock::default());
+        Clerk {
+            played,
+            house,
+            id: zone.0.clone(),
+            name: zone.1.to_owned(),
+            welcome: false,
+            has: None,
+            counted: counted
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+                .unwrap_or(0),
+            unkept: None,
+            book: None,
+            offered: HashMap::new(),
+            wanted: VecDeque::new(),
+            looked: 0,
+            known: known.lines().map(str::to_owned).collect(),
+            roll,
+            link: None,
+            sent: None,
+            directories: Vec::new(),
+            turn: 0,
+            step: Step::Which,
+            since: 0,
+            again: None,
+            log,
+        }
+    }
+
+    /// `directories`: the zone's own ones. Any of them will do.
+    pub fn tick(&mut self, now: u32, directories: &[String]) {
+        if now.is_multiple_of(STAMP) {
+            self.roll.stamp();
+        }
+        if now.is_multiple_of(LOOK) {
+            self.look();
+        }
+        if directories.is_empty() {
+            self.hang_up();
+            self.sent = None;
+            self.roll.inner().now.state = String::new();
+            return;
+        }
+        if self.directories != directories {
+            self.hang_up();
+            (self.sent, self.turn) = (None, 0);
+            self.directories = directories.to_vec();
+        }
+        if self.roll.now.swap(false, Relaxed) {
+            self.again = None;
+        }
+        if self.link.is_none() {
+            if self.again.is_some_and(|t| (now.wrapping_sub(t) as i32) < 0) {
+                return;
+            }
+            self.begin(now);
+            return;
+        }
+        if let Err(why) = self.hear(now) {
+            self.hang_up();
+            self.sent = None;
+            self.fail(&why, now);
+        }
+    }
+
+    /// Our own directories first, then those they know.
+    fn places(&self) -> Vec<String> {
+        let mut all = self.directories.clone();
+        let more = self.known.iter().filter(|a| !self.directories.contains(a));
+        all.extend(more.cloned());
+        all
+    }
+
+    /// Other directories the zone's own ones know: it is listed there too.
+    pub fn others(&self) -> Vec<String> {
+        let n = self.directories.len();
+        self.places()
+            .split_off(if n == 0 { 0 } else { n })
+            .into_iter()
+            .filter(|_| n > 0)
+            .collect()
+    }
+
+    /// An address we were told must not lead a zone out there into its home.
+    pub fn reach(&self) -> Reach {
+        let home =
+            |a: &String| matches!(Target::read(a, PORT), Ok(Target::At(a)) if is_home(a.ip()));
+        match self.directories.iter().any(home) {
+            true => Reach::Anywhere,
+            false => Reach::Outside,
+        }
+    }
+
+    /// The next one.
+    fn fail(&mut self, why: &str, now: u32) {
+        self.turn = (self.turn + 1) % self.places().len().max(1);
+        let wait = if self.turn == 0 { AGAIN } else { NEXT };
+        self.again = Some(now.wrapping_add(wait));
+        self.tell(why);
+    }
+
+    fn tell(&mut self, state: &str) {
+        let mut i = self.roll.inner();
+        if i.now.state != state {
+            state.clone_into(&mut i.now.state);
+            // (Not where: that may be somebody's home.)
+            self.log.push(format!("pilots: {state}"));
+        }
+    }
+
+    /// Who is in the zone, for `?find` and time played.
+    fn look(&mut self) {
+        let Some(p) = &mut self.played else {
+            return;
+        };
+        let mut all = self.house.keys();
+        {
+            // (Guests aren't pilots.)
+            let i = self.roll.inner();
+            all.retain(|id| i.people.story(id).is_some());
+        }
+        let (here, gone) = p.here(&all, unix());
+        if let Err(e) = p.save() {
+            let line = format!("ERROR {e}");
+            // (Every second otherwise.)
+            if self.unkept.as_ref() != Some(&line) {
+                self.log.push(line.clone());
+            }
+            self.unkept = Some(line);
+        }
+        if !self.welcome {
+            return;
+        }
+        if !here.is_empty() || !gone.is_empty() {
+            self.say(&Up::People {
+                all: false,
+                here,
+                gone,
+            });
+        }
+        self.send_played();
+        self.offer();
+    }
+
+    /// Records that changed: those of somebody who is here only now and then,
+    /// the others at once. They go when the directory wants them.
+    fn offer(&mut self) {
+        let Some(book) = self.book.clone() else {
+            return;
+        };
+        let now = unix();
+        for _ in 0..SHEETS {
+            let Some((who, place)) = self.wanted.pop_front() else {
+                break;
+            };
+            if let Some(s) = book.sheet(&who, place, (&self.id, &self.name)) {
+                self.say(&Up::Sheet(Box::new(s)));
+            }
+        }
+        if (self.looked..self.looked + OFFER).contains(&now) || !self.wanted.is_empty() {
+            return;
+        }
+        self.looked = now;
+        let here = self.house.keys();
+        let mut all = Vec::new();
+        for (who, place, time) in book.known() {
+            let old = self.offered.get(&(who, place));
+            let due = old.is_none_or(|(at, was, wanted)| {
+                let new = *was != time && (!here.contains(&who) || now >= at + HERE);
+                // (His game may not have said yet that he is here.)
+                let early = !wanted && here.contains(&who) && now >= at + SOON;
+                new || early || !(*at..at + ALL).contains(&now)
+            });
+            if !due || self.roll.since(&who) == 0 {
+                continue;
+            }
+            let Some(arena) = book.head(place).map(|h| h.0) else {
+                continue;
+            };
+            self.offered.insert((who, place), (now, time, false));
+            all.push((who, arena, time));
+        }
+        for some in all.chunks(MOST_OFFERED) {
+            self.say(&Up::Offer(some.to_vec()));
+        }
+    }
+
+    fn send_played(&mut self) {
+        let (Some(p), Some(has)) = (&mut self.played, self.has) else {
+            return;
+        };
+        let all = p.after(has, AT_ONCE);
+        if !all.is_empty() {
+            self.has = None;
+            self.say(&Up::Sessions(all));
+        }
+    }
+
+    fn say(&mut self, u: &Up) {
+        if let Some(l) = &mut self.link {
+            l.send(true, Say::Line(u.encode()).encode());
+        }
+    }
+
+    /// The zone stops.
+    pub fn shut_down(&mut self) -> Result<(), String> {
+        self.roll.stamp();
+        self.played.as_mut().map_or(Ok(()), |p| p.close(unix()))?;
+        self.send_played();
+        Ok(())
+    }
+
+    fn hang_up(&mut self) {
+        (self.welcome, self.has) = (false, None);
+        if let Some(mut l) = self.link.take() {
+            l.close("");
+        }
+        (self.again, self.step) = (None, Step::Which);
+    }
+
+    fn begin(&mut self, now: u32) {
+        let all = self.places();
+        let at = all[self.turn % all.len()].clone();
+        let home = |a: &str| match Target::read(a, PORT) {
+            Ok(Target::At(a)) => is_home(a.ip()),
+            _ => false,
+        };
+        let own = self.directories.contains(&at);
+        // (A stranger's word must not lead us into our own home.)
+        let (to, reach) = match &self.sent {
+            Some(a) if home(&at) => (a, Reach::Anywhere),
+            Some(a) => (a, Reach::Outside),
+            None if own => (&at, Reach::Anywhere),
+            None => (&at, self.reach()),
+        };
+        let made = Target::read(to, PORT).and_then(|a| connect_to(a, None, reach));
+        match made {
+            Ok(mut l) => {
+                l.send(true, Say::Which.encode());
+                self.link = Some(Box::new(l));
+                (self.step, self.since) = (Step::Which, now);
+            }
+            Err(e) => {
+                self.sent = None;
+                self.fail(&e, now);
+            }
+        }
+    }
+
+    fn hear(&mut self, now: u32) -> Result<(), String> {
+        for _ in 0..16 {
+            let Some(l) = &mut self.link else {
+                return Ok(());
+            };
+            let silent = "The directory doesn't answer about pilots. Trying again.";
+            let m = match l.poll() {
+                Some(LinkEvent::Message(m)) => m,
+                Some(LinkEvent::Closed(why)) if why.is_empty() || why.starts_with("No answer") => {
+                    return Err(silent.into())
+                }
+                Some(LinkEvent::Closed(why)) => return Err(net::directory::plain(&why, 200)),
+                None => {
+                    let most = match self.step {
+                        Step::Which => PATIENCE,
+                        Step::Swap(_) => SILENT,
+                    };
+                    if now.wrapping_sub(self.since) >= most {
+                        return Err(silent.into());
+                    }
+                    break;
+                }
+            };
+            self.since = now;
+            self.heard(&m)?;
+        }
+        self.swap()
+    }
+
+    /// Other directories, as the one at the other end says. Only our own ones'
+    /// word counts.
+    fn learn_places(&mut self, known: Vec<String>) {
+        let all = self.places();
+        let at = all[self.turn % all.len()].clone();
+        // (A directory that just began knows nobody yet: what we know stays.)
+        if known.is_empty() || self.known == known || !self.directories.contains(&at) {
+            return;
+        }
+        self.known = known;
+        // (Places are counted by their number: ours don't move.)
+        let to = self.roll.dir.join("known.txt");
+        let _ = veil::write(&to, Lock::default(), self.known.join("\n").as_bytes());
+    }
+
+    /// What we have to say about pilots.
+    fn swap(&mut self) -> Result<(), String> {
+        let (Some(l), Step::Swap(m)) = (&mut self.link, &mut self.step) else {
+            return Ok(());
+        };
+        for _ in 0..16 {
+            if l.queued() > 1 << 17 {
+                break;
+            }
+            let i = self.roll.inner();
+            let Some(b) = m.next(&i.people, unix()) else {
+                break;
+            };
+            l.send(true, Say::Swap(b).encode());
+        }
+        Ok(())
+    }
+
+    fn heard(&mut self, m: &[u8]) -> Result<(), String> {
+        let Some(l) = &mut self.link else {
+            return Ok(());
+        };
+        match (Tell::decode(m), &mut self.step) {
+            (Some(Tell::Line(b)), _) => match Down::decode(&b) {
+                Some(Down::Welcome) => {
+                    let here = self.played.as_ref().map(Played::all);
+                    self.welcome = true;
+                    // (Perhaps another directory than before.)
+                    self.offered.clear();
+                    self.wanted.clear();
+                    self.looked = 0;
+                    self.say(&Up::People {
+                        all: true,
+                        here: here.unwrap_or_default(),
+                        gone: Vec::new(),
+                    });
+                }
+                Some(Down::Wants(all)) => {
+                    if let Some(b) = &self.book {
+                        let at: HashMap<Id, usize> = (0..b.arenas())
+                            .filter_map(|i| Some((b.head(i)?.0, i)))
+                            .collect();
+                        let all = all.iter().filter_map(|(w, a)| Some((*w, *at.get(a)?)));
+                        for w in all {
+                            if let Some(o) = self.offered.get_mut(&w) {
+                                o.2 = true;
+                            }
+                            self.wanted.push_back(w);
+                        }
+                        self.wanted.truncate(100_000);
+                    }
+                }
+                Some(Down::Released(all)) => self.roll.inner().people.released = all,
+                Some(Down::GotSessions(n)) => {
+                    // (What one directory counted another must not count
+                    // again: they tell each other.)
+                    if n > self.counted {
+                        self.counted = n;
+                        let at = self.roll.dir.join("counted.txt");
+                        let _ = veil::write(&at, Lock::default(), n.to_string().as_bytes());
+                    }
+                    self.has = Some(self.counted);
+                    self.send_played();
+                }
+                _ => {}
+            },
+            (Some(Tell::Swap(b)), Step::Swap(m)) => {
+                let mut i = self.roll.inner();
+                m.hear(&b, &mut i.people, unix())?;
+                i.now.pilots = i.people.len() as u32;
+                let done = m.heard_all() && !m.busy();
+                drop(i);
+                let places = m.places.take();
+                if !m.lodges.is_empty() {
+                    accounts::desk::keep_lodges(&self.roll.dir, std::mem::take(&mut m.lodges));
+                }
+                if done {
+                    self.tell("in use");
+                }
+                if let Some(all) = places {
+                    self.learn_places(all);
+                }
+            }
+            (
+                Some(Tell::Here {
+                    key,
+                    proof,
+                    mark,
+                    marks,
+                    known,
+                    ..
+                }),
+                Step::Which,
+            ) => {
+                let c = l.connection().unwrap_or_default();
+                if !proven_directory(&key, &c, &proof) {
+                    return Err("The directory couldn't prove which one it is.".into());
+                }
+                if self.roll.about().0.is_none() {
+                    self.log.push("pilots: this zone knows pilots now".into());
+                }
+                let all = self.places();
+                let own = self.directories.contains(&all[self.turn % all.len()]);
+                // (Another group's directory changes nothing for the games
+                // while one of our own is only away.)
+                if own || self.roll.about().0.is_none() {
+                    self.roll.follow(mark)?;
+                }
+                self.learn_places(known);
+                let word = match own {
+                    true => Word::Good {
+                        from: self.roll.off.0,
+                        to: self.roll.off.1,
+                    },
+                    false => Word::None,
+                };
+                let mut mate = Mate::new(word, Kind::Copy);
+                // (A new directory can take our pilots in only with these.)
+                for (mark, bytes, sig) in accounts::desk::kept_lodges(&self.roll.dir) {
+                    if !marks.contains(&mark) {
+                        mate.lodge(mark, bytes, sig);
+                    }
+                }
+                self.step = Step::Swap(Box::new(mate));
+                let hello = zone_line(&self.id, &c, &self.name)?;
+                self.say(&hello);
+            }
+            (Some(Tell::Elsewhere(a)), Step::Which) if self.sent.is_none() => {
+                self.hang_up();
+                self.sent = Some(a);
+            }
+            (Some(Tell::No(why)), _) => return Err(why),
+            _ => return Err("The directory answered something this zone can't read.".into()),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_are_right() {
+        assert_eq!(day(0), "1 January");
+        assert_eq!(day(1_798_270_000), "26 December");
+        assert_eq!(day(951_782_400), "29 February");
+    }
+}

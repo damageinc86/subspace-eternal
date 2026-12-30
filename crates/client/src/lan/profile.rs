@@ -31,7 +31,7 @@ const FILE: &str = "player.txt";
 
 impl Profile {
     pub fn load(dir: &Path) -> Profile {
-        let text = std::fs::read_to_string(dir.join(FILE)).unwrap_or_default();
+        let text = net::veil::read_text(&dir.join(FILE), Default::default()).unwrap_or_default();
         let value = |key: &str| {
             text.lines()
                 .filter_map(|l| l.split_once('='))
@@ -62,15 +62,14 @@ impl Profile {
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        std::fs::write(
-            dir.join(FILE),
-            format!(
-                "; LAN play (Subspace Eternal)\nname = {}\nplace = {}\nfirewall told = {}\n",
-                self.name,
-                place().trim(),
-                if self.firewall_told { "yes" } else { "no" }
-            ),
-        )
+        let t = format!(
+            "; LAN play (Subspace Eternal)\nname = {}\nplace = {}\nfirewall told = {}\n",
+            self.name,
+            place().trim(),
+            if self.firewall_told { "yes" } else { "no" }
+        );
+        net::veil::write(&dir.join(FILE), Default::default(), t.as_bytes())
+            .map_err(std::io::Error::other)
     }
 }
 

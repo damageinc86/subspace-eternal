@@ -14,26 +14,14 @@
 
 use crate::art::{self, Rgba};
 use crate::view;
+use look::rgb;
 use macroquad::prelude::*;
 use sim::settings::ShipKind;
 
-/// DOS-style text caret, visible for half of each second of UI time.
-pub fn cursor_on() -> bool {
-    ((get_time() * 2.0) as u64).is_multiple_of(2)
-}
-
-/// Show the end of a text field and reserve one cell for its blinking caret.
-pub fn input_tail(text: &str, room: usize, cursor: bool, blink: bool) -> String {
-    let shown = room.saturating_sub(usize::from(cursor));
-    let mut result: String = text
-        .chars()
-        .skip(text.chars().count().saturating_sub(shown))
-        .collect();
-    if cursor && blink && room > 0 {
-        result.push('_');
-    }
-    result
-}
+pub use look::text::{
+    cursor_on, fit_text, input_tail, tallfont, wrap_text, BitmapFont, TextColour,
+};
+pub use look::widgets::{hover_fill, hovered, text_rect, tube_frame, TUBE};
 
 /// Mockup colours.
 /// The bar's buttons and pop-ups (owner, 2026-11-28: darker and see-through,
@@ -51,115 +39,6 @@ const HANGAR_GLOW: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 const POPUP_FILL: Color = Color::new(5.0 / 255.0, 14.0 / 255.0, 5.0 / 255.0, 0.9);
 const BAR_TUBE_DIM: f32 = 0.7;
 const LABEL: Color = rgb(95, 219, 81);
-/// The 3-pixel frame "tube", outside to inside.
-const TUBE: [Color; 3] = [rgb(82, 82, 82), rgb(107, 99, 99), rgb(132, 132, 132)];
-
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
-}
-
-/// Colours of the original `tallfont` (one band each).
-#[derive(Clone, Copy)]
-pub enum TextColour {
-    White = 0,
-    Green = 1,
-    Blue = 2,
-    /// The deep red band (headings in Settings).
-    Crimson = 3,
-    Yellow = 4,
-    Red = 6,
-    /// The pink band (headings in the F1 help pages).
-    Pink = 7,
-}
-
-/// The original Continuum 8 x 12 pixel font (`tallfont.bm2`).
-pub struct BitmapFont {
-    texture: Texture2D,
-}
-
-impl BitmapFont {
-    pub const W: f32 = 8.0;
-    pub const H: f32 = 12.0;
-
-    pub fn width(text: &str) -> f32 {
-        text.chars().count() as f32 * Self::W
-    }
-
-    pub fn columns(width: f32) -> usize {
-        (width / Self::W) as usize
-    }
-
-    pub fn new(image: &Rgba) -> Self {
-        let texture = Texture2D::from_rgba8(image.width as u16, image.height as u16, &image.pixels);
-        texture.set_filter(FilterMode::Nearest);
-        Self { texture }
-    }
-
-    /// Draw `text` with its top-left corner at (x, y).
-    pub fn draw(&self, text: &str, x: f32, y: f32, colour: TextColour) {
-        self.draw_faded(text, x, y, colour, 1.0);
-    }
-
-    /// The same, see-through (`alpha` 0.0-1.0).
-    pub fn draw_faded(&self, text: &str, x: f32, y: f32, colour: TextColour, alpha: f32) {
-        let band = colour as u32 * 2;
-        for (i, ch) in text.chars().enumerate() {
-            let c = ch as u32;
-            if !(33..128).contains(&c) {
-                continue;
-            }
-            let n = c - 32;
-            let (col, row) = (n % 48, band + n / 48);
-            draw_texture_ex(
-                &self.texture,
-                (x + i as f32 * Self::W).round(),
-                y.round(),
-                Color::new(1.0, 1.0, 1.0, alpha),
-                DrawTextureParams {
-                    source: Some(Rect::new(
-                        col as f32 * Self::W,
-                        row as f32 * Self::H,
-                        Self::W,
-                        Self::H,
-                    )),
-                    ..Default::default()
-                },
-            );
-        }
-    }
-}
-
-/// The part of a single-row label that fits in the available pixels.
-pub fn fit_text(text: &str, width: f32) -> &str {
-    let end = text
-        .char_indices()
-        .nth(BitmapFont::columns(width))
-        .map_or(text.len(), |(i, _)| i);
-    &text[..end]
-}
-
-/// Wrap text at word boundaries, splitting long names and paths when needed.
-pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
-    let columns = columns.max(1);
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut rest = paragraph.trim_end();
-        while let Some((limit, next)) = rest.char_indices().nth(columns) {
-            let end = if next.is_whitespace() {
-                limit
-            } else {
-                rest[..limit]
-                    .rfind(char::is_whitespace)
-                    .filter(|&i| !rest[..i].trim().is_empty())
-                    .unwrap_or(limit)
-            };
-            lines.push(rest[..end].trim_end().to_owned());
-            rest = rest[end..].trim_start();
-        }
-        lines.push(rest.to_owned());
-    }
-    lines
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -213,6 +92,24 @@ pub enum ZoneRow {
     /// "Local Zones": opens and closes the group.
     Group,
     Zone(usize),
+    /// "Online Zones" (in the hangar): opens the window with the
+    /// directories.
+    Online,
+    /// A zone on the internet (`BarState::online`).
+    OnlineZone(usize),
+}
+
+/// A zone on the internet as the Zones list shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnlineEntry {
+    /// Which zone: the list sorts itself anew all the time.
+    pub id: [u8; 32],
+    pub name: String,
+    /// "45", in milliseconds; empty if it isn't known.
+    pub ping: String,
+    pub players: String,
+    /// It can be entered: it runs this version of the game.
+    pub on: bool,
 }
 
 /// What the player asked for this frame.
@@ -234,40 +131,16 @@ pub enum Action {
     /// stays).
     RemoveZone(usize),
     OpenLocalVs,
+    /// The window of zones on the internet, with the directories.
+    OpenOnline,
+    /// Enter this zone on the internet.
+    EnterOnline(usize),
     Spectate,
     Quit,
 }
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
 /// Arena lines that fit in the Arenas pop-up.
-/// The band behind a line under the mouse or chosen in a menu list.
-pub const HOVER: Color = Color::new(24.0 / 255.0, 57.0 / 255.0, 16.0 / 255.0, 1.0);
-
-/// Whether `mouse` (UI coordinates) is over `r`.
-pub fn hovered(r: Rect, mouse: (f32, f32)) -> bool {
-    r.contains(vec2(mouse.0, mouse.1))
-}
-
-/// The box a clickable `label` drawn at (`x`, `y`) lights up in.
-pub fn text_rect(x: f32, y: f32, label: &str) -> Rect {
-    Rect::new(
-        x - 2.0,
-        y - 1.0,
-        label.chars().count() as f32 * 8.0 + 4.0,
-        14.0,
-    )
-}
-
-/// Light `r` up when the mouse is over it (owner, 2026-12-16: everything
-/// clickable in every menu shows it is ready to be clicked). True if lit.
-pub fn hover_fill(r: Rect) -> bool {
-    let on = hovered(r, crate::view::ui_mouse());
-    if on {
-        draw_rectangle(r.x, r.y, r.w, r.h, HOVER);
-    }
-    on
-}
-
 /// Arenas shown before the list scrolls (owner, 2026-12-16).
 pub const ARENA_ROWS: usize = 15;
 
@@ -518,6 +391,8 @@ pub struct BarState {
     pub zone_line: usize,
     /// The zone list's Local Zones and whether the group is open.
     pub zones: Vec<ZoneEntry>,
+    /// Zones on the internet, as the directories list them.
+    pub online: Vec<OnlineEntry>,
     pub zones_open: bool,
     /// The first zone-list line shown (the list scrolls past
     /// [`ZONE_ROWS`]).
@@ -555,6 +430,7 @@ impl BarState {
             // The first zone, under the Local Zones line.
             zone_line: 1,
             zones: vec![ZoneEntry::ok("Local test zone (SVS)")],
+            online: Vec::new(),
             zones_open: true,
             zone_scroll: 0,
             arenas: Vec::new(),
@@ -638,11 +514,34 @@ impl BarState {
         }
     }
 
+    /// The zones on the internet as they are now; the chosen line stays with
+    /// its zone.
+    pub fn set_online(&mut self, now: Vec<OnlineEntry>) {
+        let row = self.zone_rows().get(self.zone_line).copied();
+        let chosen = match row {
+            Some(ZoneRow::OnlineZone(i)) => Some(self.online[i].id),
+            _ => None,
+        };
+        self.online = now;
+        if let Some(id) = chosen {
+            let first = self.zone_rows().len() - self.online.len();
+            let at = self.online.iter().position(|z| z.id == id);
+            // (Gone: the line with the directories.)
+            self.zone_line = at.map_or(first - 1, |i| first + i);
+        }
+        self.zone_line = self.zone_line.min(self.zone_rows().len() - 1);
+        self.follow_zone_line();
+    }
+
     /// The lines of the zone list as shown.
     pub fn zone_rows(&self) -> Vec<ZoneRow> {
         let mut rows = vec![ZoneRow::Group];
         if self.zones_open {
             rows.extend((0..self.zones.len()).map(ZoneRow::Zone));
+        }
+        if self.mode == BarMode::Hangar {
+            rows.push(ZoneRow::Online);
+            rows.extend((0..self.online.len()).map(ZoneRow::OnlineZone));
         }
         rows
     }
@@ -651,6 +550,11 @@ impl BarState {
     /// be entered.
     fn choose_zone_row(&mut self, row: usize) -> Option<Action> {
         match self.zone_rows().get(row)? {
+            ZoneRow::Online => Some(Action::OpenOnline),
+            ZoneRow::OnlineZone(i) => {
+                let i = *i;
+                self.online[i].on.then_some(Action::EnterOnline(i))
+            }
             ZoneRow::Group => {
                 self.zones_open = !self.zones_open;
                 self.zone_line = 0;
@@ -1169,9 +1073,13 @@ impl MenuBar {
                     .find(|&i| self.zone_line_rect(i).contains(p))
                 {
                     self.zone_line = i;
-                    if rows[i] == ZoneRow::Group {
-                        // One click folds or opens the group.
-                        self.state.choose_zone_row(i);
+                    if matches!(rows[i], ZoneRow::Group | ZoneRow::Online) {
+                        // One click folds or opens the group, or opens the
+                        // window.
+                        action = self.state.choose_zone_row(i);
+                        if action.is_some() {
+                            self.open = None;
+                        }
                     } else if self
                         .last_zone_click
                         .is_some_and(|(t, l)| l == i && now - t < 0.4)
@@ -1293,6 +1201,37 @@ impl MenuBar {
                     draw_rectangle(lr.x, lr.y - 1.0, lr.w, lr.h, BAR_LIT);
                 }
                 let (text, x, colour) = match row {
+                    ZoneRow::Online => {
+                        // (The whole line opens it.)
+                        let text = "  Online Zones";
+                        let x = lr.x + 4.0 + text.len() as f32 * BitmapFont::W + 24.0;
+                        let label = "Directories...";
+                        let hover = lr.contains(Vec2::from(view::ui_mouse()));
+                        if hover {
+                            let w = label.len() as f32 * BitmapFont::W;
+                            draw_rectangle(x - 2.0, lr.y - 1.0, w + 4.0, lr.h, BAR_LIT);
+                        }
+                        let colour = if hover {
+                            TextColour::White
+                        } else {
+                            TextColour::Yellow
+                        };
+                        self.font.draw(label, x, lr.y, colour);
+                        (text.to_owned(), lr.x + 4.0, TextColour::White)
+                    }
+                    ZoneRow::OnlineZone(z) => {
+                        // Below the picture's own headings.
+                        let e = &self.online[z];
+                        let colour = if e.on {
+                            TextColour::Green
+                        } else {
+                            TextColour::White
+                        };
+                        self.font.draw(&e.ping, lr.x + 4.0, lr.y, colour);
+                        let w = e.players.len() as f32 * BitmapFont::W;
+                        (self.font).draw(&e.players, lr.x + lr.w - w - 12.0, lr.y, colour);
+                        (e.name.clone(), lr.x + 48.0, colour)
+                    }
                     ZoneRow::Group => (
                         format!("{} Local Zones", if self.zones_open { "-" } else { "+" }),
                         lr.x + 4.0,
@@ -1470,21 +1409,6 @@ fn bar_frame_alpha(r: Rect, fill: Color, tube_alpha: f32) {
     }
 }
 
-/// The mockup's 3-pixel rounded frame with `fill` inside.
-pub fn tube_frame(r: Rect, fill: Color) {
-    draw_rectangle(r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, fill);
-    for (i, c) in TUBE.iter().enumerate() {
-        let i = i as f32;
-        // Each ring is a rectangle outline with its corner pixel left out,
-        // which gives the rounded look.
-        let (x0, y0, x1, y1) = (r.x + i, r.y + i, r.x + r.w - 1.0 - i, r.y + r.h - 1.0 - i);
-        draw_rectangle(x0 + 1.0, y0, x1 - x0 - 1.0, 1.0, *c);
-        draw_rectangle(x0 + 1.0, y1, x1 - x0 - 1.0, 1.0, *c);
-        draw_rectangle(x0, y0 + 1.0, 1.0, y1 - y0 - 1.0, *c);
-        draw_rectangle(x1, y0 + 1.0, 1.0, y1 - y0 - 1.0, *c);
-    }
-}
-
 /// Decode the built-in menu art.
 pub fn zones_frame() -> Rgba {
     art::decode(include_bytes!("../../../assets/ui/zones-frame.png")).expect("built-in zone frame")
@@ -1494,14 +1418,6 @@ pub fn zones_frame() -> Rgba {
 pub fn ticks() -> Rgba {
     let mut img = art::decode(include_bytes!("../../../assets/graphics/spectate.bm2"))
         .expect("built-in ticks");
-    img.black_to_transparent();
-    img
-}
-
-/// Decode the built-in text font.
-pub fn tallfont() -> Rgba {
-    let mut img = art::decode(include_bytes!("../../../assets/graphics/tallfont.bm2"))
-        .expect("built-in font");
     img.black_to_transparent();
     img
 }
@@ -1962,6 +1878,48 @@ mod tests {
         assert_eq!(b.open, Some(Menu::Zones), "still open after folding");
         key(&mut b, enter); // open again
         assert_eq!(b.zone_rows().len(), 4);
+    }
+
+    /// In the hangar the zones of the internet stand below the player's own.
+    #[test]
+    fn online_zones_are_in_the_hangars_list() {
+        let mut b = BarState::new(BarMode::Hangar);
+        zones(&mut b);
+        let zone = |on| OnlineEntry {
+            name: "Night".into(),
+            on,
+            ..Default::default()
+        };
+        b.online = vec![zone(true), zone(false)];
+        let rows = b.zone_rows();
+        assert_eq!(rows[4], ZoneRow::Online);
+        assert_eq!(rows[5..], [ZoneRow::OnlineZone(0), ZoneRow::OnlineZone(1)]);
+        let enter = |b: &mut BarState, line| {
+            b.open = Some(Menu::Zones);
+            b.zone_line = line;
+            b.keys(MenuKeys {
+                enter: true,
+                ..Default::default()
+            })
+        };
+        assert_eq!(enter(&mut b, 4), Some(Action::OpenOnline));
+        assert_eq!(enter(&mut b, 5), Some(Action::EnterOnline(0)));
+        assert_eq!(enter(&mut b, 6), None, "another version");
+        // They change places while one is chosen; then it goes.
+        let named = |id| OnlineEntry {
+            id: [id; 32],
+            on: true,
+            ..Default::default()
+        };
+        b.set_online(vec![named(1), named(2)]);
+        b.zone_line = 5;
+        b.set_online(vec![named(3), named(2), named(1)]);
+        assert_eq!(b.zone_line, 7);
+        b.set_online(vec![named(3)]);
+        assert_eq!(b.zone_rows()[b.zone_line], ZoneRow::Online);
+        assert!(!BarState::new(BarMode::Game)
+            .zone_rows()
+            .contains(&ZoneRow::Online));
     }
 
     #[test]

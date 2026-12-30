@@ -708,7 +708,11 @@ published on GitHub (the owner creates it on the website; Claude's
 workspace may not push tags) and attaches it to that release. **Windows
 only for now (owner, 2026-12-01):** Mac and Linux release downloads and
 the macOS checks are paused until the owner asks; to bring them back, add
-their lines to the lists in `release.yml` and `ci.yml`.
+their lines to the lists in `release.yml` and `ci.yml`. **Since 2026-12-25 (owner)** each test build
+has a Mac download again (`ci.yml`, job `mac`): one file for Apple's own processors and Intel, not
+signed by Apple, so a player has to allow it once (`docs/MAC-START.txt`). Releases: still Windows only.
+**Since 2026-12-29 (owner):** only the Windows download and the directory for Linux servers, until he asks for more
+(a commit with "[all]" in its message builds the Mac, Linux and no-graphics-card ones, too).
 
 ## Flag game (built 2026-11-29, v0.0.17)
 
@@ -2678,8 +2682,7 @@ Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved
   off-the-shelf OAuth server and library: the game passes a token valid for a
   few minutes when entering a server. This takes the place of the player's own
   key as identity ("Stats: no central billing server"). *Open again since 2026-12-25:*
-  the owner wants internet play as decentralized as possible, and a login server is a
-  centre. The choices are in `docs/HANDOFF.md`; he hasn't chosen.
+  settled the same day, see "Internet play" below.
 - Deployment station: "Deploy LAN beacon" and "Currently deployed LAN beacons
   [#]" with "[Shutdown LAN beacon]" and a Yes/No question; beacons are entered
   through Local VS.
@@ -2732,7 +2735,8 @@ Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. All fo
 steps are built. **Decided by the owner (2026-12-24):** no security chip, no online time
 stamps, no key locked to a Windows account (Linux and Mac releases will come), no moving
 seal key. Yes to games comparing notes, and to a copy of the record on every player's
-computer: for LAN games only, never online.
+computer: for LAN games only, never online. (Exception, owner, 2026-12-26: pilots'
+games may confirm the match results of online zones. LAN records and keys stay at home.)
 
 - **Points, wins and losses come back** when a player returns, for each arena, until
   the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody
@@ -2880,6 +2884,305 @@ Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
 Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`, `server/src/chain/sum.rs`.
 Protocol 11.
 
+## Internet play (owner, 2026-12-25)
+
+Design: `docs/superpowers/specs/2026-12-25-internet-play-design.md` (approved 2026-12-25;
+branch `internet-multiplayer`). Decided:
+
+- **The game must outlive everybody involved.** Anybody can put up a new directory or pilot
+  database; zones point to the directory's address, and it names the database.
+- **Three programs:** the game (Export beacon writes a public beacon file), **Zone Host** and
+  **Directory Database Host**: real programs with the game's look, no hangar. Zone Host can make a
+  headless version for a VPS and control it from the owner's PC.
+- **Directory Database Host is one program with two switches:** the list of zones, and the pilot database.
+- **Accounts:** name, password and optional email over a key the player needn't know about. Zones
+  never see the password. Recovery codes by email are sent by Directory Database Host; 12 words are only an
+  extra (the owner: they feel like blockchain).
+- **The name book is copied by every zone,** so names survive the loss of the database.
+- **Stats, last zone and last seen are public** (`?find`, `?usage`), and offered to websites.
+- **Who may change bots live** is set per arena: owner and sysops (default), moderators, chosen
+  pilots or everyone.
+- The classic network commands come back wherever they make sense.
+
+**Built (step 1, 2026-12-25): Zone Host.** Details that were decided while building:
+
+- A beacon carries each arena's starting bots written out, not the name of a set. What the owner
+  changes in Zone Host is kept beside the zone and wins over a newer beacon; what he didn't
+  change follows the beacon.
+- Until there are accounts, **an owner is made in Zone Host** ([Make owner] beside his name) and
+  known by his online key. A public zone may have several.
+- "Everyone" begins with all sets allowed and 20 bots at most; the owner takes out what he
+  doesn't want. Moderators and chosen pilots come with accounts (step 2) and staff (step 6).
+- Players take bots away one by one or all at once: a bot doesn't know which set it came from.
+- A port in use: Zone Host takes the next free one and says so.
+
+Code: `zones::{beacon,hosted,rights}`, `net::control`, `server::control`, `client::lan::{export,
+bots_window}`, `zonehost::{app,screens}`.
+
+**"Address players use"** (owner, 2026-12-25; to build in step 2): a field in Zone Host, empty by
+default. Any IP address or name, with a port, may stand there: a relay (playit.gg or another), an
+own domain, a VPS that passes traffic on. The directory connects to it, checks by the zone's
+fingerprint that the same zone answers, and lists it instead of the address the zone's messages
+come from. That one is then shown to nobody. If the check fails, the zone isn't listed and Zone
+Host says why; the home address is never listed in its place.
+
+**Built (step 2a, 2026-12-25): the list of zones.** Decided while building:
+
+- Directory messages have a number of their own, so that lists go on working between versions;
+  zones of another version are shown grey.
+- A zone in the same home as the directory is listed as "where you found the directory", with its
+  port. Home addresses are told only to games in that home. The directory can't test such a zone
+  from outside, and Zone Host says so.
+- A directory that runs behind a relay sees everybody come from its own computer: its zones must
+  all give an "Address players use".
+- Port 7700. A directory is remembered by its key; if another answers at the address the game asks
+  before using it.
+- Online Zones is in the hangar only. Pings are measured by the player's game, so the zones it lists
+  see his address, as in the original.
+
+Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::app`,
+`client::lan::online`, `look::panel`.
+
+### Playing over a distance (owner, 2026-12-25)
+
+- **Far ships are told less often**, as in the original (ASSS `core/game.c`): every position to
+  players within the sum of their screen's width and height, further off by chance (the further
+  the rarer), beyond `Net:PositionExtraPixels` (8000) not at all. Who rides on a ship always
+  hears of it. A ship not heard of for 2 seconds is gone until it is (nullspace
+  `kPlayerTimeout`), instead of flying on without its pilot; teammates can still attach to it
+  (`Player::unheard`). Owner: yes.
+- **Shots go to those near**, as in the original: bullets within `Net:BulletPixels` (1500), other
+  weapons within `Net:WeaponPixels` (2000); mines and thors to everybody. Who watches or rides on
+  the shooter hears all. Unlike there, a screen too big for these numbers still gets every shot on
+  it. Owner: yes. (`wire::reach`, `Room::hears_shot`)
+- **A lost shot is sent again**, unlike the original, where it never comes. Owner: no to the
+  original's way. Each shot travels by itself (`Link::send_alone`): a lost one comes about one
+  round trip late and holds up nothing else. Mines stay reliable, as there.
+- **A zone gets every arena ready when it starts** (`Runner::prepare`): the first bots used to
+  stop their arena for up to half a second.
+- **Zone Host shows each player's ping and loss**, and writes them down once a minute.
+
+### Pilot accounts (owner, 2026-12-25)
+
+Design with the attacks and the rules:
+`docs/superpowers/specs/2026-12-25-pilot-accounts-design.md`. The one rule: with the password
+everything counts at once; without it everything takes 7 days, the pilot is warned, and his password
+stops it. Twelve optional words stand above the password.
+
+- Players without an account get `^` before the name and no staff powers, as in the original (ASSS
+  `core/billing_ssc.c`, `core/capman.c`). Owner: yes. A zone may keep them out.
+- Unlike the original, `?password` and `?login` open the window "Your pilot": a password is never
+  typed in the chat line. Owner: yes.
+- Libraries: `opaque-ke` 4 (the password is proved, never sent; an early release was audited for
+  WhatsApp, version 4 not as far as we know), `argon2`, `bip39`, `lettre` (mail). All MIT or
+  Apache-2.0.
+
+Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::pilots`.
+
+**Built (step 3, 2026-12-25): the server version.** Decided while building (plan:
+`docs/superpowers/plans/2026-12-25-internet-step3-headless.md`):
+
+- **One program without a window**, `subspace-eternal-server` (crate `headless`), runs a zone or a
+  directory: whatever its folder holds. Linux: one static file (musl); Windows: an ordinary `.exe`.
+  Zone Host and Directory Database Host bring both along in `server files`.
+- **What is uploaded is taken in once.** Records, settings and keys on the server win over every later
+  upload; a newer folder only brings program and beacon (a directory's also its settings).
+- **A zone is in one place.** Making the folder ends it at home and marks it (`away.txt`). Bringing it
+  home: the server lets go only when the owner has everything; if he doesn't come within ten minutes
+  the zone runs on there. What was replaced lies in `old zones`, nothing is deleted.
+- **A server needs nobody** (owner, 2026-12-25): it runs with the settings its folder was made with.
+  Controlling it from Zone Host is an extra. When a folder is made again Zone Host asks whose settings
+  count, those on the PC or on the server; records and owners made there stay either way.
+- If the zone ran at home as well since it went away, Zone Host asks whose records count when it makes
+  the next folder; the others are put aside on the server.
+- The port of a zone on a server is changed at home, before the folder is made: firewalls know the
+  old one. On a server a port in use is an error, never another port.
+- `status.txt` beside the program says how it is, with a sign of life each minute.
+- The owner's key never leaves his PC; the server knows only its public half. The zone's certificate is
+  known from the folder, so no other server can pass for it.
+- Name, description and number of players count from the zone's next start ([Start it again]).
+- Survives a restart of the computer: systemd or cron on Linux, a scheduled task on Windows.
+- Programs aren't replaced from afar; the versions' numbers are told when they don't fit.
+- "Chosen pilots" are known by their account, not by their name, and never go into a beacon.
+
+Code: `zones::{away,home,hosted}`, `headless`, `net::control`, `server::control` (`Grounds`),
+`zonehost::app::far`.
+
+### Nobody has power over the pilots (owner, 2026-12-27)
+
+A directory's owner may start it and set technical things, "nothing else". Kicks and bans belong to each zone. (On the old
+billing server operators shut people out of every zone, and all is lost if it goes offline.) A changed program can't be
+prevented, so cheating has to be useless.
+
+Built:
+- **Pilot code** (`lock::make_code`, e.g. K7QF-29XM): 40 bits by chance, mixed into the password; asked for on a new
+  computer only, shown on "Your pilot". With it a database's files are no use for guessing passwords.
+- [Hide] is gone from Directory Database Host.
+- **Directories as equals** (owner's idea, 2026-12-27; next section).
+
+
+### Kick and ban (owner, 2026-12-27)
+
+In Zone Host, page Players (also from far away, by the control link): [Kick...], a reason he is told, and how long: only now, 10 minutes to 30 days, or
+for good; "Kept out" with [Let in again]; "Left lately" with [Keep out...] for who is gone already. For this zone only. Words as in ASSS's
+`auth_ban.c`. A pilot is kept out on all his computers; so is his computer with any other pilot, and from his home (internet addresses only)
+everybody without an account or with a pilot newer than the ban. Owners can't be kicked. (`server::bans`)
+
+**While playing** (owner, 2026-12-27: as ASSS): an owner sends `?kick [-s SECONDS | -m MINUTES | SECONDS] [message]` to a player (`/?kick -m 5 spam`
+to the ticked one, `:name:?kick`), `?listkick` lists, `?delkick NUMBER` (or `?liftkick`) lets in again; ASSS's words. Ours, not ASSS's: the list
+has a number and the name where ASSS has the machine id, and it is the same list as in Zone Host. Who isn't an owner gets no answer, as there.
+
+### Words in messages and macros (owner, 2026-12-27)
+
+`%tickname %selfname %squad %freq %bounty %flags %energy %killer %killed %coord %area %red %redname %redbounty %redflags` are put in as a line is sent,
+typed or by a macro, as in Continuum (`client/src/message_words.rs`). Commands with passwords stay as typed. `%area` has Continuum's 25 names; that the
+map is cut into 5 x 5 equal parts, and that `%red` means the nearest *enemy* carrier our radar shows, is our reading.
+
+### Squads (owner, 2026-12-26 and 27; step 4b)
+
+Commands and words as in the original's billing servers; `?squad...` in F1. `#text` to one's squad, `:#name:text` to any squad (as in the
+original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its own, and in the F2 box's Squad column.
+
+- **Nobody runs them but their owners.** Everything is a signed step in the story of the pilot who does it (`accounts::squads`), so squads are at
+  every directory the pilots are at, and each works out alone who is in which.
+- **The password is kept nowhere.** It opens a key, and joining is signed with that key. Like any password that others can check without asking
+  somebody, a weak one can be guessed by a computer that has the pilots: whoever does is in the squad until he is kicked, no more.
+- A kicked pilot can come back with today's password. Once the password is changed after that, he needs the new one, even if he was let in
+  in between. The others needn't type it.
+- A command goes to one directory. So that a zone at another one knows of it even if the two aren't linked, each game tells all of the
+  player's own directories about its own pilots (`lan::pilots::bring`; 2026-12-28).
+- A squad lasts as long as its owner is in it: he gives it away (`?squadgrant`) or dissolves it. Alone in it, `?squadleave` does. Its name is free
+  then.
+- Two groups of directories meet, each with an "Aces": the one known later is shown as `Aces~2`, as with pilots.
+- What a squad writes is locked by the writer's game, each line with a key of its own, for the computers of all members that are online
+  (`talk::Said`). So nobody else reads it, from the first line after somebody left or was kicked, and no directory ever does. Who is in the
+  squad the game sees in the pilots' own stories, not from the directory (`Line::who_reads`).
+
+### A directory for a Linux server, by itself (owner, 2026-12-28)
+
+A download of one `.tar.gz` (CI artifact `subspace-eternal-linux-directory-server`): the server program, `start.sh`, `stop.sh`, `START HERE.txt`. No
+Directory Database Host is needed: `sh start.sh` asks once for a name and for another directory's address (or none), makes the directory with a key
+of its own there, and starts it (systemd, else cron). `status.txt` says how many zones, games and pilots there are, and how it is with the other
+directories. Newer versions are unpacked over it. It doesn't send recovery emails.
+At rest it needs about 0.15 % of one core and 11 MB: with nobody connected it looks ten times a second instead of fifty, and what a window
+would show is only put together when somebody looks (Directory Database Host too).
+
+### Records of all zones (owner, 2026-12-26 and 27; step 4c)
+
+`?stats all` (also to a player), [All zones] on a pilot's page in the Records window, and in the hangar Data Terminal, "Pilot records", "Your
+pilots, online". Code: `accounts::results`, `server::results`, `client::world_records`. Every directory has all of it; none decides anything.
+
+- **Sums.** Each zone signs what a pilot did in each arena (this season, all time, points); the newest counts. It offers what changed when he
+  goes, every five minutes while he is there, and all of it to a directory that is new. A zone can only tell of pilots whose own computer said
+  "I was in this zone" (signed, once for each zone).
+- **Matches.** When a Base Duel match, turf round or flag game ends, the zone signs the final table and shows it to every game that is there. Each
+  pilot's game compares it by itself with what it saw (pages of the zone's record, as in LAN beacons) and tells its *directory* yes or no. So the zone
+  can't hide a no. Without anybody's word a match isn't kept. "9 of 10": so many pilots' games confirmed it; "3 yes 2 NO" in red: some denied it.
+- **Never added up over zones:** an owner may write what he likes about his own.
+- Kept: the newest 1,000 matches of each zone (64 MB of all zones), 64 arenas of a pilot. Each pilot's game keeps his last 200 matches with its
+  word on them, and brings back what a directory lacks; so matches count that were played while no directory could be reached.
+- Limits: an owner with pilots of his own in a match can still confirm himself. A changed game can deny what is true: hence the numbers, not a verdict.
+- LAN records and keys still never go online. Visits aren't told to directories.
+
+### Directories as equals (owner, 2026-12-27)
+
+Full text, with what can go wrong and what is done about it:
+`docs/superpowers/specs/2026-12-27-equal-directories-design.md`. It replaces main one and backups, [Accept], and the one
+official set of pilots (`2026-12-26-keepers-design.md` is history).
+
+- All directories that know each other have the same pilots, both ways. None is the main one, nobody accepts anybody. One
+  address typed at one of the two is enough. Private groups are allowed.
+- **A pilot is a story** (`accounts::story`): his signed steps, each naming the one before. Whether a step counts depends on
+  the story alone, so every program comes to the same end in any order: twelve words before password before computer.
+  What is known for 7 days is never undone.
+- `accounts::people` keeps pilots in one growing file; `accounts::swap` compares two of them (256 sums, then what differs).
+- **Who keeps what** (owner, 2026-12-28; before, every game and zone was a whole copy):
+
+  | | keeps |
+  |---|---|
+  | game | its own pilots only, and what passwords of their group are proven with (`lodges.bin`); nothing about others |
+  | zone | who everybody is: name, public keys, squad, time played; no locked keys |
+  | directory | all, with each pilot's key, locked with his password and pilot code |
+
+  Passwords, pilot codes and the 12 words are nowhere but with the player. A directory gives a locked key only to other directories and to
+  whoever proves the password.
+- **Names:** each directory stays with the pilot it knew first; the other is `Dave~2` there and may take a new name
+  (`Rename`). Passwords are proven under a pilot's *first* name, so a new name changes nothing about them.
+- **A directory that was replaced has no say** (owner, 2026-12-28). Where names meet, those of the group of the directory asked go first, also in
+  its zones. A game brings its own pilots to a directory that doesn't know their group, so an old pilot goes on there. (12 words, and new
+  passwords without the old one, count there after a week, as anywhere they are heard of for the first time.) At a directory linked with
+  no other, a left-over pilot who never came himself keeps nobody from his name. The price: after a directory is replaced, somebody else can
+  take a name before its old owner comes back; he then keeps his pilot as `Dave~2`. Linking the new one with the old one, or making it
+  from a copy, avoids that.
+- **Work:** a new name costs 10 to 30 seconds of a computer (`lock::work`), which all check. For pilots of older builds their
+  directory does it in the background.
+- **Email recovery** needs the word of the two directories the pilot named, if he knew two.
+- Chats, whereabouts and letters go between directories (`accounts::far`): signed, numbered, passed on once.
+- A folder of the build before is taken over at the first start and kept as `pilots-before`. No way back.
+- A server without a window: `directories.txt` beside its settings, one address a line; "remove ADDRESS" takes one away.
+
+### One network of directories (owner, 2026-12-28; built 2026-12-29)
+
+Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In short:
+
+- One leads (it gives out names), all others copy it and each other, in the order they came. Gone for 15 minutes: the next one
+  stands in (gives out names; the line stays). Back within 7 days: it leads again. Gone for 7 days: the next one leads for good, and the old one
+  comes back at the end. Nobody votes, and nobody can be asked for a favour (`accounts::network`, `desk::cluster`).
+- Who leads signs a short sum of all pilots every minute. Two that contradict each other are proof, and that directory is dropped by every
+  other one for itself (`desk::watch`). Leaving things out for 10 minutes counts as being gone.
+- Zones and games learn all directories that can be reached from outside from the one they know; nobody types more than one address. One gone
+  for 7 days is replaced in the zone's settings (`server::listing`).
+- The real network begins empty, with a new genesis: no program brings anything along from test networks (owner, 2026-12-29; L52).
+- Dated copies in the folder `copies` (`directory::copies`). No message can make a directory delete pilots.
+- Every pilot gets a pilot code (`Account::get_code`).
+- No owner of a directory reads any chat. Channels are locked with their name by the game, and directories only know a mark of it
+  (`far::tag`); a name that is easy to guess can be guessed. An owner still sees who writes to whom and when, and he could keep it from
+  a game that somebody was just kicked from a squad.
+- Test networks only: throw away, who leads, the waiting times, and playing dead ([Power cut], [Gone for good], [Catastrophe...]). These can be
+  pressed at any directory of the line; the order goes to the one that leads (`cluster::Order`).
+
+### Progress bars (owner, 2026-12-27)
+
+What takes longer than a few seconds shows the bar of the Base Duel map scan: making a pilot or taking a new name, a
+directory catching up, older pilots made ready, a zone's download, a beacon fetched or sent, a zone brought home.
+The bar for a new name shows how probable it was to be done by now, as that work is luck: it always moves, and may end early.
+
+### Light hosts (owner, 2026-12-27)
+
+Directory Database Host and Zone Host are "to be as lightweight as possible": their stars stand still, and the window is drawn
+once a second until somebody touches it (`look::panel::run`).
+
+### Files nobody can read with an editor (owner, 2026-12-26)
+
+`net::veil`: AES-256-GCM with a key in the program (against looking and changing by hand, not against a programmer), or
+with a pilot's own key (chats). All files of game, zone and directory but: logs, which pilot was flown last, the zone's own
+network certificate, and what players edit (maps, ship settings, arena packs, bots, graphics). Old plain files are read, and
+written the new way next time; older builds can't read them then.
+
+### Chats between zones (owner, 2026-12-26; step 4a)
+
+Design: `docs/superpowers/specs/2026-12-26-records-and-commands-design.md`. Test:
+`docs/CHATS-TEST-GUIDE.md`.
+
+- **The Chats window** (owner's sketch): the button right of "Game mode details"; from the right
+  edge, under the numbers and above the radar, slightly see-through. Items at the edge stay on top.
+  The zone's own chat is as it was. `client::chats::{store, window}`.
+- **Private messages** go from game to game over the pilot database, which can't read them: locked for
+  each computer of the reader (`accounts::talk::seal`), signed inside by the writer's. They wait there
+  until each computer has them. The writer's game keeps every message and asks what became of it
+  (`Up::Fates`); what a database doesn't know is sent again, so they survive its loss.
+  Kept on the players' computers until deleted (owner). Never in a log.
+- `/` and `:name:` between pilots take this way. To bots and guests, in LAN games and for commands
+  (`/?stats`) the zone's way, as before.
+- **Where somebody is** counts only if his own game and the zone both say so.
+- **`?usage`** adds up stays in zones. The zone signs each and keeps them all (`server::played`,
+  `pilots/played.bin`): a new database gets them again. They count only for zones the pilot's own game
+  named; time in two zones at once counts once.
+- `?cheater TEXT` goes to the owners in all arenas and into the zone's log. `?getnews` tells the "News"
+  line of Zone Host.
+- Names that nobody uses never become free (owner).
+- Not from Halloy or HexChat: only looked at, no code taken.
+
 ## Walls as solid as they look (owner, 2026-12-28; branch `tileset-angle-collision`)
 
 **A deliberate departure from Continuum**, approved by the owner: there a wall tile
@@ -2921,6 +3224,5 @@ Spec: `docs/superpowers/specs/2026-12-28-tileset-angle-collision-design.md`.
 - Session log: a `walls:` line per game. Developer option `SSR_SHOW_WALLS=1` tints what
   is solid, red where kept square. `cargo run --release -p sim --example wall_survey --
   *.lvl` checks maps for leaks; `--picture` draws one.
-- LAN protocol 12, because all games in a beacon must share these rules. (The
-  `internet-multiplayer` branch has its own, higher number: raise that one by one when
-  the branches meet.)
+- Network version 12 on `main`, because all games in a beacon must share these rules; 20
+  since it met `internet-multiplayer` (2026-12-28). Directories don't care about it.

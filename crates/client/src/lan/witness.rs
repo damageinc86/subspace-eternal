@@ -16,7 +16,7 @@ use server::chain::{follow, replaced};
 use server::chain::{
     label, link, Block, Chain, End, Hash, Page, Party, PersonLine, Returned, What,
 };
-use server::records::{Mark, Number, Record, Stats, View};
+use server::records::{Mark, Match, Number, Record, Stats, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -118,7 +118,7 @@ impl Memory {
     }
 
     pub fn load(path: &Path) -> Option<Memory> {
-        Memory::read(&std::fs::read_to_string(path).ok()?)
+        Memory::read(&net::veil::read_text(path, Default::default()).ok()?)
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -127,7 +127,10 @@ impl Memory {
         }
         // (Two games on one computer may both write it.)
         let new = path.with_extension(format!("{}.new", std::process::id()));
-        std::fs::write(&new, self.write())?;
+        std::fs::write(
+            &new,
+            net::veil::hide(Default::default(), self.write().as_bytes())?,
+        )?;
         std::fs::rename(&new, path)
     }
 }
@@ -183,6 +186,8 @@ struct Tally {
 /// What the check of a whole record is held against.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
+    /// We are a pilot here, who may have played on another computer too.
+    elsewhere: bool,
     pub chain: Hash,
     /// What we remember from earlier visits, and what we saw in this one.
     before: Option<Memory>,
@@ -213,6 +218,10 @@ struct Seen {
 
 pub struct Witness {
     key: Key,
+    /// Whom the record knows us by: that key, or the pilot whose computer
+    /// this is.
+    own: net::player::Id,
+    pilot: bool,
     connection: [u8; 32],
     path: PathBuf,
     /// As it was before this visit, and as it is now.
@@ -235,8 +244,11 @@ pub struct Witness {
     head: (u32, Hash),
     /// He was asked for that then.
     proving: Option<u32>,
-    /// Whether we are the host.
-    host: bool,
+    /// Whether we are the host; in a public zone, all we were since we came
+    /// (owners come and go).
+    host: Vec<bool>,
+    /// A public zone: it may have several owners.
+    public: bool,
     /// Every page since this one we agreed with.
     agreed: Option<u32>,
     /// Time (in ticks) written down for each name, and when we came in.
@@ -252,6 +264,10 @@ pub struct Witness {
     duel: bool,
     /// Matches that were won or ended since the last page.
     results: Vec<Result<String, String>>,
+    /// The last matches that ended, and whether all pages of each while we were
+    /// there said what we saw; and whether one of the match on now didn't.
+    over: Vec<(Match, bool)>,
+    spoilt: bool,
     /// How many games, rounds and matches everybody was told of.
     told_of: [u64; 3],
     /// Who killed whom, as told to all: (dead, by).
@@ -303,9 +319,24 @@ pub struct Witness {
 }
 
 impl Witness {
+    /// Whether a copy of the record will be kept (some seconds after we
+    /// came).
+    #[cfg(test)]
+    pub fn keeps_copies(&self) -> bool {
+        self.keeps.copies.is_some()
+    }
+
+    /// This is a public zone, and here we are an owner of it or not.
+    pub fn owner(&mut self, is: bool) {
+        self.public = true;
+        if !self.host.contains(&is) {
+            self.host.push(is);
+        }
+    }
+
     /// `path`: from [`path`].
     pub fn new(
-        key: Key,
+        (key, own): (Key, net::player::Id),
         link: &dyn Link,
         path: PathBuf,
         keeps: Keeps,
@@ -323,6 +354,8 @@ impl Witness {
         };
         Witness {
             key,
+            own,
+            pilot: me.pilot,
             connection: link.connection().unwrap_or_default(),
             path,
             memory: before.clone().unwrap_or_default(),
@@ -336,7 +369,8 @@ impl Witness {
             since: Vec::new(),
             head: (0, [0; 32]),
             proving: None,
-            host: me.host,
+            host: vec![me.host],
+            public: false,
             agreed: None,
             times: BTreeMap::new(),
             began: now,
@@ -348,6 +382,8 @@ impl Witness {
             duel: false,
             results: Vec::new(),
             told_of: [0; 3],
+            over: Vec::new(),
+            spoilt: false,
             kills: Vec::new(),
             playing: false,
             deaths: Vec::new(),
@@ -804,10 +840,14 @@ impl Witness {
         a: &mut Vec<ToServer>,
     ) {
         let signer = self.key.for_chain(id);
-        a.push(ToServer::Signer {
-            key: signer.id(),
-            proof: signer.prove(&self.connection),
-        });
+        // A pilot signs with his first computer's key: the record knows only
+        // one of each.
+        if self.signs() {
+            a.push(ToServer::Signer {
+                key: signer.id(),
+                proof: signer.prove(&self.connection),
+            });
+        }
         self.signer = Some(signer);
         self.id = *id;
         (self.book, self.head) = ((entries, *head), (entries, *head));
@@ -881,6 +921,10 @@ impl Witness {
         }
     }
 
+    fn signs(&self) -> bool {
+        self.key.id() == self.own
+    }
+
     /// The chain we are in.
     fn chain(&self) -> Hash {
         self.id
@@ -889,10 +933,11 @@ impl Witness {
     /// For checking the whole record as it is now.
     pub fn known(&self) -> Known {
         Known {
+            elsewhere: self.pilot,
             chain: self.id,
             before: self.before.clone(),
             now: self.head,
-            label: label(&self.id, &self.key.id()),
+            label: label(&self.id, &self.own),
             name: self
                 .seen
                 .get(&self.me)
@@ -956,11 +1001,11 @@ impl Witness {
 
     fn person(&mut self, p: PersonLine) {
         let Some(signer) = &self.signer else { return };
-        let mine = p.label == label(&self.chain(), &self.key.id());
+        let mine = p.label == label(&self.chain(), &self.own);
         let other = |k: &PersonLine| k.label != p.label || k.key.is_some() && k.key != p.key;
         if mine {
             self.number = Some(p.number);
-            if p.key.is_some_and(|k| k != signer.id()) {
+            if self.signs() && p.key.is_some_and(|k| k != signer.id()) {
                 self.fault("it names another signing key as yours".into());
             }
         } else if self.persons.get(&p.number).is_some_and(other) {
@@ -1060,7 +1105,7 @@ impl Witness {
     /// Our signature under totals, if we agreed with all pages we were there
     /// for.
     fn sign(&mut self, n: u32, hash: Hash, agreed: Option<u32>) -> Option<ToServer> {
-        let from = agreed?;
+        let from = agreed.filter(|_| self.signs())?;
         let sig = self.signer.as_ref()?.sign(&hash, from);
         self.pages.insert(n, (hash, Some((from, sig))));
         Some(ToServer::Signed { page: n, from, sig })
@@ -1070,7 +1115,17 @@ impl Witness {
     fn judge(&mut self, a: &mut Vec<ToServer>) {
         let batch = std::mem::take(&mut self.batch);
         let wrong = self.compare(&batch);
+        let me = self.number;
         for (_, _, p) in &batch {
+            self.spoilt |= wrong.is_some();
+            if let Some(End::Match(m)) = &p.end {
+                let here = me.is_some_and(|me| p.here.iter().any(|h| h.0 == me));
+                self.over.extend(here.then(|| (m.clone(), !self.spoilt)));
+                let old = self.over.len().saturating_sub(8);
+                self.over.drain(..old);
+            }
+            // (A new one begins behind the page.)
+            self.spoilt &= p.begin.is_none();
             self.playing = p.begin.is_some() || self.playing && p.end.is_none();
         }
         self.tally.clear();
@@ -1106,6 +1161,14 @@ impl Witness {
             self.pages.insert(n, (hash, sig));
         }
         self.pages.retain(|k, _| k + PAGES > last);
+    }
+
+    /// Whether that is the match we saw; `None`: we didn't see it.
+    pub fn saw(&self, g: &accounts::results::Game) -> Option<bool> {
+        // (One with that number that never was in the record is none we saw.)
+        let of = |o: &&(Match, bool)| o.0.head.number == g.number;
+        let (m, good) = self.over.iter().rfind(of)?;
+        Some(*good && server::results::is_match(g, m, &self.id))
     }
 
     /// What is different, in words.
@@ -1299,7 +1362,8 @@ impl Witness {
         }
         let hosts = page.here.iter().filter(|h| h.1).count();
         let mine = page.here.iter().find(|h| Some(h.0) == self.number);
-        if hosts > 1 || mine.is_some_and(|m| m.1 != self.host) {
+        let many = hosts > 1 && !self.public;
+        if many || mine.is_some_and(|m| !self.host.contains(&m.1)) {
             return Some("who the host is".into());
         }
         for (_, _, p) in batch {
@@ -1568,7 +1632,7 @@ pub fn check(data: &[u8], known: &Known) -> Checked {
     }
     let me = c.number_of(&known.label);
     if let (Some(me), Some(b)) = (me, before) {
-        if c.while_away(me, b.at.0, known.came, b.rest) {
+        if !known.elsewhere && c.while_away(me, b.at.0, known.came, b.rest) {
             out.bad("It says you did something there while you were away.".into());
         }
     }
@@ -1694,11 +1758,13 @@ mod tests {
                 zone_name: "Z".into(),
                 arena: 0,
                 flying: flying(),
+                pilot: false,
                 host: false,
             };
             let net = net::memory::Net::new(1, 0, 0, 0);
+            let own = key.id();
             let w = Witness::new(
-                key,
+                (key, own),
                 &net.connect(),
                 dir.join("seen.txt"),
                 Keeps::default(),

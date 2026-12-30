@@ -5,10 +5,10 @@
 //! (dragging its window, say) keeps its connection.
 
 use crate::cert::{fingerprint_of, Fingerprint, Identity};
-use crate::link::{Acceptor, Link, LinkEvent, MAX_MESSAGE};
+use crate::link::{Acceptor, Health, Link, LinkEvent, MAX_MESSAGE};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -23,14 +23,29 @@ const PORTS: u16 = 50;
 /// Messages waiting for the game before datagrams are dropped (and the
 /// stream is made to wait).
 const INBOX: usize = 1024;
-/// Players connected to one server at most (Continuum's own limit is far
-/// above what a LAN holds).
-const MOST_CONNECTIONS: usize = 128;
+/// Connections to one server at most: more than a zone has places, as some
+/// only look at it.
+const MOST_CONNECTIONS: usize = 176;
+/// Kept free besides for this computer itself: whoever hosts can always
+/// reach his zone's controls.
+const OWN: usize = 8;
+/// From one address elsewhere at most (a household, or a LAN party that
+/// comes in from outside), so that nobody takes every place alone.
+const FROM_ONE: usize = 24;
+/// With so much waiting to be sent to somebody, more that may get lost is.
+const LOOSE: usize = 1 << 21;
+/// Messages on their own way at the same time at most, and the longest.
+const ALONE: u32 = 256;
+const MAX_ALONE: usize = 1200;
+/// A connection is closed after this long even if what was sent before
+/// doesn't arrive.
+const GOODBYE: Duration = Duration::from_secs(3);
 
 const ALPN: &[u8] = b"subspace-eternal";
 
 enum Out {
     Send(bool, Vec<u8>),
+    Alone(Vec<u8>),
     Close(String),
 }
 
@@ -40,12 +55,29 @@ pub struct QuicLink {
     closed: bool,
     server: Arc<OnceLock<Fingerprint>>,
     connection: Arc<OnceLock<[u8; 32]>>,
+    conn: Arc<OnceLock<quinn::Connection>>,
+    from: Option<SocketAddr>,
     queued: Arc<AtomicUsize>,
+    end: Arc<End>,
+}
+
+/// The game is done with the connection.
+#[derive(Default)]
+struct End {
+    why: OnceLock<String>,
+    now: tokio::sync::Notify,
+}
+
+impl Drop for QuicLink {
+    fn drop(&mut self) {
+        self.end.now.notify_one();
+    }
 }
 
 impl Link for QuicLink {
     fn send(&mut self, reliable: bool, data: Vec<u8>) {
-        if data.len() <= MAX_MESSAGE {
+        let room = reliable || self.queued() < LOOSE;
+        if data.len() <= MAX_MESSAGE && room {
             self.queued.fetch_add(data.len(), Relaxed);
             let _ = self.out.send(Out::Send(reliable, data));
         }
@@ -64,8 +96,31 @@ impl Link for QuicLink {
         Some(e)
     }
 
+    fn send_alone(&mut self, data: Vec<u8>) {
+        if data.len() > MAX_ALONE || self.queued() >= LOOSE {
+            return self.send(true, data);
+        }
+        self.queued.fetch_add(data.len(), Relaxed);
+        let _ = self.out.send(Out::Alone(data));
+    }
+
+    fn health(&self) -> Option<Health> {
+        let p = self.conn.get()?.stats().path;
+        Some(Health {
+            ping: p.rtt.as_millis() as u32,
+            sent: p.sent_packets,
+            lost: p.lost_packets,
+        })
+    }
+
+    fn from(&self) -> Option<SocketAddr> {
+        self.from
+    }
+
     fn close(&mut self, reason: &str) {
         let _ = self.out.send(Out::Close(reason.to_owned()));
+        let _ = self.end.why.set(reason.to_owned());
+        self.end.now.notify_one();
         self.closed = true;
     }
 
@@ -94,7 +149,7 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.max_idle_timeout(Some(SILENCE.try_into().expect("30 s fits")));
     t.keep_alive_interval(Some(KEEP_ALIVE));
     t.max_concurrent_bidi_streams(1u8.into());
-    t.max_concurrent_uni_streams(0u8.into());
+    t.max_concurrent_uni_streams(ALONE.into());
     Arc::new(t)
 }
 
@@ -216,7 +271,10 @@ fn link() -> (
         closed: false,
         server: Arc::default(),
         connection: Arc::default(),
+        conn: Arc::default(),
+        from: None,
         queued: Arc::default(),
+        end: Arc::default(),
     };
     (l, out_rx, in_tx)
 }
@@ -266,8 +324,15 @@ async fn carry(
     mut rx: quinn::RecvStream,
     mut out: mpsc::UnboundedReceiver<Out>,
     inbox: mpsc::Sender<LinkEvent>,
-    queued: Arc<AtomicUsize>,
+    (queued, end): (Arc<AtomicUsize>, Arc<End>),
 ) {
+    // Somebody who doesn't read can't keep us from closing.
+    let overdue = async {
+        end.now.notified().await;
+        tokio::time::sleep(GOODBYE).await;
+        let why = end.why.get().map_or("", |w| w);
+        conn.close(0u8.into(), why.as_bytes());
+    };
     let from_stream = async {
         while let Some(m) = read(&mut rx).await {
             if inbox.send(LinkEvent::Message(m)).await.is_err() {
@@ -289,10 +354,28 @@ async fn carry(
             let _ = inbox.try_send(LinkEvent::Message(d.to_vec()));
         }
     };
+    // Each shot on a stream of its own: a lost one holds up nothing.
+    let from_alone = async {
+        let mut coming = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                Some(_) = coming.join_next() => {}
+                s = conn.accept_uni() => {
+                    let Ok(mut s) = s else { break };
+                    let inbox = inbox.clone();
+                    coming.spawn(async move {
+                        if let Ok(m) = s.read_to_end(MAX_ALONE).await {
+                            let _ = inbox.try_send(LinkEvent::Message(m));
+                        }
+                    });
+                }
+            }
+        }
+    };
     let sending = async {
         while let Some(o) = out.recv().await {
             let size = match &o {
-                Out::Send(_, data) => data.len(),
+                Out::Send(_, data) | Out::Alone(data) => data.len(),
                 Out::Close(_) => 0,
             };
             match o {
@@ -305,6 +388,19 @@ async fn carry(
                     if !write(&mut tx, &data).await {
                         break;
                     }
+                }
+                Out::Alone(data) => {
+                    let (conn, queued) = (conn.clone(), queued.clone());
+                    tokio::spawn(async move {
+                        // (It waits here if very many are on their way.)
+                        if let Ok(mut s) = conn.open_uni().await {
+                            if s.write_all(&data).await.is_ok() {
+                                let _ = s.finish();
+                            }
+                        }
+                        queued.fetch_sub(size, Relaxed);
+                    });
+                    continue;
                 }
                 Out::Close(reason) => {
                     // What was sent before still arrives.
@@ -319,7 +415,13 @@ async fn carry(
         // The game dropped the link without a word.
         conn.close(0u8.into(), b"");
     };
-    tokio::join!(from_stream, from_datagrams, sending_until(sending, &conn));
+    tokio::join!(
+        from_stream,
+        from_datagrams,
+        from_alone,
+        sending_until(sending, &conn),
+        sending_until(overdue, &conn)
+    );
     let reason = conn.close_reason().as_ref().map_or_else(String::new, why);
     let _ = inbox.send(LinkEvent::Closed(reason)).await;
 }
@@ -330,6 +432,36 @@ async fn sending_until(sending: impl std::future::Future<Output = ()>, conn: &qu
         () = sending => {}
         _ = conn.closed() => {}
     }
+}
+
+/// A socket on `port` for both kinds of internet address, or for the older
+/// kind only where the computer has no other.
+fn listen(port: u16) -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let both = || -> std::io::Result<Socket> {
+        let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+        s.set_only_v6(false)?;
+        Ok(s)
+    };
+    // The older kind's port must be free too: on Windows somebody else may
+    // have it and the wider socket be given out all the same.
+    let old = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
+    let Ok(wide) = both() else { return Ok(old) };
+    drop(old);
+    let any: SocketAddr = (Ipv6Addr::UNSPECIFIED, port).into();
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    match wide.bind(&any.into()) {
+        Ok(()) => Ok(wide.into()),
+        // (And the other way round: Windows gives the older kind out though
+        // another server has both. Its players would come to either.)
+        Err(e) if matches!(e.kind(), AddrInUse | PermissionDenied) => Err(e),
+        Err(_) => std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)),
+    }
+}
+
+/// Nobody listens there.
+pub fn is_free(port: u16) -> bool {
+    listen(port).is_ok()
 }
 
 /// Listens for players.
@@ -343,11 +475,22 @@ pub struct Server {
 impl Server {
     /// Listen on the first free port from `first` on.
     pub fn start(id: &Identity, first: u16) -> Result<Server, String> {
-        let config = server_config(id)?;
+        Server::run(id, first, MOST_CONNECTIONS, true)
+    }
+
+    /// The same, for so many connections at most.
+    /// Whose address changes has to connect again: `Link::from` holds.
+    pub fn start_for(id: &Identity, first: u16, most: usize) -> Result<Server, String> {
+        Server::run(id, first, most, false)
+    }
+
+    fn run(id: &Identity, first: u16, most: usize, moves: bool) -> Result<Server, String> {
+        let mut config = server_config(id)?;
+        config.migration(moves);
         let mut last = String::new();
         let mut found = None;
-        for port in first..first.saturating_add(PORTS) {
-            match std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+        for port in first..=first.saturating_add(PORTS - 1) {
+            match listen(port) {
                 Ok(s) => {
                     found = Some((s, port));
                     break;
@@ -372,7 +515,7 @@ impl Server {
         };
         let thread = std::thread::Builder::new()
             .name(format!("lan-server-{port}"))
-            .spawn(move || rt.block_on(serve(endpoint, wait_tx, stopped)))
+            .spawn(move || rt.block_on(serve(endpoint, wait_tx, stopped, most)))
             .map_err(|e| e.to_string())?;
         Ok(Server {
             port,
@@ -406,24 +549,81 @@ impl Drop for Server {
     }
 }
 
+/// Who is connected, by address, and how many may be.
+struct Places(
+    std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>,
+    usize,
+);
+
+/// Somebody's address as he is counted: a home has a whole range of the
+/// newer kind.
+pub fn one_home(a: IpAddr) -> IpAddr {
+    match a.to_canonical() {
+        IpAddr::V6(a) if !a.is_loopback() => {
+            let s = a.segments();
+            Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0).into()
+        }
+        a => a,
+    }
+}
+
+/// One connection's place, until it is dropped.
+struct Place(Arc<Places>, IpAddr);
+
+impl Places {
+    fn take(all: &Arc<Places>, from: IpAddr) -> Option<Place> {
+        let from = one_home(from);
+        let mut m = all.0.lock().unwrap_or_else(|e| e.into_inner());
+        let own = from.is_loopback();
+        let most = all.1 + if own { OWN } else { 0 };
+        let full = m.values().sum::<usize>() >= most;
+        if full || !own && m.get(&from).is_some_and(|n| *n >= FROM_ONE) {
+            return None;
+        }
+        *m.entry(from).or_default() += 1;
+        Some(Place(all.clone(), from))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut m = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.1);
+            }
+        }
+    }
+}
+
 async fn serve(
     endpoint: quinn::Endpoint,
     waiting: mpsc::Sender<QuicLink>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
+    most: usize,
 ) {
     let mut carrying = tokio::task::JoinSet::new();
+    let places = Arc::new(Places(Default::default(), most));
     loop {
         tokio::select! {
             _ = &mut stopped => break,
             Some(_) = carrying.join_next() => {}
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
-                if carrying.len() >= MOST_CONNECTIONS {
-                    incoming.refuse();
+                // First he shows that he is where he says: a made-up
+                // address must not take anybody's place.
+                if !incoming.remote_address_validated() {
+                    let _ = incoming.retry();
                     continue;
                 }
+                let Some(place) = Places::take(&places, incoming.remote_address().ip()) else {
+                    incoming.refuse();
+                    continue;
+                };
                 let waiting = waiting.clone();
                 carrying.spawn(async move {
+                    let _place = place;
                     let hello = async {
                         let conn = incoming.await.ok()?;
                         let (tx, rx) = conn.accept_bi().await.ok()?;
@@ -435,11 +635,13 @@ async fn serve(
                     else {
                         return;
                     };
-                    let (l, out, inbox) = link();
-                    let queued = l.queued.clone();
+                    let (mut l, out, inbox) = link();
+                    l.from = Some(conn.remote_address());
+                    let queued = (l.queued.clone(), l.end.clone());
                     if let Some(n) = number_of(&conn) {
                         let _ = l.connection.set(n);
                     }
+                    let _ = l.conn.set(conn.clone());
                     if waiting.send(l).await.is_ok() {
                         carry(conn, tx, rx, out, inbox, queued).await;
                     }
@@ -457,10 +659,55 @@ async fn serve(
 }
 
 /// Where to connect: an address, or a computer's name to look up.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     At(SocketAddr),
     Name(String, u16),
+}
+
+impl Target {
+    /// "203.0.113.7", "203.0.113.7:7650", "[2001:db8::1]:7650" or a name,
+    /// with a port or without (`port` then).
+    pub fn read(text: &str, port: u16) -> Result<Target, String> {
+        let t = text.trim();
+        let bad = || {
+            format!("\"{t}\" isn't an address. It looks like 192.168.1.20 or 192.168.1.20:{port}.")
+        };
+        if t.is_empty() {
+            return Err(bad());
+        }
+        if let Ok(a) = t.parse::<SocketAddr>() {
+            return Ok(Target::At(a));
+        }
+        if let Ok(a) = t.trim_matches(['[', ']']).parse::<IpAddr>() {
+            return Ok(Target::At((a, port).into()));
+        }
+        let (name, port) = match t.rsplit_once(':') {
+            Some((n, p)) => (n, p.parse().map_err(|_| bad())?),
+            None => (t, port),
+        };
+        // An address with something missing or mistyped isn't a name.
+        let fits = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_';
+        if !name.contains(|c: char| c.is_ascii_alphabetic()) || !name.chars().all(fits) {
+            return Err(bad());
+        }
+        Ok(Target::Name(name.to_owned(), port))
+    }
+
+    pub fn port(&self) -> u16 {
+        match self {
+            Target::At(a) => a.port(),
+            Target::Name(_, p) => *p,
+        }
+    }
+
+    /// As one types it; [`Target::read`] reads it back.
+    pub fn text(&self) -> String {
+        match self {
+            Target::At(a) => a.to_string(),
+            Target::Name(n, p) => format!("{n}:{p}"),
+        }
+    }
 }
 
 impl From<SocketAddr> for Target {
@@ -472,21 +719,65 @@ impl From<SocketAddr> for Target {
 /// Connect to a server. Returns at once: what goes wrong comes out of the
 /// link as [`LinkEvent::Closed`], in words for the player.
 pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<QuicLink, String> {
-    let to = to.into();
+    connect_to(to.into(), expected, Reach::Anywhere)
+}
+
+/// Where a connection may lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Anywhere,
+    /// Not into this computer's own home: a stranger named the address.
+    Outside,
+}
+
+/// Whether an address is of a home's own network, or this computer.
+pub fn is_home(a: IpAddr) -> bool {
+    match a.to_canonical() {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
+    }
+}
+
+/// Whether anybody on the internet can go to this address.
+pub fn is_outside(a: IpAddr) -> bool {
+    let a = a.to_canonical();
+    let odd = match a {
+        IpAddr::V4(a) => {
+            let [x, y, ..] = a.octets();
+            // (100.64 on: many homes behind one provider's address.)
+            a.is_broadcast() || x == 0 || x == 100 && (64..128).contains(&y)
+        }
+        IpAddr::V6(_) => false,
+    };
+    !(is_home(a) || odd || a.is_multicast() || a.is_unspecified())
+}
+
+pub fn connect_to(
+    to: Target,
+    expected: Option<Fingerprint>,
+    reach: Reach,
+) -> Result<QuicLink, String> {
     let config = client_config(expected)?;
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
-    let (server, queued) = (l.server.clone(), l.queued.clone());
-    let number = l.connection.clone();
+    let (server, queued) = (l.server.clone(), (l.queued.clone(), l.end.clone()));
+    let (number, stands) = (l.connection.clone(), l.conn.clone());
+    let end = l.end.clone();
     std::thread::Builder::new()
         .name("lan-client".into())
         .spawn(move || {
             rt.block_on(async {
-                match open(to, config).await {
+                // (Nobody waits for it any more: no need to go on trying.)
+                let opened = tokio::select! {
+                    o = open(to, config, reach) => o,
+                    () = end.now.notified() => return,
+                };
+                match opened {
                     Ok((endpoint, conn, tx, rx)) => {
                         if let Some(n) = number_of(&conn) {
                             let _ = number.set(n);
                         }
+                        let _ = stands.set(conn.clone());
                         let certs = (conn.peer_identity())
                             .and_then(|c| c.downcast::<Vec<CertificateDer<'static>>>().ok());
                         if let Some(c) = certs.as_ref().and_then(|c| c.first()) {
@@ -510,6 +801,7 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
 async fn open(
     to: Target,
     config: quinn::ClientConfig,
+    reach: Reach,
 ) -> Result<
     (
         quinn::Endpoint,
@@ -531,11 +823,24 @@ async fn open(
         .await
         .ok()
         .and_then(Result::ok)
-        .and_then(|mut l| l.find(SocketAddr::is_ipv4))
-        .ok_or_else(|| format!("No computer called \"{name}\" was found on the network."))?,
+        .and_then(|l| {
+            let all: Vec<SocketAddr> = l.collect();
+            let old = all.iter().find(|a| a.is_ipv4());
+            old.or(all.first()).copied()
+        })
+        .ok_or_else(|| {
+            format!("Nothing is called \"{name}\". Is every letter, dot and dash right?")
+        })?,
     };
-    let mut endpoint = quinn::Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into())
-        .map_err(|e| format!("The network can't be used: {e}"))?;
+    if reach == Reach::Outside && !is_outside(to.ip()) {
+        return Err("That address leads into a home, not to the internet.".into());
+    }
+    let any: SocketAddr = match to {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let mut endpoint =
+        quinn::Endpoint::client(any).map_err(|e| format!("The network can't be used: {e}"))?;
     endpoint.set_default_client_config(config);
     let connecting = endpoint
         .connect(to, "subspace-eternal")
@@ -546,6 +851,11 @@ async fn open(
         .map_err(|e| match &e {
             quinn::ConnectionError::TimedOut => NO_ANSWER.to_owned(),
             quinn::ConnectionError::ApplicationClosed(_) => why(&e),
+            quinn::ConnectionError::ConnectionClosed(c)
+                if c.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED =>
+            {
+                "Too many are connected to this zone right now. Try again later.".to_owned()
+            }
             quinn::ConnectionError::TransportError(t) if t.to_string().contains("certificate") => {
                 "Another server answered than the one in the list. Try again.".to_owned()
             }
@@ -585,6 +895,32 @@ mod tests {
         c.send(true, vec![1]);
         let l = wait("the player", || s.accept());
         (s, l, c)
+    }
+
+    #[test]
+    fn both_kinds_of_address_connect() {
+        let id = Identity::make().unwrap();
+        let mut s = Server::start(&id, 47950).unwrap();
+        let mut kinds = vec![at(s.port())];
+        // (Not every computer has the newer kind.)
+        if std::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            kinds.push((Ipv6Addr::LOCALHOST, s.port()).into());
+        }
+        for to in kinds {
+            let mut c = connect(to, Some(id.fingerprint())).unwrap();
+            c.send(true, vec![7]);
+            let mut l = wait("the player", || s.accept());
+            assert_eq!(wait("hello", || l.poll()), LinkEvent::Message(vec![7]));
+        }
+    }
+
+    #[test]
+    fn a_port_in_use_is_left_alone() {
+        // Of the older kind only, as another program may have it.
+        let taken = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 48050)).unwrap();
+        let s = Server::start(&Identity::make().unwrap(), 48050).unwrap();
+        assert_eq!(s.port(), 48051);
+        drop(taken);
     }
 
     #[test]
@@ -639,6 +975,142 @@ mod tests {
         assert!(e.contains("Another server"), "{e}");
     }
 
+    /// Nobody alone takes every place, and this computer always gets in.
+    #[test]
+    fn places_are_shared() {
+        let all = Arc::new(Places(Default::default(), MOST_CONNECTIONS));
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let (a, own) = (ip("203.0.113.7"), ip("127.0.0.1"));
+        let mut his: Vec<_> = (0..40).filter_map(|_| Places::take(&all, a)).collect();
+        assert_eq!(his.len(), FROM_ONE);
+        // (The same one, as a listener for both kinds sees him.)
+        assert!(Places::take(&all, ip("::ffff:203.0.113.7")).is_none());
+        his.pop();
+        assert!(Places::take(&all, a).is_some());
+        // One home's many addresses of the newer kind.
+        let many: Vec<_> = (0..40)
+            .filter_map(|i| Places::take(&all, ip(&format!("2001:db8:1:2::{i:x}"))))
+            .collect();
+        assert_eq!(many.len(), FROM_ONE);
+        let others: Vec<_> = (1..250)
+            .filter_map(|i| Places::take(&all, ip(&format!("198.51.100.{i}"))))
+            .collect();
+        assert_eq!(his.len() + many.len() + others.len(), MOST_CONNECTIONS);
+        let ours: Vec<_> = (0..20).filter_map(|_| Places::take(&all, own)).collect();
+        assert_eq!(ours.len(), OWN);
+        drop((his, many, others, ours));
+        assert!(all.0.lock().unwrap().is_empty());
+    }
+
+    /// Somebody who doesn't read is let go all the same, and what may get
+    /// lost doesn't pile up for him.
+    #[test]
+    fn who_doesnt_read_cant_hold_us() {
+        let (_s, mut l, mut c) = joined(48150);
+        for _ in 0..3000 {
+            l.send(true, vec![7; 4000]);
+        }
+        let before = l.queued();
+        assert!(before > LOOSE);
+        for _ in 0..1000 {
+            l.send(false, vec![7; 1000]);
+        }
+        assert!(l.queued() <= before);
+        l.close("Too slow.");
+        std::thread::sleep(GOODBYE + Duration::from_secs(1));
+        let mut got = 0;
+        let end = wait("the end", || loop {
+            match c.poll()? {
+                LinkEvent::Message(_) => got += 1,
+                e => return Some(e),
+            }
+        });
+        assert_eq!(end, LinkEvent::Closed("Too slow.".into()));
+        assert!(got < 3000, "{got}");
+    }
+
+    #[test]
+    fn addresses_are_read_and_told_apart() {
+        for (t, back) in [
+            ("203.0.113.7", "203.0.113.7:7650"),
+            (" 203.0.113.7:99 ", "203.0.113.7:99"),
+            ("2001:db8::1", "[2001:db8::1]:7650"),
+            ("[2001:db8::1]:8", "[2001:db8::1]:8"),
+            ("play.example.com", "play.example.com:7650"),
+            ("a-b.ply.gg:41234", "a-b.ply.gg:41234"),
+        ] {
+            let a = Target::read(t, 7650).unwrap();
+            assert_eq!(a.text(), back);
+            assert_eq!(Target::read(&a.text(), 1), Ok(a));
+        }
+        for t in [
+            "",
+            "1.2.3",
+            "a:b",
+            "http://x.com",
+            "x y",
+            "x:99999",
+            "2001:db8:::1",
+        ] {
+            assert!(Target::read(t, 7650).is_err(), "{t}");
+        }
+        for (a, home, out) in [
+            ("127.0.0.1", true, false),
+            ("192.168.1.9", true, false),
+            ("100.70.1.1", false, false),
+            ("::1", true, false),
+            ("fd00::1", true, false),
+            ("::ffff:10.0.0.1", true, false),
+            ("0.0.0.0", false, false),
+            ("255.255.255.255", false, false),
+            ("224.0.0.1", false, false),
+            ("203.0.113.7", false, true),
+            ("2001:db8::1", false, true),
+        ] {
+            let a: IpAddr = a.parse().unwrap();
+            assert_eq!((is_home(a), is_outside(a)), (home, out), "{a}");
+        }
+    }
+
+    /// Who was sent by a stranger's word gets nowhere at home.
+    #[test]
+    fn a_strangers_address_cant_lead_home() {
+        let id = Identity::make().unwrap();
+        let mut s = Server::start(&id, 48250).unwrap();
+        for to in [
+            Target::At(at(s.port())),
+            Target::Name("localhost".into(), s.port()),
+        ] {
+            let mut c = connect_to(to, None, Reach::Outside).unwrap();
+            let LinkEvent::Closed(e) = wait("refusal", || c.poll()) else {
+                panic!("it connected");
+            };
+            assert!(e.contains("into a home"), "{e}");
+        }
+        assert!(s.accept().is_none());
+    }
+
+    /// Given up before it stood: nothing goes on in the background.
+    #[test]
+    fn a_dropped_try_ends_at_once() {
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let c = connect(at(silent.local_addr().unwrap().port()), None).unwrap();
+        let there = c.queued.clone();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(c);
+        // (Its thread holds the other end of this.)
+        wait("the end", || (Arc::strong_count(&there) == 1).then_some(()));
+    }
+
+    #[test]
+    fn the_last_port_can_be_used() {
+        // (Unless some other program has it just now.)
+        let Ok(s) = listen(65535) else { return };
+        drop(s);
+        let id = Identity::make().unwrap();
+        assert_eq!(Server::start(&id, 65535).unwrap().port(), 65535);
+    }
+
     #[test]
     fn junk_on_the_port_does_no_harm() {
         let id = Identity::make().unwrap();
@@ -680,5 +1152,123 @@ mod tests {
             panic!()
         };
         assert!(e.contains("no such computer"), "{e}");
+    }
+
+    /// Not a test: what a far connection does to us. Run with
+    /// `cargo test --release -p net far_away -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    #[allow(clippy::type_complexity)]
+    fn far_away() {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        for (delay, jitter, loss) in [(70u64, 0u64, 0u32), (70, 20, 0), (70, 20, 2), (70, 40, 5)] {
+            let id = Identity::make().unwrap();
+            let mut s = Server::start(&id, 48350).unwrap();
+            let to = at(s.port());
+            let way = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let far = way.local_addr().unwrap();
+            way.set_read_timeout(Some(Duration::from_millis(1)))
+                .unwrap();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (st, bytes) = (stop.clone(), Arc::new(AtomicUsize::new(0)));
+            let packets = Arc::new(AtomicUsize::new(0));
+            let (by, pk) = (bytes.clone(), packets.clone());
+            let t = std::thread::spawn(move || {
+                let mut rng = crate::memory::Rng(5);
+                let mut held: BinaryHeap<Reverse<(Instant, usize, Vec<u8>, SocketAddr)>> =
+                    Default::default();
+                let (mut who, mut n, mut b) = (None, 0, [0; 2000]);
+                while !st.load(Relaxed) {
+                    if let Ok((len, from)) = way.recv_from(&mut b) {
+                        let dest = if from == to {
+                            who
+                        } else {
+                            who = Some(from);
+                            Some(to)
+                        };
+                        if from == to {
+                            by.fetch_add(len + 28, Relaxed);
+                            pk.fetch_add(1, Relaxed);
+                        }
+                        if let Some(d) = dest {
+                            if rng.below(100) >= loss {
+                                n += 1;
+                                let ms = delay + u64::from(rng.below(jitter as u32 + 1));
+                                held.push(Reverse((
+                                    Instant::now() + Duration::from_millis(ms),
+                                    n,
+                                    b[..len].to_vec(),
+                                    d,
+                                )));
+                            }
+                        }
+                    }
+                    while held.peek().is_some_and(|h| h.0 .0 <= Instant::now()) {
+                        let Reverse((_, _, d, to)) = held.pop().unwrap();
+                        let _ = way.send_to(&d, to);
+                    }
+                }
+            });
+            let mut c = connect(far, Some(id.fingerprint())).unwrap();
+            c.send(true, vec![1]);
+            let mut l = wait("the player", || s.accept());
+            // As a zone with 16 bots: their positions every 100 ms, and a
+            // shot every 50 ms.
+            let began = Instant::now();
+            let now = |i: Instant| (i.elapsed().as_millis() as u32).to_le_bytes();
+            let (mut loose, mut sure): (Vec<u32>, Vec<u32>) = Default::default();
+            let (mut sent, mut tick) = ((0, 0), 0u64);
+            bytes.store(0, Relaxed);
+            packets.store(0, Relaxed);
+            while began.elapsed() < Duration::from_secs(20) {
+                while began.elapsed().as_millis() as u64 >= tick * 10 && tick < 1900 {
+                    if tick % 10 == 0 {
+                        for _ in 0..16 {
+                            let mut m = vec![0];
+                            m.extend(now(began));
+                            m.resize(28, 0);
+                            l.send(false, m);
+                            sent.0 += 1;
+                        }
+                    }
+                    if tick % 5 == 0 {
+                        let mut m = vec![1];
+                        m.extend(now(began));
+                        m.resize(30, 0);
+                        l.send_alone(m);
+                        sent.1 += 1;
+                    }
+                    tick += 1;
+                }
+                while let Some(LinkEvent::Message(m)) = c.poll() {
+                    let t = u32::from_le_bytes(m[1..5].try_into().unwrap());
+                    let took = began.elapsed().as_millis() as u32 - t;
+                    if m[0] == 0 {
+                        loose.push(took)
+                    } else {
+                        sure.push(took)
+                    }
+                }
+                let _ = l.poll();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            stop.store(true, Relaxed);
+            t.join().unwrap();
+            let show = |v: &mut Vec<u32>, n: usize| {
+                v.sort_unstable();
+                let p = |q: usize| v[(v.len() - 1) * q / 100];
+                format!(
+                    "{:.1}% came; middle {} ms, 90% in {}, 99% in {}, worst {}",
+                    v.len() as f32 * 100.0 / n as f32,
+                    p(50),
+                    p(90),
+                    p(99),
+                    p(100)
+                )
+            };
+            println!("{delay} ms each way, +0-{jitter}, {loss}% lost: {:.0} kbit/s, {} packets/s\n  positions {}\n  shots     {}",
+                bytes.load(Relaxed) as f32 * 8.0 / 19000.0, packets.load(Relaxed) / 19, show(&mut loose, sent.0), show(&mut sure, sent.1));
+        }
     }
 }

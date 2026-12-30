@@ -173,7 +173,7 @@ impl Stats {
         (0..count).fold(0, |s, i| s.saturating_add(self.get(from.row(i))))
     }
 
-    pub(crate) fn write(&self) -> String {
+    pub fn write(&self) -> String {
         let some = ALL.iter().filter(|n| self.get(**n) != 0);
         let all: Vec<String> = some
             .map(|n| format!("{}={}", NAMES[*n as usize], self.get(*n)))
@@ -182,7 +182,7 @@ impl Stats {
     }
 
     /// Numbers of a later version are passed over.
-    pub(crate) fn read(text: &str) -> Option<Stats> {
+    pub fn read(text: &str) -> Option<Stats> {
         let mut s = Stats::default();
         for part in text.split_whitespace() {
             let (name, n) = part.split_once('=')?;

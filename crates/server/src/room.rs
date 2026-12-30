@@ -4,11 +4,20 @@
 //! says where his ship is; the server checks that it makes sense and passes
 //! it on to the others.
 
+use crate::arena::BotOrder;
 use crate::arena::{Arena, House, To};
+use crate::bans::{self, Bans};
 use crate::book::{Book, PageIn};
 use crate::chain::Sig;
-use crate::door::{different, Guest, Nobody};
-use crate::records::Period;
+use crate::control::{Owners, Wire};
+use crate::door::{different, Guest};
+use crate::pilots::{Roll, Taken};
+use crate::records::{Match, Period};
+use crate::results;
+use accounts::pilot::{unix, Pass};
+use net::cert::Identity;
+use net::control::{ArenaNow, Order, Person};
+use net::link::Nobody;
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PIECE, PROTOCOL};
 use net::player::{proven, Id, Proof, NOBODY};
@@ -42,6 +51,31 @@ const RUSH: u32 = 200;
 const DYING: u32 = 700;
 /// Lines in the log about what one player's game did wrong.
 const GRUMBLES: u32 = 10;
+/// Lines in the log about one player's changes of ship and team.
+const CHANGES: u32 = 100;
+/// Antiwarp is on ([`Position::status`], `sim::ship::flags`): some of those
+/// positions go to everybody (ASSS `Net:AntiWarpSendPercent`, 5).
+const ANTIWARP: u8 = 8;
+/// A player's screen until his game tells: 1024 x 768.
+const SCREEN: i64 = 1024 + 768;
+/// Nobody sees more at once.
+const WIDEST: u16 = 8000;
+
+/// How a player's connection has been.
+#[derive(Default)]
+struct Line {
+    ping: u16,
+    /// Of 1000 packets, in the last minute.
+    lost: u16,
+    /// Lowest and highest ping since the last line in the log.
+    span: Option<(u16, u16)>,
+    /// Packets sent and lost up to then.
+    before: (u64, u64),
+}
+
+/// So many bytes waiting for one player: his game doesn't take them, and
+/// they must not pile up without end.
+const STUCK: usize = 4 << 20;
 /// Messages of notes one player may send in a minute.
 const NOTES: u32 = 6;
 /// Longest copy of a record taken from a player.
@@ -60,7 +94,7 @@ const COMING: u32 = 6000;
 /// Of the whole record, this much may be on its way to somebody: the game
 /// goes on beside it.
 const QUEUE: usize = 4 * PIECE;
-const MOST_PLAYERS: usize = 128;
+pub const MOST_PLAYERS: usize = 128;
 /// The map in pixels.
 const MAP: i16 = 1024 * 16;
 
@@ -88,6 +122,16 @@ pub struct Config {
     pub door: Option<Sender<Guest>>,
     /// Where scores are kept, and this arena's place in it.
     pub book: Option<(Arc<Book>, usize)>,
+    /// Players who have the host's rights because of who they are.
+    pub owners: Arc<Owners>,
+    /// Who is kept out.
+    pub bans: Arc<Bans>,
+    /// The pilots the zone knows; none in a LAN beacon.
+    pub roll: Option<Arc<Roll>>,
+    /// What it signs results with, if it knows pilots.
+    pub hand: Option<Arc<Identity>>,
+    /// People in the whole zone at most.
+    pub most: usize,
 }
 
 struct Player {
@@ -95,6 +139,14 @@ struct Player {
     /// Whose record this is; `None`: nobody's.
     key: Option<Id>,
     name: String,
+    /// For the owner, should he want him out.
+    who: bans::Who,
+    /// He went on to another arena.
+    moved: bool,
+    /// The zone knows pilots, and he is none.
+    guest: bool,
+    /// The name of his squad, as everybody was told.
+    squad: String,
     flying: Flying,
     link: Box<dyn Link>,
     /// Newest position passed on.
@@ -140,6 +192,12 @@ struct Player {
     checking: Option<std::thread::JoinHandle<Result<&'static str, String>>>,
     whole_at: Option<u32>,
     grumbles: u32,
+    changes: u32,
+    /// How much of the map he sees, width and height together.
+    screen: i64,
+    /// Rides on this player.
+    rides: Option<u16>,
+    line: Line,
 }
 
 pub struct Room {
@@ -156,6 +214,10 @@ pub struct Room {
     /// What isn't in a page yet, and since when.
     page: PageIn,
     page_since: u32,
+    /// Matches that are over, to be told ([`ToClient::Result`]).
+    results: Vec<ToClient>,
+    /// Calls (`?cheater`) told to the owners here.
+    calls: usize,
     /// Entries of the chain everybody here was told.
     told: u32,
     /// Everybody's newest signature that isn't in the chain yet, and older
@@ -180,6 +242,11 @@ pub struct Room {
     log: Vec<String>,
     /// The newest tick.
     now: u32,
+    /// To the owner's desk, in a public zone.
+    wire: Option<Wire>,
+    /// How long ticks take, smoothed, in millionths of a second.
+    tick_us: f32,
+    dice: u32,
 }
 
 /// A place and time a ship can be at now. The time may be a little off
@@ -223,6 +290,8 @@ impl Room {
             counts: Vec::new(),
             page: PageIn::default(),
             page_since: 0,
+            calls: 0,
+            results: Vec::new(),
             told: config_entries,
             newest: BTreeMap::new(),
             sigs: Vec::new(),
@@ -237,6 +306,175 @@ impl Room {
             rush: (0, 0),
             now: 0,
             log: Vec::new(),
+            wire: None,
+            tick_us: 0.0,
+            dice: 1,
+        }
+    }
+
+    /// Whom the owner controls the arena from.
+    pub fn obey(&mut self, wire: Wire) {
+        self.wire = Some(wire);
+    }
+
+    /// A tick took so long.
+    pub fn took(&mut self, us: f32) {
+        self.tick_us += (us - self.tick_us) * 0.02;
+    }
+
+    /// Carry out what the owners ordered, and show them how it is.
+    fn controls(&mut self, now: u32) {
+        let Some(wire) = self.wire.take() else { return };
+        let mut fresh = now.is_multiple_of(50);
+        while let Ok((seat, o)) = wire.orders.try_recv() {
+            fresh = true;
+            let done = self.obeyed(&o);
+            let Ok(mut shown) = wire.shown.lock() else {
+                break;
+            };
+            if let Order::Bots { order, .. } = o {
+                shown.done.retain(|d| d.0 != seat);
+                shown.done.push((seat, order));
+                // (Of seats long left, too.)
+                let old = shown.done.len().saturating_sub(64);
+                shown.done.drain(..old);
+                shown.version += 1;
+            }
+            if let Err(why) = done {
+                self.log.push(format!("order refused: {why}"));
+                shown.no.push((seat, why));
+                // (He may show it as if it were done.)
+                shown.version += 1;
+            }
+        }
+        if fresh {
+            let mut b = self.arena.bots_now();
+            // (Names chosen while the zone wasn't running.)
+            let roll = self.config.roll.as_ref();
+            if let Some(r) = roll.filter(|_| b.rule.contains("\npilot = - ")) {
+                let (mut rule, unknown) = r.who_is_who(&b.rule);
+                // Once all pilots are known: whoever makes that name later
+                // isn't who was meant.
+                if unknown.is_some() && r.now().state == "in use" {
+                    let good = rule.lines().filter(|l| !l.starts_with("pilot = - "));
+                    rule = good.map(|l| format!("{l}\n")).collect();
+                    self.log
+                        .push("chosen pilots nobody knows were taken off the list".into());
+                }
+                if rule != b.rule {
+                    let _ = self.arena.order(&BotOrder::Rule(rule));
+                    b = self.arena.bots_now();
+                }
+            }
+            let mut all = ArenaNow {
+                arena: self.config.arena,
+                people: (self.players.iter())
+                    .map(|p| Person {
+                        id: p.id,
+                        name: p.name.clone(),
+                        ship: p.flying.ship,
+                        freq: p.flying.freq,
+                        spectating: p.flying.spectating,
+                        owner: p.host,
+                        ping: p.line.ping,
+                        lost: p.line.lost,
+                    })
+                    .collect(),
+                order: 0,
+                bots: b.bots,
+                note: b.note,
+                rule: b.rule,
+                as_started: b.as_started,
+                tick_us: self.tick_us as u32,
+            };
+            if let Ok(mut shown) = wire.shown.lock() {
+                // (That alone is no news, but now and then.)
+                if !now.is_multiple_of(500) {
+                    all.tick_us = shown.now.tick_us;
+                    for p in &mut all.people {
+                        if let Some(o) = shown.now.people.iter().find(|o| o.id == p.id) {
+                            (p.ping, p.lost) = (o.ping, o.lost);
+                        }
+                    }
+                }
+                if shown.version == 0 || shown.now != all {
+                    shown.now = all;
+                    shown.version += 1;
+                }
+            }
+        }
+        self.wire = Some(wire);
+    }
+
+    fn obeyed(&mut self, o: &Order) -> Result<(), String> {
+        match o {
+            Order::Bots { bots, .. } => self.arena.order(&BotOrder::Bots(bots.clone())),
+            Order::Rule { rule, .. } => {
+                let roll = self.config.roll.as_ref();
+                let (rule, unknown) = match roll {
+                    Some(r) => r.who_is_who(rule),
+                    None => (rule.clone(), None),
+                };
+                if let Some(n) = unknown {
+                    return Err(format!("No pilot of this zone's database is called {n}."));
+                }
+                self.arena.order(&BotOrder::Rule(rule))
+            }
+            Order::KeepBots { .. } => self.arena.order(&BotOrder::Keep),
+            Order::StartingBots { .. } => self.arena.order(&BotOrder::Starting),
+            Order::Owner {
+                player, name, is, ..
+            } => {
+                let his = |p: &&mut Player| p.id == *player && p.name == *name;
+                let p = self.players.iter_mut().find(his);
+                let p = p.ok_or("He has left the arena.")?;
+                if p.guest && *is {
+                    return Err(format!(
+                        "{name} has no account. He makes one in the hangar: Zones, \"Directories...\", \"Your pilot\". Then he can be an owner."
+                    ));
+                }
+                let key = p.key.ok_or_else(|| {
+                    format!(
+                        "{}'s game has no key here, so it can't be told who he is.",
+                        p.name
+                    )
+                })?;
+                self.config.owners.set(&key, *is);
+                p.host = *is;
+                self.log.push(format!(
+                    "player {player} is {} owner",
+                    if *is { "an" } else { "no longer an" }
+                ));
+                self.arena.set_host(*player, *is);
+                Ok(())
+            }
+            Order::Kick {
+                player,
+                name,
+                minutes,
+                reason,
+                ..
+            } => {
+                let his = |p: &Player| p.id == *player && p.name == *name;
+                let i = self.players.iter().position(his);
+                let i = i.ok_or("He has left the arena.")?;
+                if self.players[i].host {
+                    return Err(format!(
+                        "{name} is an owner of this zone. Press [No longer owner] first."
+                    ));
+                }
+                let who = &self.players[i].who;
+                let why = (self.config.bans).add(who, *minutes, reason, unix())?;
+                let now = self.now;
+                self.let_go(i, now, &why);
+                Ok(())
+            }
+            Order::Say(t) => {
+                self.say(0, t);
+                Ok(())
+            }
+            // (The desk sees to those.)
+            _ => Ok(()),
         }
     }
 
@@ -250,6 +488,24 @@ impl Room {
     }
 
     /// One hundredth of a second; `now` is the zone's clock.
+    /// Who came into a squad, or left it: everybody is told.
+    fn see_to_squads(&mut self) {
+        let Some(roll) = &self.config.roll else {
+            return;
+        };
+        let all: Vec<Id> = self.players.iter().map(|p| p.who.key).collect();
+        let mut news = Vec::new();
+        for (p, s) in self.players.iter_mut().zip(roll.squads(&all)) {
+            if !p.guest && p.squad != s {
+                news.push((p.id, s.clone()));
+                p.squad = s;
+            }
+        }
+        if !news.is_empty() {
+            self.tell_others(usize::MAX, true, &ToClient::Squads(news));
+        }
+    }
+
     pub fn tick(&mut self, now: u32) {
         self.now = now;
         self.ran = self.ran.wrapping_add(1);
@@ -259,9 +515,15 @@ impl Room {
                 None => self.knocking.push((link, now)),
             }
         }
+        self.controls(now);
         self.answer_the_door(now);
         for i in 0..self.players.len() {
             self.listen(i, now);
+        }
+        let (count, calls) = self.config.house.calls(self.calls);
+        self.calls = count;
+        for t in calls {
+            self.tell_host(&t);
         }
         self.arena.tick(now);
         self.send_out();
@@ -283,6 +545,8 @@ impl Room {
             self.serve(i, now);
         }
         if now.is_multiple_of(100) {
+            self.see_to_squads();
+            self.feel_lines(now.is_multiple_of(6000));
             self.tell_counts();
             self.follow_reset(now);
         }
@@ -368,6 +632,7 @@ impl Room {
         p.seconds = since / 100;
         self.page_since = self.ran.wrapping_sub(since % 100);
         let end = p.end.is_some();
+        let over = p.end.as_ref().and_then(|m| m.clone());
         p.season = self.season;
         p.more = more;
         p.here = (self.players.iter())
@@ -382,6 +647,40 @@ impl Room {
             self.ended = Some((entry, now));
         }
         self.tell_entries();
+        if let Some(m) = over {
+            let r = self.result(&m, &book, place);
+            self.results.extend(r);
+        }
+        // (Games judge all pages of one moment together.)
+        if !more {
+            for m in std::mem::take(&mut self.results) {
+                self.tell_others(usize::MAX, true, &m);
+            }
+        }
+    }
+
+    /// A match is over: every pilot's game says to his directory whether that
+    /// is what it saw.
+    fn result(&mut self, m: &Match, book: &Book, place: usize) -> Option<ToClient> {
+        let hand = self.config.hand.as_ref()?;
+        let roll = self.config.roll.as_ref();
+        let (chain, head) = book.last_match(place)?;
+        let is_pilot = |k: &Id| roll.is_none_or(|r| r.since(k) > 0);
+        let g = results::game_of(m, &head, chain, &self.config.zone_name, is_pilot);
+        match accounts::results::Signed::new(g?, hand) {
+            Ok(g) => {
+                self.log.push(format!(
+                    "match {} is told to {} pilots' games",
+                    head.number,
+                    g.pilots().len()
+                ));
+                Some(ToClient::Result(g.encode()))
+            }
+            Err(e) => {
+                self.log.push(format!("ERROR {e}"));
+                None
+            }
+        }
     }
 
     fn has_signed(&self, p: &Player, page: u32) -> bool {
@@ -505,6 +804,138 @@ impl Room {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Commands to the zone itself.
+    fn command(&mut self, i: usize, text: &str) {
+        let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+        let rest = net::directory::plain(rest, 200);
+        let answers = match word {
+            "?getnews" => {
+                let news = self.config.house.news();
+                if news.is_empty() {
+                    vec!["This zone has no news.".into()]
+                } else {
+                    let words: Vec<char> = news.chars().collect();
+                    // (One message holds so much.)
+                    let all = words.chunks(net::msg::MAX_TEXT);
+                    all.map(|c| c.iter().collect()).collect()
+                }
+            }
+            "?cheater" if rest.is_empty() => {
+                vec!["Type ?cheater and what is wrong. It goes to the zone's owners.".into()]
+            }
+            "?cheater" => {
+                let (p, c) = (&self.players[i], &self.config);
+                let t = format!("?cheater from {} in arena {}: {rest}", p.name, c.arena + 1);
+                self.log.push(t.clone());
+                c.house.call(t);
+                let here = (c.house.keys().iter()).any(|k| c.owners.has(k));
+                vec![if here {
+                    "The zone's owners were told.".into()
+                } else {
+                    "No owner is here just now. It was written down for them.".into()
+                }]
+            }
+            // (As ASSS's `auth_ban.c`; who may not is not answered there.)
+            "?kick" if self.players[i].host => {
+                vec!["This command only operates when targeting one specific player.".into()]
+            }
+            "?listkick" if self.players[i].host => {
+                let now = unix();
+                let mut out = vec!["Active kicks:".to_owned()];
+                for b in self.config.bans.shown(now).1 {
+                    let by = if b.by.is_empty() { "Zone Host" } else { &b.by };
+                    let left = match b.until {
+                        0 => "for good".into(),
+                        u => format!("{} left", bans::left(u.saturating_sub(now))),
+                    };
+                    let one = format!("{} {} by {by} ({}) ({left})", b.number, b.name, b.reason);
+                    match out.last_mut() {
+                        Some(l) if out_of(l, &one) => *l = format!("{l}, {one}"),
+                        _ => out.push(one),
+                    }
+                }
+                out.truncate(20);
+                out
+            }
+            "?delkick" | "?liftkick" if self.players[i].host => {
+                let n = rest.trim().parse::<u32>().ok();
+                vec![match n.map(|n| self.config.bans.lift(n)) {
+                    Some(Ok(name)) => {
+                        self.log.push(format!("\"{name}\" is let in again"));
+                        format!("{name} may come in again.")
+                    }
+                    Some(Err(e)) => e,
+                    None => {
+                        "Type ?delkick and the number in front of his name in ?listkick.".into()
+                    }
+                }]
+            }
+            _ => return,
+        };
+        self.answer(i, answers);
+    }
+
+    fn answer(&mut self, i: usize, all: Vec<String>) {
+        for text in all {
+            let m = ToClient::Chat {
+                kind: ChatKind::Arena,
+                from: u16::MAX,
+                text,
+            };
+            self.players[i].link.send(true, m.encode());
+        }
+    }
+
+    /// `?kick [-s SECONDS | -m MINUTES | SECONDS] [message]`, sent to a player
+    /// (ASSS `auth_ban.c`, `Ckick`).
+    fn kick(&mut self, i: usize, to: u16, params: &str, now: u32) {
+        let me = &self.players[i];
+        if !me.host || me.id == to {
+            return;
+        }
+        let Some(t) = self.players.iter().position(|p| p.id == to) else {
+            return self.answer(i, vec!["This command only works on players.".into()]);
+        };
+        let (secs, message) = kick_time(params);
+        let (his, mine) = (self.players[t].name.clone(), self.players[i].name.clone());
+        if self.players[t].host {
+            self.answer(
+                i,
+                vec!["You don't have permission to use ?kick on that player.".into()],
+            );
+            return self.answer(t, vec![format!("{mine} tried to use ?kick on you.")]);
+        }
+        let who = &self.players[t].who;
+        let bans = &self.config.bans;
+        let (secs, done) = match bans.add_for(who, secs, message, &mine, unix()) {
+            // (He goes at least.)
+            Err(e) if secs > 0 => {
+                let done = bans.add_for(who, 0, message, &mine, unix());
+                self.answer(i, vec![e]);
+                (0, done)
+            }
+            done => (secs, done),
+        };
+        match done {
+            Err(e) => self.answer(i, vec![e]),
+            Ok(why) => {
+                self.log
+                    .push(format!("\"{mine}\" kicked \"{his}\" for {secs} s"));
+                let (m, s) = (secs / 60, secs % 60);
+                self.answer(
+                    i,
+                    vec![match secs {
+                        120.. => format!("Kicked '{his}' for {m} minutes and {s} second(s)."),
+                        60.. => format!("Kicked '{his}' for 1 minute and {s} second(s)."),
+                        2.. => format!("Kicked '{his}' for {s} seconds."),
+                        _ => format!("Kicked '{his}'."),
+                    }],
+                );
+                self.let_go(t, now, &why);
+            }
         }
     }
 
@@ -703,8 +1134,10 @@ impl Room {
                 let read = move || {
                     use std::io::Read;
                     let mut all = format!("place\t{place}\n{}", view.write()).into_bytes();
-                    let file = std::fs::File::open(path);
-                    let _ = file.and_then(|f| f.take(len).read_to_end(&mut all));
+                    let mut file = Vec::new();
+                    let r = std::fs::File::open(path);
+                    let _ = r.and_then(|f| f.take(len).read_to_end(&mut file));
+                    all.extend(net::veil::salvage(Default::default(), &file).0);
                     all
                 };
                 self.players[i].reading = std::thread::Builder::new().spawn(read).ok();
@@ -850,17 +1283,99 @@ impl Room {
         }
     }
 
+    /// How is everybody's connection? `log`: once a minute.
+    fn feel_lines(&mut self, log: bool) {
+        for p in &mut self.players {
+            let Some(h) = p.link.health() else { continue };
+            let l = &mut p.line;
+            l.ping = h.ping.min(9999) as u16;
+            let (low, high) = l.span.unwrap_or((l.ping, l.ping));
+            l.span = Some((low.min(l.ping), high.max(l.ping)));
+            let sent = h.sent.saturating_sub(l.before.0);
+            let lost = h.lost.saturating_sub(l.before.1);
+            // (Of a few packets one lost says nothing.)
+            if sent >= 200 {
+                l.lost = (lost * 1000 / sent).min(1000) as u16;
+            }
+            if !log {
+                continue;
+            }
+            l.before = (h.sent, h.lost);
+            let (low, high) = l.span.take().unwrap_or_default();
+            self.log.push(format!(
+                "player {}: ping {} ms ({low} to {high}), {}.{} % lost on the way to him",
+                p.id,
+                l.ping,
+                l.lost / 10,
+                l.lost % 10
+            ));
+        }
+    }
+
+    /// Who hears of a ship's position `at`, as in ASSS (`core/game.c`):
+    /// whoever may have it on his screen, others by chance, the further the
+    /// rarer, and from [`Arena::position_range`] on nobody.
+    /// Who rides on ship `id` always does.
+    fn hears(&mut self, id: u16, at: &Position) -> impl Fn(&Player) -> bool + use<> {
+        let far = self.arena.position_range();
+        // (One throw for all, as there.)
+        self.dice = self.dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let dice = i64::from(self.dice >> 16) % 1000;
+        let everybody = at.flash || at.status & ANTIWARP != 0 && dice >= 950;
+        let (x, y) = (f64::from(at.x), f64::from(at.y));
+        move |p: &Player| {
+            // Who watches may look anywhere.
+            let Some(me) = p.at.filter(|_| !everybody && p.rides != Some(id)) else {
+                return true;
+            };
+            let d = (x - f64::from(me.x)).hypot(y - f64::from(me.y)) as i64;
+            d <= p.screen || d <= far && dice * far > d * 1000
+        }
+    }
+
+    /// Who hears of a shot fired by `id` at `s`: whoever is within `range`,
+    /// or has a screen so big that he would miss it there.
+    fn hears_shot(id: u16, s: &net::msg::Shot, range: i64) -> impl Fn(&Player) -> bool + use<> {
+        let (x, y) = (f64::from(s.x), f64::from(s.y));
+        move |p: &Player| {
+            let Some(me) = p.at.filter(|_| p.rides != Some(id)) else {
+                return true;
+            };
+            let d = (x - f64::from(me.x)).hypot(y - f64::from(me.y)) as i64;
+            d <= range.max(p.screen / 2)
+        }
+    }
+
     /// Send what the arena has to say.
     fn send_out(&mut self) {
         for o in self.arena.take_out() {
             let data = o.message.encode();
+            if let ToClient::Ride { id, carrier } = &o.message {
+                if let Some(p) = self.players.iter_mut().find(|p| p.id == *id) {
+                    p.rides = *carrier;
+                }
+            }
+            type Near = Box<dyn Fn(&Player) -> bool>;
+            let near: Option<Near> = match &o.message {
+                _ if matches!(o.to, To::One(_)) => None,
+                ToClient::Position { id, at } => Some(Box::new(self.hears(*id, at))),
+                ToClient::Shot { id, shot } => (self.arena.shot_range(shot))
+                    .map(|range| Box::new(Self::hears_shot(*id, shot, range)) as Near),
+                _ => None,
+            };
+            let shot = matches!(o.message, ToClient::Shot { .. });
             for p in &mut self.players {
                 let his = match o.to {
                     To::All => true,
                     To::Others(id) => p.id != id,
                     To::One(id) => p.id == id,
                 };
-                if his {
+                if !his || near.as_ref().is_some_and(|n| !n(p)) {
+                    continue;
+                }
+                if shot && !o.reliable {
+                    p.link.send_alone(data.clone());
+                } else {
                     p.link.send(o.reliable, data.clone());
                 }
             }
@@ -928,14 +1443,15 @@ impl Room {
 
     fn admit(&mut self, mut link: Box<dyn Link>, hello: &[u8], now: u32) {
         let connection = link.connection().unwrap_or_default();
+        let home = bans::Who::home_of(link.from());
         let mut refuse = |why: String| {
             self.log.push(format!("refused somebody: {why}"));
             link.close(&why);
         };
         match ToServer::hello_protocol(hello) {
             Some(PROTOCOL) => {}
-            Some(_) => {
-                let why = different(&self.config.version);
+            Some(his) => {
+                let why = different(&self.config.version, his);
                 return refuse(why);
             }
             None => return refuse("That didn't look like this game.".into()),
@@ -952,18 +1468,65 @@ impl Room {
         else {
             return refuse("That didn't look like this game.".into());
         };
-        let wanted = match who {
-            Who::Guest(n) => n,
-            Who::Pass(_) => return refuse("This server doesn't take logins.".into()),
+        let (wanted, pass) = match who {
+            Who::Guest(n) => (n, None),
+            Who::Pass(b) => match Pass::decode(&b) {
+                Some(p) => (p.name.clone(), Some(p)),
+                None => return refuse("That didn't look like this game.".into()),
+            },
         };
         if key != NOBODY && !proven(&key, &connection, &proof) {
             return refuse("Your game couldn't prove who you are. Join again.".into());
         }
-        if self.players.len() >= MOST_PLAYERS {
-            return refuse("This beacon is full.".into());
-        }
+        // (Before anything is looked at that takes time.)
         if count(&mut self.rush, now, 1000) > RUSH {
             return refuse("Too many are coming in at once. Try again in a moment.".into());
+        }
+        let taken = match &self.config.roll {
+            Some(r) => match r.take(&key, &wanted, pass.as_ref()) {
+                Ok(t) => t,
+                Err(why) => return refuse(why),
+            },
+            None => Taken::AsTyped(wanted.clone()),
+        };
+        // A pilot is the same with each of his computers.
+        let hand = key;
+        let known = match (&self.config.roll, &taken) {
+            (Some(r), Taken::Pilot { id, .. }) => r.since(id),
+            _ => 0,
+        };
+        let mut told = (Vec::new(), Vec::new());
+        let (key, name, pilot, guest) = match taken {
+            Taken::AsTyped(n) => (key, n, false, false),
+            Taken::Guest(n) => (key, n, false, true),
+            Taken::Pilot {
+                id,
+                name,
+                warnings,
+                story,
+            } => {
+                told = (warnings, story);
+                (id, name, true, false)
+            }
+        };
+        // (An owner gets in all the same.)
+        let owner = self.config.owners.has(&key) && !guest;
+        let who = bans::Who {
+            name: name.clone(),
+            key,
+            hand,
+            home,
+            guest,
+            known,
+        };
+        let bans = &self.config.bans;
+        if let Some(why) = bans.keeps_out(&who, unix()).filter(|_| !owner) {
+            return refuse(why);
+        }
+        bans.is_here(&who);
+        let full = self.config.house.people() >= self.config.most && !owner;
+        if full || self.players.len() >= MOST_PLAYERS {
+            return refuse("This zone is full.".into());
         }
         // His own connection from before that broke: he takes his place.
         let old = |p: &Player| p.key == Some(key) && now.wrapping_sub(p.heard) >= GONE;
@@ -977,9 +1540,16 @@ impl Room {
             self.sum_up();
         }
         let c = &self.config;
-        let name = c.house.name(c.arena, &wanted, &self.arena.names());
         let mine = key != NOBODY && c.house.key(c.arena, &key);
-        let host = host_secret != 0 && host_secret == self.config.host_secret;
+        if pilot && !mine {
+            self.log.push("refused a pilot who is here already".into());
+            return link.close(&format!(
+                "{name} is in this zone already, from another computer or a connection that has \
+                 just broken. Try again in half a minute."
+            ));
+        }
+        let name = c.house.name(c.arena, &name, &self.arena.names());
+        let host = (host_secret != 0 && host_secret == self.config.host_secret) || mine && owner;
         let (id, flying) = self
             .arena
             .enter(&name, if ship < 9 { ship } else { 0 }, host);
@@ -989,11 +1559,21 @@ impl Room {
         if let Some(s) = kept {
             self.arena.set_score(id, s);
         }
+        if pilot {
+            self.arena.pilot(id, key);
+        }
         self.arena.known(id, mine.then_some(key));
         let mut new = Player {
             id,
             key: mine.then_some(key),
             name: name.clone(),
+            who: bans::Who {
+                name: name.clone(),
+                ..who
+            },
+            moved: false,
+            guest,
+            squad: String::new(),
             flying,
             link,
             at: None,
@@ -1024,6 +1604,10 @@ impl Room {
             checking: None,
             whole_at: None,
             grumbles: 0,
+            changes: 0,
+            screen: SCREEN,
+            rides: None,
+            line: Line::default(),
         };
         let welcome = ToClient::Welcome {
             id,
@@ -1033,6 +1617,7 @@ impl Room {
             arena: self.config.arena,
             flying,
             host,
+            pilot,
         };
         new.link.send(true, welcome.encode());
         for p in &mut self.players {
@@ -1062,6 +1647,11 @@ impl Room {
         for m in self.arena.show(id) {
             new.link.send(true, m.encode());
         }
+        let squads = self.players.iter().filter(|p| !p.squad.is_empty());
+        let squads: Vec<_> = squads.map(|p| (p.id, p.squad.clone())).collect();
+        if !squads.is_empty() {
+            new.link.send(true, ToClient::Squads(squads).encode());
+        }
         new.link
             .send(true, ToClient::Arenas(self.counts.clone()).encode());
         self.log.push(format!(
@@ -1069,7 +1659,12 @@ impl Room {
             wanted.escape_debug(),
             version.escape_debug(),
             flying.freq,
-            if host { ", the host" } else { "" }
+            match (host, pilot, guest) {
+                (true, ..) => ", the host",
+                (_, true, _) => ", a pilot",
+                (_, _, true) => ", without an account",
+                _ => "",
+            }
         ));
         if let Some(s) = kept {
             self.log
@@ -1077,6 +1672,14 @@ impl Room {
         }
         self.players.push(new);
         self.tell_book(self.players.len() - 1);
+        if !told.1.is_empty() {
+            let last = self.players.len() - 1;
+            let m = ToClient::PilotAsks(told.1).encode();
+            self.players[last].link.send(true, m);
+        }
+        for w in told.0 {
+            self.say(self.players.len() - 1, &w);
+        }
         if key != NOBODY && !mine {
             self.log
                 .push(format!("player {id} plays without a record: key in use"));
@@ -1098,6 +1701,10 @@ impl Room {
     }
 
     fn listen(&mut self, i: usize, now: u32) {
+        if self.players[i].link.queued() > STUCK {
+            self.let_go(i, now, "Your connection is too slow for this zone.");
+            return;
+        }
         while let Some(e) = self.players[i].link.poll() {
             let m = match e {
                 LinkEvent::Closed(why) => {
@@ -1130,7 +1737,7 @@ impl Room {
                 // His name is his there too.
                 self.part(i);
                 let p = &mut self.players[i];
-                p.key = None;
+                (p.key, p.moved) = (None, true);
                 let link = std::mem::replace(&mut p.link, Box::new(Nobody));
                 let _ = door.send((link, m.encode()));
                 p.heard = now.wrapping_sub(SILENCE);
@@ -1156,9 +1763,15 @@ impl Room {
         let id = p.id;
         match m {
             // Once is enough; and here are no files.
-            ToServer::Hello { .. } | ToServer::Look { .. } | ToServer::Ask { .. } => {}
+            ToServer::Hello { .. }
+            | ToServer::Look { .. }
+            | ToServer::Ask { .. }
+            | ToServer::Control { .. } => {}
             ToServer::Records(of) => {
                 p.wants = Some(of);
+            }
+            ToServer::Screen { w, h } => {
+                p.screen = i64::from(w.min(WIDEST)) + i64::from(h.min(WIDEST));
             }
             ToServer::Leaving => {
                 p.leaving.get_or_insert(Leaving {
@@ -1196,7 +1809,13 @@ impl Room {
                 p.newest = Some(at.time);
                 self.arena.hear(id, &m, now);
                 // An arrival must not get lost (ASSS sends them reliably).
-                self.tell_others(i, at.flash, &ToClient::Position { id, at });
+                let hears = self.hears(id, &at);
+                let data = ToClient::Position { id, at }.encode();
+                for (j, p) in self.players.iter_mut().enumerate() {
+                    if j != i && hears(p) {
+                        p.link.send(at.flash, data.clone());
+                    }
+                }
             }
             ToServer::Flying(f) => {
                 if f.ship >= 9 || f.freq >= 10_000 || f == p.flying || !self.arena.hear(id, &m, now)
@@ -1207,7 +1826,10 @@ impl Room {
                     p.at = None;
                 }
                 p.flying = f;
-                self.log.push(format!("player {id} flies {f:?}"));
+                p.changes += 1;
+                if p.changes <= CHANGES {
+                    self.log.push(format!("player {id} flies {f:?}"));
+                }
                 self.tell_others(i, true, &ToClient::Flying { id, flying: f });
             }
             ToServer::Shot(s) => {
@@ -1237,10 +1859,14 @@ impl Room {
             }
             ToServer::Picked { .. }
             | ToServer::Brick { .. }
-            | ToServer::Ride(_)
             | ToServer::Hurt(_)
             | ToServer::Bots { .. }
+            | ToServer::AskBots(_)
             | ToServer::DropRider(_) => {
+                self.arena.hear(id, &m, now);
+            }
+            ToServer::Ride(carrier) => {
+                p.rides = carrier;
                 self.arena.hear(id, &m, now);
             }
             ToServer::ScoreReset => p.clears = true,
@@ -1304,6 +1930,12 @@ impl Room {
                 if text.trim().is_empty() || lines > CHATTER {
                     return;
                 }
+                if kind == ChatKind::Public && text.starts_with('?') {
+                    return self.command(i, &text);
+                }
+                if kind == ChatKind::Private && text.split(' ').next() == Some("?kick") {
+                    return self.kick(i, to, text[5..].trim(), now);
+                }
                 let freq = p.flying.freq;
                 let m = ToClient::Chat {
                     kind,
@@ -1351,14 +1983,40 @@ impl Room {
             self.log
                 .push(format!("player {} \"{}\" left", p.id, p.name));
             self.tell_others(usize::MAX, true, &ToClient::Left { id: p.id });
+            // (Not one who only went to another arena.)
+            let bans = &self.config.bans;
+            if !p.moved && bans.keeps_out(&p.who, unix()).is_none() {
+                bans.left_now(p.who, unix());
+            }
         }
     }
+}
+
+/// Whether another one still fits in this line of a list.
+fn out_of(line: &str, one: &str) -> bool {
+    !line.ends_with(':') && line.len() + one.len() + 2 <= net::msg::MAX_TEXT
+}
+
+/// Seconds, and what is left of the line: the message.
+fn kick_time(params: &str) -> (u64, &str) {
+    let (each, rest) = match (params.get(..2), params.get(2..)) {
+        (Some("-s" | "-t"), Some(r)) => (1, r.trim_start()),
+        (Some("-m"), Some(r)) => (60, r.trim_start()),
+        _ => (1, params),
+    };
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    // (As long as a computer can count in the original: 68 years.)
+    let n = rest[..end].parse::<u64>().unwrap_or(0).min(1 << 31);
+    ((n * each).min(1 << 31), rest[end..].trim())
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use net::memory::{MemLink, Net};
+    use net::msg::Shot;
 
     pub fn config() -> Config {
         Config {
@@ -1370,6 +2028,11 @@ pub(crate) mod tests {
             house: Arc::new(House::new(1)),
             door: None,
             book: None,
+            owners: Default::default(),
+            bans: Default::default(),
+            roll: None,
+            hand: None,
+            most: MOST_PLAYERS,
         }
     }
 
@@ -1419,6 +2082,10 @@ pub(crate) mod tests {
             true
         }
         fn tick(&mut self, _: u32) {}
+        /// (Kind 9: told to all.)
+        fn shot_range(&self, s: &Shot) -> Option<i64> {
+            (s.weapon.kind != 9).then_some(1500)
+        }
         fn take_out(&mut self) -> Vec<crate::arena::Out> {
             // Whatever was shot goes round.
             let shots = self.1.drain(..).filter_map(|m| match m {
@@ -1508,6 +2175,151 @@ pub(crate) mod tests {
         }
     }
 
+    /// A link to somebody whose game doesn't take what it is sent.
+    struct Stuck(Box<dyn Link>);
+
+    impl Link for Stuck {
+        fn send(&mut self, reliable: bool, data: Vec<u8>) {
+            self.0.send(reliable, data);
+        }
+        fn poll(&mut self) -> Option<LinkEvent> {
+            self.0.poll()
+        }
+        fn close(&mut self, reason: &str) {
+            self.0.close(reason);
+        }
+        fn queued(&self) -> usize {
+            STUCK + 1
+        }
+    }
+
+    #[test]
+    fn who_takes_nothing_is_let_go() {
+        let mut t = Test::new();
+        let (mut a, _b) = (t.join("Dave"), t.join("Erin"));
+        let link = t.room.players.remove(0);
+        let link = Player {
+            link: Box::new(Stuck(link.link)),
+            ..link
+        };
+        t.room.players.insert(0, link);
+        t.run(2);
+        assert_eq!(t.room.players.len(), 1);
+        assert!(end(&mut a).contains("too slow"));
+    }
+
+    /// (Owner, 2026-12-25: far ships less often, as in the original.)
+    #[test]
+    fn far_ships_are_told_less_often() {
+        let mut t = Test::new();
+        let mut a = t.join("Mover");
+        let mut others: Vec<_> = ["Near", "Mid", "Far"].iter().map(|n| t.join(n)).collect();
+        let mut watcher = t.join("Watcher");
+        for (l, x) in others.iter_mut().zip([1000, 5000, 9500]) {
+            t.say(l, ToServer::Position(at(t.now, x)));
+        }
+        t.run(200);
+        let seen = |l: &mut MemLink| {
+            let all = all(l).into_iter();
+            all.filter(|m| matches!(m, ToClient::Position { id: 0, .. }))
+                .count()
+        };
+        for l in others.iter_mut().chain([&mut watcher]) {
+            seen(l);
+        }
+        for i in 0..1000 {
+            t.say(&mut a, ToServer::Position(at(t.now, 100)));
+            t.run(4);
+            // (Who says nothing at all is let go.)
+            if i % 100 == 0 {
+                for l in others.iter_mut().chain([&mut watcher]) {
+                    l.send(true, ToServer::SyncAsk(0).encode());
+                }
+            }
+        }
+        t.run(10);
+        assert_eq!(seen(&mut others[0]), 1000);
+        // 4900 of 8000 pixels away: about four of ten.
+        let mid = seen(&mut others[1]);
+        assert!((330..440).contains(&mid), "{mid}");
+        assert_eq!(seen(&mut others[2]), 0);
+        assert_eq!(
+            seen(&mut watcher),
+            1000,
+            "whoever watches may look anywhere"
+        );
+        // Who rides on him always hears of him.
+        t.say(&mut others[2], ToServer::Ride(Some(0)));
+        t.say(&mut a, ToServer::Position(at(t.now, 100)));
+        t.run(3);
+        assert_eq!(seen(&mut others[2]), 1);
+        t.say(&mut others[2], ToServer::Ride(None));
+        for l in &mut others {
+            seen(l);
+        }
+        // A bigger screen, and who warps in.
+        t.say(&mut others[1], ToServer::Screen { w: 3840, h: 2160 });
+        t.say(&mut a, ToServer::Position(at(t.now, 101)));
+        let warped = Position {
+            flash: true,
+            ..at(t.now + 1, 102)
+        };
+        t.say(&mut a, ToServer::Position(warped));
+        t.run(5);
+        assert_eq!(seen(&mut others[1]), 2);
+        assert_eq!(seen(&mut others[2]), 1);
+    }
+
+    /// (Owner, 2026-12-25: as in the original.)
+    #[test]
+    fn shots_go_to_those_near() {
+        let mut t = Test::new();
+        let mut a = t.join("Shooter");
+        let names = ["Near", "Beyond", "Wide", "Rider", "Watcher"];
+        let mut others: Vec<_> = names.iter().map(|n| t.join(n)).collect();
+        for (l, x) in others.iter_mut().zip([1600, 1700, 2000, 9000]) {
+            t.say(l, ToServer::Position(at(t.now, x)));
+        }
+        t.say(&mut others[2], ToServer::Screen { w: 2560, h: 1440 });
+        t.say(&mut others[3], ToServer::Ride(Some(0)));
+        t.run(5);
+        let mut heard = |t: &mut Test, kind| {
+            let mut shot = Shot {
+                time: t.now,
+                x: 100,
+                y: at(0, 0).y,
+                ..Default::default()
+            };
+            shot.weapon.kind = kind;
+            t.say(&mut a, ToServer::Shot(shot));
+            t.run(5);
+            let hears = |l: &mut MemLink| {
+                let all = all(l);
+                all.iter().any(|m| matches!(m, ToClient::Shot { .. }))
+            };
+            others.iter_mut().map(hears).collect::<Vec<_>>()
+        };
+        assert_eq!(heard(&mut t, 0), [true, false, true, true, true]);
+        assert_eq!(heard(&mut t, 9), [true; 5]);
+    }
+
+    #[test]
+    fn changing_ships_doesnt_fill_the_log() {
+        let mut t = Test::new();
+        let mut a = t.join("Dave");
+        for i in 0..1000u32 {
+            let f = Flying {
+                ship: (i % 8) as u8,
+                freq: 0,
+                spectating: false,
+                entries: 0,
+            };
+            t.say(&mut a, ToServer::Flying(f));
+        }
+        let lines = t.room.log.iter().filter(|l| l.contains("flies"));
+        assert_eq!(lines.count(), CHANGES as usize);
+    }
+
     #[test]
     fn newcomers_and_those_inside_learn_of_each_other() {
         let mut t = Test::new();
@@ -1563,7 +2375,7 @@ pub(crate) mod tests {
         assert!(end(&mut l).contains("version 1.2.3"));
         let mut l = t.hello(Who::Pass(vec![1]), PROTOCOL, 0);
         t.run(1);
-        assert_eq!(end(&mut l), "This server doesn't take logins.");
+        assert_eq!(end(&mut l), "That didn't look like this game.");
         let mut l = t.net.connect();
         l.send(true, vec![200, 1, 2]);
         t.run(2);
@@ -1713,6 +2525,95 @@ pub(crate) mod tests {
             t.say(&mut l[0], chat(ChatKind::Public, 0, &i.to_string()));
         }
         assert!(heard(&mut l[1]).len() < 25, "chatterboxes are cut short");
+    }
+
+    #[test]
+    fn owners_kick_while_they_play() {
+        assert_eq!(kick_time("-m 5 bad words"), (300, "bad words"));
+        assert_eq!(kick_time("-s90"), (90, ""));
+        assert_eq!(kick_time("30 x"), (30, "x"));
+        assert_eq!(kick_time("just go"), (0, "just go"));
+        let mut t = Test::new();
+        let mut l: Vec<MemLink> = [("a", 99), ("b", 0), ("c", 0), ("d", 99)]
+            .map(|(n, s)| t.hello(Who::Guest(n.into()), PROTOCOL, s))
+            .into();
+        l.iter_mut().for_each(|l| drop(all(l)));
+        let chat = |kind, to, text: &str| ToServer::Chat {
+            kind,
+            to,
+            text: text.into(),
+        };
+        let heard = |l: &mut MemLink| -> Vec<String> {
+            let f = |m: ToClient| match m {
+                ToClient::Chat { text, .. } => Some(text),
+                _ => None,
+            };
+            all(l).into_iter().filter_map(f).collect()
+        };
+        let private = ChatKind::Private;
+        // Who isn't an owner can't; nor can owners kick each other.
+        t.say(&mut l[1], chat(private, 2, "?kick x"));
+        assert!(heard(&mut l[1]).is_empty() && heard(&mut l[2]).is_empty());
+        t.say(&mut l[0], chat(private, 3, "?kick"));
+        assert!(heard(&mut l[0])[0].contains("don't have permission"));
+        assert_eq!(heard(&mut l[3]), ["a tried to use ?kick on you."]);
+        t.room.players[1].who.key = [5; 32];
+        t.say(&mut l[0], chat(private, 1, "?kick -m 5 bad words"));
+        assert_eq!(t.room.players(), 3);
+        let said = heard(&mut l[0]);
+        assert_eq!(said, ["Kicked 'b' for 5 minutes and 0 second(s)."]);
+        let why = end(&mut l[1]);
+        assert!(
+            why.starts_with("You have been temporarily kicked for bad words."),
+            "{why}"
+        );
+        t.say(&mut l[0], chat(ChatKind::Public, 0, "?listkick"));
+        let said = heard(&mut l[0]);
+        assert!(said[1].contains("b by a (bad words) ("), "{said:?}");
+        let n = said[1].split(' ').next().unwrap();
+        let back = format!("?delkick {n}");
+        t.say(&mut l[0], chat(ChatKind::Public, 0, &back));
+        assert_eq!(heard(&mut l[0]), ["b may come in again."]);
+    }
+
+    #[test]
+    fn news_and_calls_for_the_owners() {
+        let mut t = Test::new();
+        let mut l = [t.join("a"), t.join("b")];
+        l.iter_mut().for_each(|l| drop(all(l)));
+        let chat = |text: &str| ToServer::Chat {
+            kind: ChatKind::Public,
+            to: 0,
+            text: text.into(),
+        };
+        let heard = |l: &mut MemLink| -> Vec<String> {
+            let text = |m| match m {
+                ToClient::Chat {
+                    kind: ChatKind::Arena,
+                    text,
+                    ..
+                } => text,
+                m => panic!("{m:?}"),
+            };
+            all(l).into_iter().map(text).collect()
+        };
+        t.say(&mut l[0], chat("?getnews"));
+        assert_eq!(heard(&mut l[0]), ["This zone has no news."]);
+        t.room.config.house.set_news(&"n".repeat(1000));
+        t.say(&mut l[0], chat("?getnews"));
+        let n: usize = heard(&mut l[0]).iter().map(String::len).sum();
+        assert_eq!(n, 1000);
+        t.say(&mut l[0], chat("?cheater he flies through walls"));
+        assert!(heard(&mut l[0])[0].contains("No owner is here"));
+        // An owner in any arena hears of it, others don't.
+        t.room.players[1].host = true;
+        t.room
+            .config
+            .house
+            .call("?cheater from c in arena 2: hm".into());
+        t.run(3);
+        assert_eq!(heard(&mut l[1]), ["?cheater from c in arena 2: hm"]);
+        assert!(heard(&mut l[0]).is_empty());
     }
 
     #[test]

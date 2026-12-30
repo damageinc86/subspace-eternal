@@ -2,6 +2,7 @@
 //! first time. He proves he has it when he joins; the key itself never
 //! leaves his computer. For home LAN games only (owner, 2026-12-24).
 
+use crate::veil::Lock;
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use std::path::Path;
 
@@ -11,7 +12,7 @@ pub type Proof = [u8; 64];
 /// "No key": he plays without a record.
 pub const NOBODY: Id = [0; 32];
 
-pub struct Key(Ed25519KeyPair);
+pub struct Key(std::sync::Arc<Ed25519KeyPair>);
 
 /// Never printed, not by accident either.
 impl std::fmt::Debug for Key {
@@ -30,6 +31,28 @@ fn words(connection: &[u8; 32]) -> Vec<u8> {
     .concat()
 }
 
+fn owner_words(connection: &[u8; 32]) -> Vec<u8> {
+    [
+        b"subspace-eternal: I control this zone on this connection\0",
+        &connection[..],
+    ]
+    .concat()
+}
+
+/// Whether the owner of `key` signed these words ([`Key::sign_words`]).
+pub fn signed_words(key: &Id, words: &[u8], proof: &Proof) -> bool {
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(words, proof)
+        .is_ok()
+}
+
+/// Whether the owner's proof is good.
+pub fn proven_owner(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
+    UnparsedPublicKey::new(&ED25519, id)
+        .verify(&owner_words(connection), proof)
+        .is_ok()
+}
+
 const FILE: &str = "player.key";
 
 impl Key {
@@ -41,28 +64,61 @@ impl Key {
 
     /// The key in this file, made on first use.
     pub fn at(path: &Path) -> Result<Key, String> {
-        match std::fs::read(path) {
+        match crate::veil::read(path, Lock::default()) {
             Ok(b) => {
                 if let Ok(k) = Ed25519KeyPair::from_pkcs8(&b) {
-                    return Ok(Key(k));
+                    return Ok(Key(k.into()));
                 }
                 let _ = std::fs::rename(path, path.with_extension("key.damaged"));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // (Changed by somebody: as one that makes no sense.)
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let _ = std::fs::rename(path, path.with_extension("key.damaged"));
+            }
             // There is one: making another would lose his record.
             Err(e) => return Err(format!("{} can't be read ({e})", path.display())),
         }
         let new = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
             .map_err(|_| "no key could be made")?;
-        std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-            .and_then(|()| std::fs::write(path, new.as_ref()))
-            .map_err(|e| format!("{} can't be saved ({e})", path.display()))?;
+        crate::veil::write(path, Lock::default(), new.as_ref())?;
         let k = Ed25519KeyPair::from_pkcs8(new.as_ref()).map_err(|_| "no key could be made")?;
-        Ok(Key(k))
+        Ok(Key(k.into()))
+    }
+
+    /// The key in this file, if there is a good one.
+    pub fn read(path: &Path) -> Option<Key> {
+        let b = crate::veil::read(path, Lock::default()).ok()?;
+        Ed25519KeyPair::from_pkcs8(&b).ok().map(|k| Key(k.into()))
+    }
+
+    /// The key that belongs to these 32 bytes, which must stay a secret.
+    pub fn from_seed(seed: &[u8; 32]) -> Key {
+        let k = Ed25519KeyPair::from_seed_unchecked(seed).expect("any 32 bytes are a seed");
+        Key(k.into())
+    }
+
+    /// The same key, for another part of the program.
+    pub fn again(&self) -> Key {
+        Key(self.0.clone())
+    }
+
+    /// Sign words of another part of the game. They begin with what they
+    /// are for, so that one signature can't pass for another.
+    pub fn sign_words(&self, words: &[u8]) -> Proof {
+        let s = self.0.sign(words);
+        s.as_ref().try_into().unwrap_or([0; 64])
     }
 
     pub fn id(&self) -> Id {
         self.0.public_key().as_ref().try_into().unwrap_or(NOBODY)
+    }
+
+    /// Proof that the owner is at this connection ([`crate::control`]);
+    /// worth nothing as [`Key::prove`]'s, and the other way round.
+    pub fn prove_owner(&self, connection: &[u8; 32]) -> Proof {
+        let s = self.0.sign(&owner_words(connection));
+        s.as_ref().try_into().unwrap_or([0; 64])
     }
 
     /// Proof for one connection ([`crate::link::Link::connection`]).
@@ -96,7 +152,7 @@ impl Key {
         let seed = crate::cert::sha256(secret.as_ref());
         let pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("any 32 bytes are a seed");
         ChainKey {
-            key: Key(pair),
+            key: Key(pair.into()),
             chain: *chain,
         }
     }

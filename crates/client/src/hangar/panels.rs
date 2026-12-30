@@ -76,12 +76,18 @@ pub enum Panel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListKind {
     LocalVs,
+    /// Zones > Online Zones.
+    Online,
     /// Deployment > Deploy LAN beacon.
     Deploy,
     /// Deployment > Currently deployed LAN beacons.
     Beacons,
     /// Storage Depot > Reset zone scores.
     Scores,
+    /// Deployment > Export beacon: the zone, then the own bot sets that go
+    /// along.
+    Export,
+    ExportSets,
 }
 
 /// A line of a list; `buttons` (two at most): the only parts of it that are
@@ -115,9 +121,12 @@ impl Row {
 #[derive(Clone, Debug, Default)]
 pub struct Lists {
     pub local: Vec<Row>,
+    pub online: Vec<Row>,
     pub deploy: Vec<Row>,
     pub beacons: Vec<Row>,
     pub scores: Vec<Row>,
+    pub export: Vec<Row>,
+    pub export_sets: Vec<Row>,
     /// Lines under the deployed beacons.
     pub beacons_note: Vec<String>,
 }
@@ -126,9 +135,12 @@ impl Lists {
     pub fn rows(&self, kind: ListKind) -> &[Row] {
         match kind {
             ListKind::LocalVs => &self.local,
+            ListKind::Online => &self.online,
             ListKind::Deploy => &self.deploy,
             ListKind::Beacons => &self.beacons,
             ListKind::Scores => &self.scores,
+            ListKind::Export => &self.export,
+            ListKind::ExportSets => &self.export_sets,
         }
     }
 }
@@ -195,6 +207,7 @@ fn station_tool(station: usize, line: usize) -> Option<PanelResult> {
         (2, 1) => Some(PanelResult::Show(Panel::list(ListKind::Scores))),
         (3, 0) => Some(PanelResult::Show(Panel::list(ListKind::Deploy))),
         (3, 1) => Some(PanelResult::Show(Panel::list(ListKind::Beacons))),
+        (3, 2) => Some(PanelResult::Show(Panel::list(ListKind::Export))),
         _ => None,
     }
 }
@@ -245,12 +258,14 @@ impl Panel {
                 yes: false,
             },
             "scores" => Panel::list(ListKind::Scores),
+            "export" => Panel::list(ListKind::Export),
             "reset" => Panel::Reset {
                 kind: ListKind::Beacons,
                 line: 0,
                 yes: false,
             },
             "local" => Panel::LOCAL_VS,
+            "online" => Panel::list(ListKind::Online),
             _ => return None,
         })
     }
@@ -322,9 +337,13 @@ impl Panel {
                 Panel::Shutdown { .. } => PanelResult::Show(Panel::list(ListKind::Beacons)),
                 Panel::Reset { kind, .. } => PanelResult::Show(Panel::list(*kind)),
                 Panel::List {
-                    kind: ListKind::Deploy | ListKind::Beacons,
+                    kind: ListKind::Deploy | ListKind::Beacons | ListKind::Export,
                     ..
                 } if k.back => PanelResult::Show(Panel::station(3)),
+                Panel::List {
+                    kind: ListKind::ExportSets,
+                    ..
+                } if k.back => PanelResult::Show(Panel::list(ListKind::Export)),
                 Panel::List {
                     kind: ListKind::Scores,
                     ..
@@ -417,6 +436,9 @@ impl Panel {
                 yes: false,
             }),
             Some(&crate::lan::dialog::PUT_BACK_BUTTON) => PanelResult::PutBack(line),
+            Some(_) if kind == ListKind::Online => {
+                PanelResult::Pick(kind, line + button * lists.rows(kind).len())
+            }
             Some(_) => PanelResult::Show(Panel::Shutdown {
                 beacon: line,
                 yes: false,
@@ -688,9 +710,12 @@ mod tests {
                 Row::off("Old".into()),
                 Row::on("Name".into()),
             ],
+            online: Vec::new(),
             deploy: (0..40).map(|i| Row::on(format!("zone {i}"))).collect(),
             beacons: vec![beacon.clone(), beacon],
             scores: Vec::new(),
+            export: vec![Row::on("zone".into())],
+            export_sets: Vec::new(),
             beacons_note: Vec::new(),
         }
     }
@@ -707,7 +732,14 @@ mod tests {
             p.click_line(1, &l),
             PanelResult::Show(Panel::list(ListKind::Beacons))
         );
-        assert_eq!(p.click_line(2, &l), PanelResult::Stay, "still to come");
+        assert_eq!(
+            p.click_line(2, &l),
+            PanelResult::Show(Panel::list(ListKind::Export))
+        );
+        assert_eq!(
+            Panel::list(ListKind::Export).click_line(0, &l),
+            PanelResult::Pick(ListKind::Export, 0)
+        );
         assert_eq!(entry_text(3, 1, &l), "Currently deployed LAN beacons [2]");
         assert_eq!(
             entry_text(3, 1, &none()),

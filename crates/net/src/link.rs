@@ -11,10 +11,29 @@ pub enum LinkEvent {
     Closed(String),
 }
 
+/// How a connection is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Health {
+    /// There and back, in milliseconds.
+    pub ping: u32,
+    /// Packets sent to the other side since it stands, and lost on the way.
+    pub sent: u64,
+    pub lost: u64,
+}
+
 pub trait Link: Send {
     /// Send a message. Reliable ones arrive once and in order; the others
     /// may be lost or overtaken, but never wait for anything.
     fn send(&mut self, reliable: bool, data: Vec<u8>);
+    /// Send a message that arrives once, but neither waits for others nor
+    /// holds them up when it is lost and comes later: a shot.
+    fn send_alone(&mut self, data: Vec<u8>) {
+        self.send(true, data);
+    }
+    /// How the connection is, if the network knows.
+    fn health(&self) -> Option<Health> {
+        None
+    }
     /// The next thing that arrived, if any. Never waits.
     fn poll(&mut self) -> Option<LinkEvent>;
     /// End the connection; the other side is told `reason`.
@@ -28,10 +47,25 @@ pub trait Link: Send {
     fn queued(&self) -> usize {
         0
     }
+    /// Where a player connects from, on the server's side.
+    fn from(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
     /// The server's identity, on a player's side once connected.
     fn server(&self) -> Option<crate::cert::Fingerprint> {
         None
     }
+}
+
+/// No connection at all.
+pub struct Nobody;
+
+impl Link for Nobody {
+    fn send(&mut self, _: bool, _: Vec<u8>) {}
+    fn poll(&mut self) -> Option<LinkEvent> {
+        None
+    }
+    fn close(&mut self, _: &str) {}
 }
 
 /// Somebody new, and his first message if it was heard already.

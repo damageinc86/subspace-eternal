@@ -207,7 +207,20 @@ impl World {
             p.frequency = frequency;
             p.ship.frequency = frequency;
         }
-        self.players[id as usize].entries = entries;
+        let p = &mut self.players[id as usize];
+        p.entries = entries;
+        p.unheard &= !p.spectating;
+    }
+
+    /// Nothing was heard of remote player `id` for a while (he is far away,
+    /// or his connection hangs): his ship is gone until it is heard of
+    /// again, instead of flying on without him.
+    pub fn lose_sight(&mut self, id: u16) {
+        let p = &mut self.players[id as usize];
+        if p.remote.is_some() && p.in_game && !p.is_dead() && !p.left {
+            p.in_game = false;
+            p.unheard = true;
+        }
     }
 
     /// Position `s` arrived, `age` ticks old.
@@ -259,6 +272,7 @@ impl World {
             });
         }
         p.in_game = true;
+        p.unheard = false;
         if s.flash {
             p.flash();
         }
@@ -350,6 +364,7 @@ impl World {
         }
         p.remote = Some(Slide::default());
         p.in_game = true;
+        p.unheard = false;
         p.ship.x = s.x * UNITS_PER_PIXEL;
         p.ship.y = s.y * UNITS_PER_PIXEL;
         (p.ship.vx, p.ship.vy) = (s.vx, s.vy);

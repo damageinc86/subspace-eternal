@@ -154,7 +154,7 @@ PrintScrn|Take screenshot",
 |with # are private arenas)
 ?owner|Displays name of the arena owner
 # User Info
-?password=pw|Changes your user name's secret password to 'pw'
+?password|Your pilot: password, computers, recovery by email
 ?usage|Displays your total usage time
 ?userid|Returns your unique UserID number
 ?find player|Returns location (zone and/or arena) of player
@@ -223,18 +223,6 @@ pub enum Row {
     Entry(String, String),
     Text(String, TextColour),
     Blank,
-}
-
-impl PartialEq for TextColour {
-    fn eq(&self, other: &Self) -> bool {
-        *self as u8 == *other as u8
-    }
-}
-
-impl std::fmt::Debug for TextColour {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "colour {}", *self as u8)
-    }
 }
 
 /// A help page: its title bar and lines.

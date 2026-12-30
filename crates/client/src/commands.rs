@@ -2,7 +2,7 @@
 //! to be added later). The list follows minegoboom.com's server command
 //! page (player and Continuum client commands):
 //! - **Offline**: work in a local game.
-//! - **NeedsOnline**: squads, passwords, billing, files, other zones: they
+//! - **NeedsOnline**: passwords, billing, files, other zones: they
 //!   answer that they need online play.
 //! - **Admin**: arena owner commands; need Zone Admin rights.
 //! - **Test**: this game's own test commands (`?bot`, `?prize`, ...).
@@ -14,6 +14,8 @@ use crate::game::Game;
 pub enum Kind {
     Offline,
     NeedsOnline,
+    /// In online zones; answered elsewhere there.
+    Online,
     Admin,
     Test,
 }
@@ -86,7 +88,7 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     (
         "?stats",
         Offline,
-        "in a LAN beacon: your stats, or a player's by private message; forever, game or reset",
+        "in a LAN beacon: your stats, or a player's by private message; forever, game or reset; all: in all online zones",
     ),
     ("?arena", Offline, "lists the Local Zones"),
     (
@@ -112,30 +114,70 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?packetloss", Offline, "packet loss"),
     ("?loadmacro", Offline, "loads your macros"),
     ("?savemacro", Offline, "saves your macros"),
-    ("?squadjoin", NeedsOnline, "joins a squad"),
-    ("?squadcreate", NeedsOnline, "creates a squad"),
-    ("?squadleave", NeedsOnline, "leaves your squad"),
-    ("?squaddissolve", NeedsOnline, "deletes your squad"),
-    ("?squadpassword", NeedsOnline, "changes the squad password"),
-    ("?squadkick", NeedsOnline, "removes a squad member"),
-    ("?squad", NeedsOnline, "a player's squad"),
-    ("?squadowner", NeedsOnline, "a squad's owner"),
-    ("?squadgrant", NeedsOnline, "gives squad ownership"),
-    ("?squadlist", NeedsOnline, "lists squad members"),
-    ("?password", NeedsOnline, "changes your password"),
-    ("?find", NeedsOnline, "finds a player in other zones"),
-    ("?zone", NeedsOnline, "goes to another zone"),
-    ("?chat", NeedsOnline, "sets chat channels"),
-    ("?cheater", NeedsOnline, "calls a moderator"),
-    ("?usage", NeedsOnline, "your usage"),
-    ("?getnews", NeedsOnline, "downloads the news"),
+    ("?squadjoin", Online, "joins a squad"),
+    ("?squadcreate", Online, "creates a squad"),
+    ("?squadleave", Online, "leaves your squad"),
+    ("?squaddissolve", Online, "deletes your squad"),
+    ("?squadpassword", Online, "changes the squad password"),
+    ("?squadkick", Online, "removes a squad member"),
+    ("?squad", Online, "a player's squad"),
+    ("?squadowner", Online, "a squad's owner"),
+    ("?squadgrant", Online, "gives squad ownership"),
+    ("?squadlist", Online, "lists squad members"),
+    (
+        "?password",
+        Offline,
+        "your pilot: password, computers, email",
+    ),
+    (
+        "?find",
+        Online,
+        "?find NAME: which zone a player is in, or when he was last on",
+    ),
+    (
+        "?zone",
+        Online,
+        "?zone NAME: goes to another online zone; alone: lists them",
+    ),
+    (
+        "?chat",
+        Online,
+        "?chat=NAME,NAME: your channels; alone: who is in them. Talk with ;text or ;2;text",
+    ),
+    (
+        "?kick",
+        Online,
+        "/?kick -m MINUTES REASON: puts the ticked player out (zone owners)",
+    ),
+    (
+        "?listkick",
+        Online,
+        "who is kept out of the zone (zone owners)",
+    ),
+    (
+        "?delkick",
+        Online,
+        "?delkick NUMBER: lets him in again (zone owners)",
+    ),
+    ("?liftkick", Online, "the same as ?delkick"),
+    ("?cheater", Online, "?cheater TEXT: tells the zone's owners"),
+    (
+        "?usage",
+        Online,
+        "your time in all zones; ?usage NAME or /?usage: somebody else's",
+    ),
+    ("?getnews", Online, "the zone's news"),
     ("?getfile", NeedsOnline, "downloads a file"),
     ("?putfile", NeedsOnline, "uploads a file"),
-    ("?message", NeedsOnline, "leaves a message for a player"),
-    ("?messages", NeedsOnline, "reads your messages"),
-    ("?login", NeedsOnline, "logs into billing"),
+    (
+        "?message",
+        Online,
+        "?message NAME:text: a message that waits if he is away",
+    ),
+    ("?messages", Online, "opens your chats"),
+    ("?login", Offline, "your pilot on this computer"),
     ("?adduser", NeedsOnline, "adds a user to billing"),
-    ("?changepassword", NeedsOnline, "changes a user's password"),
+    ("?changepassword", Offline, "the same as ?password"),
     ("?get", Admin, "?get Section:Key: reads an arena setting"),
     (
         "?set",
@@ -153,6 +195,13 @@ pub const ALL: &[(&str, Kind, &str)] = &[
 ];
 
 /// The command word of a line, lower-cased ("?lines=5" -> "?lines").
+/// `?stats all`: of all zones, from the directories.
+pub fn is_stats_all(line: &str) -> bool {
+    word(line) == "?stats" && arg(line).is_some_and(|a| a.trim().eq_ignore_ascii_case("all"))
+}
+
+pub const NO_WORLD: &str = "?stats all tells of pilots with an account, in online zones.";
+
 pub fn word(line: &str) -> String {
     let first = line.split_whitespace().next().unwrap_or("");
     first.split('=').next().unwrap_or("").to_ascii_lowercase()
@@ -348,6 +397,10 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             );
             return Effect::None;
         }
+        Some(Online) => {
+            say(chat, &format!("{w} works in online zones."));
+            return Effect::None;
+        }
         Some(Admin) if !admin => {
             say(chat, &format!("{w} is for zone admins."));
             return Effect::None;
@@ -364,6 +417,7 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
         "?help" => {
             for (title, k) in [
                 ("Commands", Offline),
+                ("In online zones", Online),
                 ("Zone admin", Admin),
                 ("Tests", Test),
                 ("Need online play", NeedsOnline),
@@ -671,28 +725,30 @@ mod tests {
             "?loadmacro",
             "?savemacro",
             "?help",
+            "?password=x",
+            "?login x",
+            "?changepassword a:b",
         ] {
             assert_eq!(kind(c), Some(Offline), "{c}");
         }
+        for c in ["?getfile x", "?putfile x", "?adduser a:b"] {
+            assert_eq!(kind(c), Some(NeedsOnline), "{c}");
+        }
         for c in [
-            "?squadjoin=a:b",
-            "?squad",
-            "?password=x",
             "?find bob",
             "?zone",
             "?chat=x",
             "?cheater x",
             "?usage",
             "?getnews",
-            "?getfile x",
-            "?putfile x",
+            "?kick -m 5 x",
+            "?delkick 1",
             "?message a:b",
             "?messages",
-            "?login x",
-            "?adduser a:b",
-            "?changepassword a:b",
+            "?squadjoin=a:b",
+            "?squad",
         ] {
-            assert_eq!(kind(c), Some(NeedsOnline), "{c}");
+            assert_eq!(kind(c), Some(Online), "{c}");
         }
         for c in [
             "?get a:b",
@@ -710,10 +766,10 @@ mod tests {
     #[test]
     fn online_only_commands_answer_politely() {
         let (mut g, mut c, mut s) = setup();
-        run("?squadjoin=aces:pw", &mut g, &mut c, &mut s, true);
+        run("?getfile x", &mut g, &mut c, &mut s, true);
         assert_eq!(
             last(&c),
-            "?squadjoin needs online play (coming with servers)."
+            "?getfile needs online play (coming with servers)."
         );
     }
 

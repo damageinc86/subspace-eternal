@@ -20,18 +20,65 @@ pub const RESET_QUESTION: &str = "Do you really want to reset all scores of this
 pub enum Then {
     Nothing,
     Deploy(String),
-    /// Address, fingerprint, whether it is our own beacon, the ship flown.
-    Join(net::quic::Target, Option<Fingerprint>, bool, ShipKind),
+    /// Address, fingerprint, how we found it, the ship flown.
+    Join(net::quic::Target, Option<Fingerprint>, Way, ShipKind),
+}
+
+/// How we came to a zone. Only one at home may learn our LAN key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Our own beacon.
+    Own,
+    /// It showed itself on this home's network.
+    Lan,
+    /// Its address was typed.
+    Typed,
+    /// A directory named it.
+    Online(net::quic::Reach),
+}
+
+/// The window about the player's pilots, shared with whoever draws it.
+#[derive(Clone, Debug)]
+pub struct PilotWindow(pub std::rc::Rc<std::cell::RefCell<super::pilots::Window>>);
+
+impl PartialEq for PilotWindow {
+    fn eq(&self, o: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &o.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
+    Pilot(PilotWindow),
+    /// The zone knows pilots, and we have none for it: play without?
+    /// `guests`: it lets such in.
+    NoPilot {
+        zone: String,
+        guests: bool,
+        name: String,
+        book: net::player::Id,
+        then: Then,
+    },
+    /// Somebody asked for a new password for our pilot.
+    Asked {
+        text: String,
+        view: super::pilots::View,
+    },
     Name {
         text: String,
         then: Then,
     },
     Address {
         text: String,
+    },
+    /// One more directory of online zones.
+    Directory {
+        text: String,
+    },
+    /// Take that directory off the list, or accept who answers there now?
+    AboutDirectory {
+        address: String,
+        trust: bool,
     },
     Note {
         title: String,
@@ -42,6 +89,18 @@ pub enum Dialog {
     },
     Quit {
         inside: usize,
+    },
+    /// A beacon file of this name is there already.
+    OverwriteBeacon,
+    /// Where the beacon file went.
+    Exported {
+        path: std::path::PathBuf,
+    },
+    /// May a public zone's files come?
+    Download {
+        zone: String,
+        files: usize,
+        bytes: u64,
     },
     /// Take a player's copy of the records of a running beacon (its port)?
     PutBack {
@@ -56,6 +115,15 @@ pub enum Dialog {
 pub enum Answer {
     Yes,
     No,
+}
+
+/// "8 MB", "120 KB".
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{} MB", bytes.div_ceil(1 << 20))
+    } else {
+        format!("{} KB", bytes.div_ceil(1 << 10))
+    }
 }
 
 const COLUMNS: usize = 62;
@@ -75,6 +143,12 @@ impl Dialog {
         }
     }
 
+    pub fn directory() -> Dialog {
+        Dialog::Directory {
+            text: String::new(),
+        }
+    }
+
     pub fn note(title: &str, text: &str) -> Dialog {
         Dialog::Note {
             title: title.to_owned(),
@@ -88,23 +162,59 @@ impl Dialog {
 
     fn title(&self) -> &str {
         match self {
+            Dialog::Pilot(_) => "",
+            Dialog::NoPilot { .. } => "Your pilot",
+            Dialog::Asked { .. } => "Was that you?",
             Dialog::Name { .. } => "Your player name",
             Dialog::Address { .. } => "Enter an address",
+            Dialog::Directory { .. } => "Add a directory",
+            Dialog::AboutDirectory { trust: false, .. } => "Remove this directory?",
+            Dialog::AboutDirectory { trust: true, .. } => "Use the new directory?",
             Dialog::Note { title, .. } => title,
             Dialog::Firewall { .. } => "Windows may ask you something now",
             Dialog::Quit { .. } => "Quit game?",
+            Dialog::Download { .. } => "Download this zone?",
+            Dialog::OverwriteBeacon | Dialog::Exported { .. } => "Export beacon",
             Dialog::PutBack { .. } => "Put back records",
         }
     }
 
     fn lines(&self) -> Vec<String> {
         let text = match self {
+            Dialog::Pilot(_) => String::new(),
+            Dialog::Asked { text, .. } => text.clone(),
+            Dialog::NoPilot {
+                zone,
+                guests: true,
+                name,
+                ..
+            } => format!(
+                "In {zone} names belong to pilots. With a pilot of your own, your name and your \
+                 record are yours. Without one you play as ^{name}."
+            ),
+            Dialog::NoPilot { zone, .. } => {
+                format!("{zone} is only for pilots with an account. Making one takes a minute.")
+            }
             Dialog::Name { .. } => {
                 "This is the name other players see. You can change it in Local VS.".to_owned()
             }
-            Dialog::Address { .. } => "Type the address the host sees under Deployment, \
-                                       \"Currently deployed LAN beacons\"."
+            Dialog::Address { .. } => "Type the zone's address: the host of a LAN beacon sees it \
+                                       under Deployment, \"Currently deployed LAN beacons\", the \
+                                       owner of a public zone in Zone Host."
                 .to_owned(),
+            Dialog::AboutDirectory {
+                address,
+                trust: false,
+            } => format!("{address} goes off your list, and the zones it lists with it."),
+            Dialog::AboutDirectory { address, .. } => format!(
+                "Another directory answers at {address} than the one you know. That is normal if \
+                 its owner set it up anew. If you don't know why, ask him first. Use the new one?"
+            ),
+            Dialog::Directory { .. } => {
+                "A directory lists zones on the internet. Type its address \
+                                         or name, as the one who runs it gave it to you."
+                    .to_owned()
+            }
             Dialog::Note { text, .. } | Dialog::PutBack { text, .. } => text.clone(),
             Dialog::Firewall { .. } => "Windows asks once whether this game may use your \
                                         network. Press \"Allow access\" (or \"Allow\"), or \
@@ -112,6 +222,20 @@ impl Dialog {
                                         Public networks, tick both. If the game disappears \
                                         behind that window, that is normal."
                 .to_owned(),
+            Dialog::OverwriteBeacon => {
+                "There is a beacon file of this zone already. Overwrite it?".to_owned()
+            }
+            Dialog::Exported { path } => format!(
+                "The public beacon is ready: {}\n\nOpen the Zone Host program and load it there to \
+                 host this zone on the internet. The file is safe to share.",
+                path.display()
+            ),
+            Dialog::Download { zone, files, bytes } => format!(
+                "{zone} wants to send you {files} file{} ({}). They are its maps, settings and \
+                 pictures, and never replace files of your own.",
+                if *files == 1 { "" } else { "s" },
+                size(*bytes)
+            ),
             Dialog::Quit { inside } => format!(
                 "This also shuts down your LAN beacons ({inside} player{} inside). Quit?",
                 if *inside == 1 { "" } else { "s" }
@@ -124,17 +248,30 @@ impl Dialog {
     fn typing(&mut self) -> Option<(&mut String, usize)> {
         match self {
             Dialog::Name { text, .. } => Some((text, server::name::LONGEST)),
-            Dialog::Address { text } => Some((text, 60)),
+            Dialog::Address { text } | Dialog::Directory { text } => Some((text, 120)),
             _ => None,
         }
     }
 
     fn buttons(&self) -> &'static [(Answer, &'static str)] {
         match self {
+            Dialog::Pilot(_) => &[],
+            Dialog::Asked { .. } => &[
+                (Answer::Yes, "[No, stop it...]"),
+                (Answer::No, "[Yes, that was me]"),
+            ],
+            Dialog::NoPilot { guests: true, .. } => &[
+                (Answer::Yes, "[Your pilot...]"),
+                (Answer::No, "[Play without]"),
+            ],
+            Dialog::NoPilot { .. } => &[(Answer::Yes, "[Your pilot...]"), (Answer::No, "[Cancel]")],
             Dialog::Note { .. } => &[(Answer::Yes, "[OK]")],
-            Dialog::Quit { .. } | Dialog::PutBack { .. } => {
-                &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")]
-            }
+            Dialog::Download { .. } => &[(Answer::Yes, "[Download]"), (Answer::No, "[Cancel]")],
+            Dialog::Exported { .. } => &[(Answer::No, "[OK]"), (Answer::Yes, "[Open folder]")],
+            Dialog::OverwriteBeacon
+            | Dialog::Quit { .. }
+            | Dialog::PutBack { .. }
+            | Dialog::AboutDirectory { .. } => &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")],
             _ => &[(Answer::Yes, "[OK]"), (Answer::No, "[Cancel]")],
         }
     }
@@ -154,7 +291,12 @@ impl Dialog {
         match self {
             _ if esc => Some(Answer::No),
             // Enter must not quit a game others are in by accident.
-            Dialog::Quit { .. } | Dialog::PutBack { .. } => None,
+            Dialog::Quit { .. }
+            | Dialog::PutBack { .. }
+            | Dialog::OverwriteBeacon
+            | Dialog::AboutDirectory { .. } => None,
+            Dialog::Asked { .. } => None,
+            Dialog::Exported { .. } if enter => Some(Answer::No),
             _ if enter => Some(Answer::Yes),
             _ => None,
         }
@@ -192,6 +334,9 @@ impl Dialog {
     /// One frame of keyboard and mouse.
     pub fn update(&mut self, kb: &crate::controls::Keyboard) -> Option<Answer> {
         use crate::options::{Key, KeyState};
+        if let Dialog::Pilot(w) = self {
+            return w.0.borrow_mut().frame(kb).then_some(Answer::No);
+        }
         let key = |k| kb.pressed(Key::Code(k));
         let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
         let answer = self.keys(
@@ -210,6 +355,9 @@ impl Dialog {
     }
 
     pub fn draw(&self, font: &BitmapFont) {
+        if let Dialog::Pilot(w) = self {
+            return w.0.borrow_mut().draw(font);
+        }
         let hud = (crate::view::ui_w(), crate::view::ui_h());
         let a = self.area(hud);
         ui::tube_frame(a, Color::new(0.03, 0.06, 0.04, 0.97));

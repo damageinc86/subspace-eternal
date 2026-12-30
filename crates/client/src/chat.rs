@@ -4,7 +4,7 @@
 //! word wrapping, 8 lines normally and up to three quarters of the screen
 //! while the menus are open.
 //!
-//! Prefixes as in Continuum: `'` or `//` team, `"` frequency, `;` channel,
+//! Prefixes as in Continuum: `#` squad, `'` or `//` team, `"` frequency, `;` channel,
 //! `:name:` private, `/` private to the selected player, `?` and `*`
 //! commands. Until the server exists (Milestone 3) messages are only shown
 //! locally.
@@ -14,6 +14,8 @@ use macroquad::prelude::*;
 
 const MAX_HISTORY: usize = 64;
 const MAX_INPUT: usize = 250;
+/// So many who wrote to us last are cycled through (Continuum).
+const RECENT: usize = 5;
 /// Width of the name column, in characters.
 const NAME_LEN: usize = 10;
 /// Lines shown normally.
@@ -26,6 +28,9 @@ pub enum Kind {
     Frequency,
     Private,
     Channel,
+    /// "(#Aces)(Dave)>hi", as ASSS's `chat.c` writes it: the name is in the
+    /// text.
+    Squad,
     /// Messages from the zone/arena (green, no name).
     Arena,
     /// Game notices such as "Not enough energy to warp." (yellow, no name).
@@ -40,6 +45,8 @@ impl Kind {
             Some(b'\'') => Kind::Team,
             Some(b'/') if b.get(1) == Some(&b'/') => Kind::Team,
             Some(b'/') => Kind::Private,
+            Some(b'#') => Kind::Squad,
+            Some(b':') if b.get(1) == Some(&b'#') && input[1..].contains(':') => Kind::Squad,
             Some(b':') if input[1..].contains(':') => Kind::Private,
             Some(b';') => Kind::Channel,
             Some(b'"') => Kind::Frequency,
@@ -51,7 +58,7 @@ impl Kind {
         match self {
             Kind::Public => TextColour::Blue,
             Kind::Team | Kind::Notice => TextColour::Yellow,
-            Kind::Frequency | Kind::Private | Kind::Arena => TextColour::Green,
+            Kind::Frequency | Kind::Private | Kind::Squad | Kind::Arena => TextColour::Green,
             Kind::Channel => TextColour::Red,
         }
     }
@@ -67,7 +74,7 @@ impl Kind {
     fn input_colour(self) -> TextColour {
         match self {
             Kind::Team => TextColour::Yellow,
-            Kind::Private => TextColour::Green,
+            Kind::Private | Kind::Squad => TextColour::Green,
             Kind::Channel => TextColour::Red,
             _ => TextColour::White,
         }
@@ -90,18 +97,22 @@ pub struct Chat {
     /// Chat lines typed since the last frame (public, team or private),
     /// for whoever hears them (the arena's bots).
     pub sent: Vec<Sent>,
-    /// `?stats`, to a player: a command about him, not a message to him.
+    /// `?stats` and `?usage`, to a player: a command about him, not a message to him.
     pub about: Vec<Sent>,
     /// Settings: lines shown (0 = Auto) and the name column's width
     /// (0 = the classic 10).
     pub lines: usize,
     pub name_len: usize,
+    /// Who sent us private messages, the newest first (`::`).
+    pub recent: Vec<String>,
     /// `?ignore`d players: their messages are not added.
     pub ignored: Vec<String>,
     /// `?nopubchat`: public messages are not added.
     pub no_pub_chat: bool,
     /// Settings > Game screen > Ignore macros.
     pub ignore_macros: bool,
+    /// What `%squad` and the like stand for now ([`crate::message_words`]).
+    pub words: crate::message_words::Words,
     /// `?log`: every message added is also written here.
     pub log: Option<std::fs::File>,
     /// Our name in a LAN game (else "You").
@@ -137,11 +148,20 @@ pub fn wrap(text: &str, width: usize) -> Vec<&str> {
     while i < b.len() {
         let mut end = (i + width).min(b.len());
         if end < b.len() {
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            // (Narrower than one letter.)
+            if end == i {
+                end = (i + 1..)
+                    .find(|e| text.is_char_boundary(*e))
+                    .unwrap_or(b.len());
+            }
             let mut j = end;
-            while j > i && b[j] != b' ' {
+            while end < b.len() && j > i && b[j] != b' ' {
                 j -= 1;
             }
-            if j > i {
+            if end < b.len() && j > i {
                 end = j;
             }
         }
@@ -189,13 +209,61 @@ impl Chat {
     }
 
     pub fn add(&mut self, kind: Kind, sender: &str, text: &str) {
+        // (What people write to each other alone is nobody's business.)
+        let secret = kind == Kind::Squad
+            || self.me.is_some() && matches!(kind, Kind::Private | Kind::Channel);
+        self.put(kind, sender, text, secret);
+    }
+
+    /// The same, and the session log isn't told what it says.
+    pub fn add_quiet(&mut self, kind: Kind, sender: &str, text: &str) {
+        self.put(kind, sender, text, true);
+    }
+
+    /// He sent us a private message.
+    pub fn wrote(&mut self, name: &str) {
+        self.recent.retain(|n| !n.eq_ignore_ascii_case(name));
+        self.recent.insert(0, name.to_owned());
+        self.recent.truncate(RECENT);
+    }
+
+    /// `:` typed: as in Continuum `::` becomes `:name:` of whoever wrote to
+    /// us last, and each further `:` the one before him, of the last five
+    /// (nullspace `ChatController::OnCharacterPress`). Whether it was that.
+    fn cycle(&mut self) -> bool {
+        let next = if self.input == ":" {
+            0
+        } else {
+            let name = (self.input.strip_prefix(':')).and_then(|t| t.strip_suffix(':'));
+            // (A name typed by hand, or a message begun: just a letter.)
+            let at = name.and_then(|n| self.recent.iter().position(|r| r == n));
+            match at {
+                Some(i) => (i + 1) % self.recent.len(),
+                None => return false,
+            }
+        };
+        let Some(name) = self.recent.get(next) else {
+            return false;
+        };
+        self.input = format!(":{name}:");
+        true
+    }
+
+    fn put(&mut self, kind: Kind, sender: &str, text: &str, secret: bool) {
         if !sender.is_empty() && self.ignored.iter().any(|n| n.eq_ignore_ascii_case(sender)) {
             return;
         }
         if self.no_pub_chat && kind == Kind::Public && !sender.is_empty() && !self.is_me(sender) {
             return;
         }
-        crate::freeze_log::event(format_args!("chat {kind:?} {sender}: {text}"));
+        if kind == Kind::Private && !sender.is_empty() && !self.is_me(sender) {
+            self.wrote(sender);
+        }
+        if secret {
+            crate::freeze_log::event(format_args!("chat {kind:?}"));
+        } else {
+            crate::freeze_log::event(format_args!("chat {kind:?} {sender}: {text}"));
+        }
         if let Some(f) = &mut self.log {
             use std::io::Write;
             let _ = writeln!(f, "{}", log_line(sender, text));
@@ -221,6 +289,9 @@ impl Chat {
             return;
         }
         for c in chars {
+            if c == ':' && self.cycle() {
+                continue;
+            }
             if (' '..='~').contains(&c) && self.input.len() < MAX_INPUT {
                 self.input.push(c);
             }
@@ -238,9 +309,21 @@ impl Chat {
         }
     }
 
+    /// As if this line had been typed here (a command from the window Chats).
+    pub fn say(&mut self, line: &str, me: &str) {
+        let typing = std::mem::replace(&mut self.input, line.to_owned());
+        self.send(me);
+        self.input = typing;
+    }
+
     /// Send the typed line (shown locally until the server exists).
     pub fn send(&mut self, me: &str) {
         let line = std::mem::take(&mut self.input);
+        let mut line = crate::message_words::fill(&line, &self.words);
+        // (Words are longer than their signs.)
+        while line.len() > MAX_INPUT {
+            line.pop();
+        }
         if line.trim().is_empty() {
             return;
         }
@@ -259,7 +342,25 @@ impl Chat {
             );
             return;
         }
+        if line.starts_with(":#") && Kind::of_input(&line) != Kind::Squad {
+            // (Never to everybody by mistake.)
+            self.add(Kind::Notice, "", "To another squad: :#ITS NAME:text");
+            return;
+        }
         let kind = Kind::of_input(&line);
+        if kind == Kind::Squad {
+            // (Shown once it is on its way: `Chats::speak_to_squad`.)
+            let other = line.strip_prefix(":#").and_then(|t| t.split_once(':'));
+            let (to, text) = match other {
+                Some((to, t)) => (Some(to.trim().to_owned()), t),
+                None => (None, &line[1..]),
+            };
+            let text = text.trim().to_owned();
+            if !text.is_empty() {
+                self.sent.push(Sent { kind, to, text });
+            }
+            return;
+        }
         let text = match kind {
             Kind::Team if line.starts_with("//") => &line[2..],
             Kind::Private if line.starts_with(':') => {
@@ -274,7 +375,11 @@ impl Chat {
             }
             _ => None,
         };
-        if kind == Kind::Private && crate::commands::word(text) == "?stats" {
+        if kind == Kind::Private && text.trim().is_empty() {
+            return;
+        }
+        let word = crate::commands::word(text);
+        if kind == Kind::Private && matches!(&word[..], "?stats" | "?usage" | "?kick") {
             self.about.push(Sent {
                 kind,
                 to,
@@ -282,14 +387,27 @@ impl Chat {
             });
             return;
         }
-        self.add(kind, me, text.trim_start());
-        if matches!(kind, Kind::Public | Kind::Team | Kind::Private) {
+        // (A channel's lines are shown once they are on their way, with its
+        // number: `Chats::speak_in`.)
+        if kind != Kind::Channel {
+            self.add(kind, me, text.trim_start());
+        }
+        if matches!(
+            kind,
+            Kind::Public | Kind::Team | Kind::Private | Kind::Channel
+        ) {
             self.sent.push(Sent {
                 kind,
                 to,
                 text: text.trim_start().to_string(),
             });
         }
+    }
+
+    #[cfg(test)]
+    pub fn send_line(&mut self, t: &str) {
+        self.input = t.to_owned();
+        self.send("You");
     }
 
     /// Draw the input line at `bottom` (top of the line below it) and the
@@ -326,7 +444,7 @@ impl Chat {
             if shown >= max_lines {
                 break;
             }
-            if m.kind == Kind::Arena || m.kind == Kind::Notice {
+            if matches!(m.kind, Kind::Arena | Kind::Notice | Kind::Squad) {
                 for line in wrap(&m.text, (width / fw) as usize).iter().rev() {
                     font.draw(line, left, y, m.kind.text_colour());
                     y -= fh;
@@ -356,6 +474,45 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn letters_of_several_bytes_are_never_cut() {
+        for width in 1..9 {
+            for t in [
+                "a\u{e9}\u{e9}\u{e9}\u{1f600} \u{1f600}\u{1f600}x",
+                "\u{1f600}",
+            ] {
+                let all: String = wrap(t, width).concat();
+                assert_eq!(all, t.replace(' ', ""));
+            }
+        }
+    }
+
+    #[test]
+    fn two_colons_answer_the_last_five() {
+        let mut c = Chat {
+            me: Some("Me".into()),
+            ..Default::default()
+        };
+        c.input = ":".into();
+        assert!(!c.cycle(), "nobody wrote yet");
+        for n in ["A", "B", "C", "D", "E", "F", "C"] {
+            c.add(Kind::Private, n, "hi");
+        }
+        c.add(Kind::Private, "Me", "my own");
+        c.add(Kind::Public, "G", "to all");
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            assert!(c.cycle());
+            seen.push(c.input.clone());
+        }
+        assert_eq!(seen, [":C:", ":F:", ":E:", ":D:", ":B:", ":C:"]);
+        // Smileys and names typed by hand stay as they are.
+        for t in [":C:see you :", ":Zed:", ":Ze", "hello:"] {
+            c.input = t.into();
+            assert!(!c.cycle(), "{t}");
+        }
+    }
+
     #[test]
     fn ignore_macros_hides_other_players_macros() {
         let mut c = Chat::default();
@@ -395,6 +552,8 @@ mod tests {
         assert_eq!(Kind::of_input(":bob:hi"), Kind::Private);
         assert_eq!(Kind::of_input(":not private"), Kind::Public);
         assert_eq!(Kind::of_input(";1;hi"), Kind::Channel);
+        assert_eq!(Kind::of_input("#hi"), Kind::Squad);
+        assert_eq!(Kind::of_input(":#aces:hi"), Kind::Squad);
         assert_eq!(Kind::of_input("\"freq"), Kind::Frequency);
     }
 

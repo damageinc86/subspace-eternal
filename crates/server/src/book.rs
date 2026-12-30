@@ -10,6 +10,7 @@ use crate::records::{
 };
 use net::msg::{Offer, Score};
 use net::player::{Id, Key, Note, Proof};
+use net::veil::{self, Lock};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -32,7 +33,7 @@ struct Arena {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Person {
+pub(crate) struct Person {
     name: String,
     /// Seconds since 1970.
     seen: u64,
@@ -43,6 +44,17 @@ struct Person {
     all: BTreeMap<usize, Record<Id>>,
     /// For `?stats`: as `season`, but his own `?scorereset` clears it too.
     reset: BTreeMap<usize, Stats>,
+}
+
+impl Person {
+    pub fn arenas(&self) -> impl Iterator<Item = usize> + '_ {
+        let some = self.all.iter().filter(|a| !a.1.stats.is_empty());
+        some.map(|a| *a.0)
+    }
+
+    pub fn seen(&self) -> u64 {
+        self.seen
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -102,6 +114,8 @@ struct Shelf {
     recent: VecDeque<String>,
     /// Entries that aren't in the file yet.
     unsaved: String,
+    /// Open once something was written.
+    file: Option<veil::Growing>,
     /// An entry made no sense and was left out: a mistake in the game.
     failed: bool,
     /// The beacon signs with this how far the chain goes.
@@ -131,6 +145,7 @@ impl Shelf {
         let chain = Chain::new(id);
         let mut s = Shelf {
             unsaved: chain.first_line(),
+            file: None,
             chain,
             path,
             recent: VecDeque::new(),
@@ -192,10 +207,12 @@ impl Shelf {
     /// The pages totals stand for go from the file (owner, 2026-12-25).
     /// What it was and what it is, in bytes.
     fn shrink(&mut self) -> std::io::Result<Option<(usize, usize)>> {
-        let text = std::fs::read_to_string(&self.path)?;
+        let text = veil::read_text(&self.path, Lock::default())?;
         let Some(short) = Chain::shrink(&text, None) else {
             return Ok(None);
         };
+        // (Windows gives a file a new content only when nobody has it open.)
+        self.file = None;
         write_whole(&self.path, &short)?;
         if let Some((c, _)) = Chain::read(&short) {
             self.chain = c;
@@ -204,18 +221,15 @@ impl Shelf {
     }
 
     fn save(&mut self) -> std::io::Result<()> {
-        use std::io::Write;
         if self.unsaved.is_empty() {
             return Ok(());
         }
-        let mut f = File::options().create(true).append(true).open(&self.path)?;
-        let before = f.metadata()?.len();
-        f.write_all(self.unsaved.as_bytes()).inspect_err(|_| {
-            // Half an entry would spoil the ones after it. (A file opened
-            // for adding only can't be cut on Windows.)
-            let whole = File::options().write(true).open(&self.path);
-            let _ = whole.and_then(|f| f.set_len(before));
-        })?;
+        if self.file.is_none() {
+            self.file = Some(veil::Growing::reopen(&self.path, Lock::default())?);
+        }
+        if let Some(f) = &mut self.file {
+            f.add(self.unsaved.as_bytes(), false)?;
+        }
         self.unsaved.clear();
         Ok(())
     }
@@ -223,14 +237,7 @@ impl Shelf {
 
 /// A file changes all at once, or not at all.
 pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    let new = path.with_extension("shrinking");
-    let done = std::fs::write(&new, text)
-        .and_then(|()| File::options().append(true).open(&new)?.sync_all())
-        .and_then(|()| std::fs::rename(&new, path));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&new);
-    }
-    done
+    veil::write_growing(path, Lock::default(), text.as_bytes())
 }
 
 /// The file of an arena's chain.
@@ -304,12 +311,10 @@ fn put_back(book: &Path, place: usize) -> std::io::Result<Option<bool>> {
                 returned,
                 ..Default::default()
             });
-        let mut f = File::options().write(true).open(&from)?;
-        f.set_len(whole as u64)?;
-        use std::io::{Seek, Write};
-        f.seek(std::io::SeekFrom::End(0))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        let mut all = veil::salvage(Lock::default(), &std::fs::read(&from)?).0;
+        all.truncate(whole);
+        all.extend(text.as_bytes());
+        veil::write_growing(&from, Lock::default(), &all)?;
     }
     if at.exists() {
         std::fs::rename(&at, at.with_extension(format!("before-{}", now())))?;
@@ -319,7 +324,7 @@ fn put_back(book: &Path, place: usize) -> std::io::Result<Option<bool>> {
 }
 
 fn read_chain(path: &Path) -> Option<(Chain, usize, usize)> {
-    let b = std::fs::read(path).ok()?;
+    let b = veil::salvage(Lock::default(), &std::fs::read(path).ok()?).0;
     let text = String::from_utf8_lossy(&b);
     let (c, whole) = Chain::read(&text)?;
     // (With junk in it the lengths don't compare: nothing is cut off then.)
@@ -463,7 +468,7 @@ fn matches_path(path: &Path) -> PathBuf {
 
 /// The matches in the file, the last `most`.
 fn load_matches(path: &Path, most: usize) -> Vec<Match> {
-    let text = std::fs::read(matches_path(path)).unwrap_or_default();
+    let text = veil::read(&matches_path(path), Lock::default()).unwrap_or_default();
     let mut all = read_matches(&String::from_utf8_lossy(&text));
     all.drain(..all.len().saturating_sub(most));
     // (Nobody signed anything then, whatever the file says now.)
@@ -606,7 +611,7 @@ pub fn view(path: &Path) -> Option<View> {
 
 /// The book in `path` and its chains, without opening it.
 fn look(path: &Path) -> Option<(Inner, Vec<Option<Chain>>)> {
-    let mut b = Inner::read(&std::fs::read_to_string(path).ok()?)?;
+    let mut b = Inner::read(&veil::read_text(path, Lock::default()).ok()?)?;
     let chains: Vec<Option<Chain>> = (0..b.arenas.len())
         .map(|i| read_chain(&chain_path(path, i)).map(|c| c.0))
         .collect();
@@ -709,7 +714,7 @@ pub fn match_of_chains(all: &[Chain], number: u32) -> Option<Match> {
 /// Every arena's chain of the book in `path`, each with its arena's name,
 /// checked signature for signature.
 pub fn check(path: &Path) -> Vec<(String, Option<Chain>)> {
-    let b = std::fs::read_to_string(path).ok();
+    let b = veil::read_text(path, Lock::default()).ok();
     let names = b.and_then(|t| Inner::read(&t)).unwrap_or_default().arenas;
     (names.into_iter().enumerate())
         .map(|(i, a)| (a.name, read_chain(&chain_path(path, i)).map(|c| c.0)))
@@ -732,7 +737,7 @@ pub fn a_match(path: &Path, number: u32) -> Option<Match> {
 
 /// The book in `path`, without opening it.
 pub fn about(path: &Path) -> Option<About> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = veil::read_text(path, Lock::default()).ok()?;
     let line = |what: &str| {
         let l = text.lines().take(10).find_map(|l| l.strip_prefix(what))?;
         l.strip_prefix('\t')
@@ -769,24 +774,27 @@ impl Book {
         }
         let mut lost = false;
         let mut inner = match std::fs::read(path) {
-            Ok(b) => match Inner::read(&String::from_utf8_lossy(&b)) {
-                Some(book) => {
-                    // The totals move into the chains: the old book stays
-                    // beside them.
-                    let before = path.with_extension("scores-before");
-                    if !b.starts_with(FIRST_LINE.as_bytes()) && !before.exists() {
-                        std::fs::copy(path, before).map_err(fail)?;
+            Ok(b) => {
+                let b = veil::salvage(Lock::default(), &b).0;
+                match Inner::read(&String::from_utf8_lossy(&b)) {
+                    Some(book) => {
+                        // The totals move into the chains: the old book stays
+                        // beside them.
+                        let before = path.with_extension("scores-before");
+                        if !b.starts_with(FIRST_LINE.as_bytes()) && !before.exists() {
+                            std::fs::copy(path, before).map_err(fail)?;
+                        }
+                        book
                     }
-                    book
+                    None => {
+                        // Kept: somebody may want to look at it.
+                        let aside = path.with_extension(format!("damaged-{}", now()));
+                        std::fs::rename(path, aside).map_err(fail)?;
+                        lost = true;
+                        Inner::default()
+                    }
                 }
-                None => {
-                    // Kept: somebody may want to look at it.
-                    let aside = path.with_extension(format!("damaged-{}", now()));
-                    std::fs::rename(path, aside).map_err(fail)?;
-                    lost = true;
-                    Inner::default()
-                }
-            },
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Inner::default(),
             Err(e) => return Err(fail(e)),
         };
@@ -810,7 +818,9 @@ impl Book {
             }
             // Not even its first entry is whole: the computer went off while
             // it was begun, and it is begun again.
-            if std::fs::read(&at).is_ok_and(|b| crate::chain::hardly_begun(&b)) {
+            if std::fs::read(&at)
+                .is_ok_and(|b| crate::chain::hardly_begun(&veil::salvage(Lock::default(), &b).0))
+            {
                 std::fs::remove_file(&at).map_err(fail)?;
             }
             let found = read_chain(&at);
@@ -830,8 +840,10 @@ impl Book {
                 continue;
             };
             if whole < all {
-                let f = File::options().write(true).open(&at).map_err(fail)?;
-                f.set_len(whole as u64).map_err(fail)?;
+                let b = std::fs::read(&at).map_err(fail)?;
+                let mut b = veil::salvage(Lock::default(), &b).0;
+                b.truncate(whole);
+                veil::write_growing(&at, Lock::default(), &b).map_err(fail)?;
             }
             altered |= !chain.flaws.is_empty();
             let name = &inner.arenas[i].name;
@@ -842,6 +854,7 @@ impl Book {
                 path: at,
                 recent: VecDeque::new(),
                 unsaved: String::new(),
+                file: None,
                 failed: false,
                 key: None,
             }));
@@ -1342,8 +1355,7 @@ impl Book {
         }
         let to = returned_path(&self.path, place);
         let new = to.with_extension("coming");
-        std::fs::write(&new, t)
-            .and_then(|()| File::options().append(true).open(&new)?.sync_all())
+        veil::write_growing(&new, Lock::default(), t.as_bytes())
             .and_then(|()| std::fs::rename(&new, to))
             .map_err(|e| format!("it can't be saved ({e})"))?;
         let mut all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
@@ -1459,6 +1471,42 @@ impl Book {
             }
             *changed = true;
         });
+    }
+
+    pub(crate) fn each<T>(&self, f: impl Fn(&Id, &Person) -> Vec<T>) -> Vec<T> {
+        self.with(|(b, _)| b.people.iter().flat_map(|(i, p)| f(i, p)).collect())
+    }
+
+    /// (Without the arena's id and the zone's name.)
+    pub(crate) fn sheet_of(&self, who: &Id, arena: usize) -> Option<accounts::results::Sheet> {
+        self.with(|(b, _)| {
+            let p = b.people.get(who)?;
+            let of = |all: &BTreeMap<usize, Record<Id>>| {
+                all.get(&arena).map_or(String::new(), |r| r.stats.write())
+            };
+            Some(accounts::results::Sheet {
+                pilot: *who,
+                arena: [0; 32],
+                zone_name: String::new(),
+                arena_name: net::directory::plain(&b.arenas.get(arena)?.name, 32),
+                time: p.seen,
+                points: p.scores.get(&arena).map_or(0, |s| s.points),
+                season: of(&p.season),
+                all: of(&p.all),
+            })
+        })
+    }
+
+    pub fn arenas(&self) -> usize {
+        self.with(|(b, _)| b.arenas.len())
+    }
+
+    /// The match that ended last in this arena: as the chain has it, and the
+    /// chain's id.
+    pub fn last_match(&self, place: usize) -> Option<(Hash, Head)> {
+        let all = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let c = &all.get(place)?.as_ref()?.chain;
+        Some((c.id, c.matches.last()?.game.head.clone()))
     }
 
     /// For `?stats`.
@@ -1583,14 +1631,7 @@ impl Book {
             .map_err(|e| format!("the zone's records can't be saved ({e})"))?;
         let text = self.with(|(b, changed)| std::mem::take(changed).then(|| b.write()));
         let Some(text) = text else { return Ok(()) };
-        let new = self.path.with_extension("new");
-        let r = (|| {
-            use std::io::Write;
-            let mut f = File::create(&new)?;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()?;
-            std::fs::rename(&new, &self.path)
-        })();
+        let r = veil::write(&self.path, Lock::default(), text.as_bytes());
         r.map_err(|e| {
             self.with(|(_, changed)| *changed = true);
             format!("the zone's scores can't be saved ({e})")
@@ -1612,6 +1653,10 @@ impl Drop for Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_plain(p: impl AsRef<Path>) -> std::io::Result<String> {
+        veil::read_text(p.as_ref(), Lock::default())
+    }
 
     fn at(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sse-book-{name}-{}", std::process::id()));
@@ -1716,7 +1761,7 @@ mod tests {
         assert_eq!(b.stats(&[1; 32], 0, true).kills().0, 4);
         let key = b.signs(0).unwrap();
         drop(b);
-        let now = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        let now = read_plain(chain_path(&p, 0)).unwrap();
         let was = Chain::read(&text).unwrap().0;
         let c = Chain::read(&now).unwrap().0;
         assert!(c.holds(2, &was.head().1) && !now.contains("\npage\t"));
@@ -1755,7 +1800,7 @@ mod tests {
     /// As a player's game would have it.
     fn a_copy(b: &Book, p: &Path) -> String {
         b.save().unwrap();
-        let text = std::fs::read_to_string(chain_path(p, 0)).unwrap();
+        let text = read_plain(chain_path(p, 0)).unwrap();
         let (n, sig) = b.vouch(0).unwrap();
         assert_eq!(b.head(0).unwrap().1, n);
         write_word(&b.signs(0).unwrap(), &sig) + &text
@@ -1813,7 +1858,7 @@ mod tests {
         assert!(kills(&b) == 2 && b.era(0) > era);
         assert!(knows(&b, &new, n, 0), "{:?}", b.returned(0));
         drop(b);
-        let text = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        let text = read_plain(chain_path(&p, 0)).unwrap();
         assert_eq!(Chain::read(&text).unwrap().0.flaws, [""; 0]);
         lose(&p);
     }
@@ -1856,7 +1901,7 @@ mod tests {
         }
         let copy = a_copy(&b, &p);
         drop(b);
-        let t = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        let t = read_plain(chain_path(&p, 0)).unwrap();
         std::fs::write(chain_path(&p, 0), t.replace("kills=1", "kills=9")).unwrap();
         let b = a_night(&p);
         assert!(!b.flaws.is_empty() && kills(&b) == 0);
@@ -2103,7 +2148,7 @@ mod tests {
         b.places(&arenas(&[("", "a")]));
         b.put(0, &[1; 32], "Ann", 0, score(1));
         drop(b);
-        let whole = std::fs::read_to_string(&p).unwrap();
+        let whole = read_plain(&p).unwrap();
         for bad in [&whole[..whole.len() - 5], "", "junk"] {
             assert_eq!(Inner::read(bad), None);
         }
@@ -2280,7 +2325,7 @@ mod tests {
         let (b, _) = Book::open(&p, "Z").unwrap();
         b.places(&a);
         drop(b);
-        let before = std::fs::read_to_string(p.with_extension("scores-before")).unwrap();
+        let before = read_plain(p.with_extension("scores-before")).unwrap();
         assert_eq!(before, old, "kept beside it");
         let c = chain_path(&p, 0);
         let whole = std::fs::read(&c).unwrap();
@@ -2319,7 +2364,7 @@ mod tests {
         let mut r = record(1, bob);
         r.stats.add(Number::Played, 500);
         page(&b, 0, 0, &[(ann, r)]);
-        let kept = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        let kept = read_plain(chain_path(&p, 0)).unwrap();
         drop(b);
         let kills = |b: &Book| b.stats(&ann, 0, true).get(Number::KillsPeople);
         let (b, note) = Book::open(&p, "Night").unwrap();
@@ -2329,7 +2374,7 @@ mod tests {
         drop(b);
 
         // The book itself: it isn't where the numbers are.
-        let book = std::fs::read_to_string(&p).unwrap();
+        let book = read_plain(&p).unwrap();
         let line = "stats\t0\tall\tkills=99\nend\n";
         std::fs::write(&p, book.replace("end\n", line)).unwrap();
         let (b, _) = Book::open(&p, "Night").unwrap();

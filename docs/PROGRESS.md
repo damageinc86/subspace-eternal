@@ -1978,6 +1978,236 @@ both, because the login server he chose on 2026-12-23 is a centre.
 
 `main` wasn't built after #28: the squash's text held `[skip ci]`. Merging this does it.
 
+## 2026-12-25 — Internet play designed
+
+Brainstorm with the owner; design approved
+(`docs/superpowers/specs/2026-12-25-internet-play-design.md`), branch `internet-multiplayer`.
+Plan for step 1, Zone Host: `docs/superpowers/plans/2026-12-25-internet-step1-zone-host.md`.
+Nothing is built yet. `main` was built after the hand-off and passed.
+
+Next: the owner's word on the plan, then its task 1. He has no VPS yet and tests from home; he
+wants a step-by-step guide for a VPS when it comes to that. Open: L19, L25, L26.
+
+## 2026-12-25 — Internet play, step 1: Zone Host
+
+The owner said "proceed". Built, on the same branch; guide: `docs/ZONE-HOST-TEST-GUIDE.md`.
+
+- **Crates:** `zones` (all that runs a zone, no screen), `look` (font, colours, lists,
+  widgets, for both programs), `zonehost` (the program). Moving the code changed nothing: a
+  whole SVS and Trench game comes out bit for bit as before (`the_same_game_as_before`).
+- **Export beacon** in the hangar's Deployment writes `public beacons\<name>.beacon`: files,
+  bot sets, each arena's starting bots and who may change them.
+- **Zone Host** loads it, runs it and shows pages Zone, Bots, Players and Log. It knows a
+  running zone only through the network controls (`net::control`), so step 3 can use the same
+  pages for a zone on a VPS. What it keeps is in the Windows user's folder, `hosted\<number>`.
+- **Public zones** are apart from LAN: another key (`online\player.key`), other folders for
+  records, no copies, a question before the first download. Protocol 12.
+- **Who may change bots** is set per arena: the owner, or everyone within limits.
+- **Distances** (50, 100, 200 ms each way, 5 % of messages lost): another ship is mostly 3, 6
+  or 12 pixels from where its pilot has it, at worst 12, 17 and 39, and moves without jumps.
+  Kills, flags, rounds, bots and Base Duel agree.
+- **Sixty people changing bots all the time**: longest tick 0.2 ms.
+- Tried with the real programs: Zone Host and two games; everyone-arena, bots live, an owner,
+  shutting down, starting again, closing the window. This found one fault the tests hadn't: a
+  player made an owner while inside was told that the record lies about who the host is.
+
+An independent reviewer found nothing critical and six important things, all fixed with tests:
+a small hostile beacon file could freeze Zone Host; a player could fill the disk through the
+log; one who doesn't read what he is sent used up memory without end; one address could take
+every connection, the owner's too; a second Zone Host window could undo what the first had
+kept; "starts with these bots from now on" was said even when it couldn't be saved. The small
+ones are L27 and L28. The builds for Windows showed one more: two servers on one port there.
+
+Next: the owner's test, then step 2, Directory Host (list of zones, accounts).
+
+## 2026-12-25 — Internet play, step 2a: the list of zones
+
+The owner started Zone Host, asked how to hide his address, and said "proceed". Step 2 is built in
+two parts: the list now, accounts next (their rules for keys and recovery get a design of their own
+first, with the attacks written down). Plan: `docs/superpowers/plans/2026-12-25-internet-step2a-directory.md`;
+guide: `docs/DIRECTORY-TEST-GUIDE.md`.
+
+- **Directory Host** (`directory`: the list, no screen; `directoryhost`: the window).
+- **Zone Host**: directories, how it stands with each and why, and "Address players use".
+- **The game**: Zones, Online Zones: zones of all directories joined, with players and ping.
+- **A zone can't be invented**: the directory finds the very zone at its address and asks for a
+  token back. See the plan's "Decisions".
+- `look::panel` is the window both hosting programs share.
+- Tried with the three real programs together.
+
+He asked why 128 players at most: L30, a job of its own.
+
+A second reviewer found one critical fault: a zone from a directory passed for a home's beacon,
+because it had a fingerprint as LAN beacons do, and would have got the LAN key and skipped the
+download question. Now it is written down how a zone was found (`dialog::Way`). Also fixed: a
+home whose internet address changes dropped off the list; an "Address players use" could get
+lost or turn into "none"; a directory behind a relay told home addresses ("Behind a relay" in
+Directory Host); one stranger could wear a directory out; removing a directory didn't ask; and ten
+small ones.
+
+Next: the owner's test, then step 2b, pilot accounts.
+
+## 2026-12-25 — Playing over a distance
+
+A friend over playit.gg (140 ms and more) found it choppy. The host's computer wasn't it (ticks
+0.04 ms). See "Playing over a distance" in `docs/DESIGN.md`. Protocol 13: everybody needs this build.
+
+- Far ships are told less often (owner: yes; `Room::hears`; the game tells its screen's size).
+- Shots by themselves. Until now an ordinary shot was sent once and a lost one never came (Claude
+  had told the owner they waited for each other, which was wrong). Measured (`far_away`, 70 ms each
+  way): 2 % lost, all come, 99 % within 278 ms; 5 % lost, all come, 90 % within 116 ms.
+- Bots' maps are made when the zone starts: 317 to 548 ms once per arena before, now at most 13 ms.
+- Ping and loss per player in Zone Host and its log.
+
+Next: his test with his friend and the log (L33), his word on L32, then step 2b, pilot accounts.
+
+Later that day the owner said yes to L32 (shots only to those near: built, protocol still 13) and to
+starting the accounts design: `docs/superpowers/specs/2026-12-25-pilot-accounts-design.md`, waiting
+for his yes. Nothing of it is built.
+
+## 2026-12-26 — Internet play, step 2b: pilot accounts
+
+The owner approved the design and the `^`. Built as planned
+(`docs/superpowers/plans/2026-12-25-internet-step2b-accounts.md`); guide:
+`docs/PILOTS-TEST-GUIDE.md`. Protocol 14: everybody needs this build.
+
+- Directory Host keeps pilots; Zone Host shows how many a zone knows; the game has "Your pilot".
+- An independent reviewer tried to steal pilots and found 5 critical and 13 important faults. Among
+  them: a stop made while the database was away never reached it; a dishonest database could backdate
+  a request so that nobody was warned; one pilot could keep a zone from learning anything new. All
+  are fixed, with tests. He then attacked the fixed version: nothing critical was left, and eight
+  more important faults are fixed too. Windows' automatic check found that the database couldn't open
+  its file there at all.
+- Left open: L36.
+
+Next: the owner's test. Then step 3 (headless and VPS), or L36.1 first.
+
+He said to go on as recommended: L36.1, then step 3.
+
+- "Chosen pilots" (Zone Host, Bots): the owner types names, the zone looks up who that is in its pilot
+  database, and only those pilots, not whoever has the name, may change the bots. A beacon never
+  carries them.
+
+Then **step 3, the server version** (see "Built (step 3" in `docs/DESIGN.md`). Protocol 15:
+everybody needs this build. Guide: `docs/SERVER-TEST-GUIDE.md`. Tried with the real programs: a zone made
+into a folder, run by the server program, controlled and brought home from Zone Host with a player
+inside. The automatic checks start both folders with their own scripts on real Linux and Windows,
+kill the program, and stop it again; the Linux file runs on Alpine 3.12, Debian 9, Ubuntu 16.04, Rocky
+8 and busybox.
+
+An independent reviewer found nothing critical and seven important faults; all are fixed, with tests:
+a port changed from afar cut the owner off; a folder copied over a running zone was thrown away; a
+power cut on the PC in the last seconds of bringing home left old records in charge; records made in
+two places were chosen between without a word; "run it here after all" forgot the server; a port in
+use was swapped for another; `stop.sh` could say "stopped" when it wasn't.
+
+The owner (2026-12-25): a headless server should just run, already set up, without Zone Host. It did,
+but the guide and windows said otherwise, and settings changed on the PC didn't reach the server
+without connecting. Both changed ("Whose settings count?").
+
+Next: the owner's test (part A of the guide), then step 4, records and commands.
+
+**2026-12-26: the owner did part A of the guide with his two computers: it worked.** Part B (a rented
+server) waits until he has one. His developer friend's idea, a zone that replays each player's keys a
+moment later and only keeps a score, was discussed; he keeps to the plan as it is.
+
+Next: his yes to the design of step 4,
+`docs/superpowers/specs/2026-12-26-records-and-commands-design.md`. Nothing of it is built.
+
+## 2026-12-26 — Internet play, step 4a: chats between zones
+
+Done: standing lines between games, zones and the pilot database (`accounts::{talk, board, line}`);
+the Chats window; `?find ?usage ?message ?messages ?chat ?zone ?cheater ?getnews`; zones sign and keep
+how long pilots were there. Protocol 16, `accounts::say::SPEAKS` 2: everybody needs this build.
+Measured with 1,000 pilots on the database: all come in within 0.4 s, 1,000 letters 0.6 s, a line
+to a channel of 1,000 under 1 ms. Tried with the real programs: chat, database and reader off and on.
+
+Owner's decisions: step 3 tested, "it worked"; the window as sketched; names never become free;
+spares that take over and merging of databases (step 5), players' games confirm results online (4c).
+
+Next: his test (`docs/CHATS-TEST-GUIDE.md`); 4b squads; 4c records of all zones with confirmed results;
+step 5 with spares and merging.
+
+Owner's test, 2026-12-26: "that all worked": the zone on one computer, the directory with the pilots on the
+other, both in the zone, private chat. (First the Chats button was missing: his directory kept no pilots and
+the game didn't say so; now it does.) Not told yet: channels, a message that waits, look and size of the window.
+
+After his test (2026-12-26): a waiting message arrives; note now "(player currently offline, waiting for
+return)"; `::`, `:::` cycle through the last five who wrote (nullspace `ChatController`); `?usage` is always your own,
+`/?usage` the ticked player's; your own channel lines show in the usual chat like the others'. `#` and `:#sqd:`
+come with the squads (4b); until then they are never sent to everybody.
+
+## 2026-12-26 — Internet step 5: backups; hidden files
+
+Done:
+- Files of game, zone and directory can't be read or changed with an editor (`net::veil`).
+- Backups of the pilot database: be one, accept, copy, take over, give way, hand over, carry on from any copy.
+  Zones and games find whoever goes on; zones are also listed at the backup's directory; games keep the book.
+- Independent review: 4 critical and 11 important findings, all fixed with tests but for those in L40.
+- Tried with the real programs (two Directory Hosts, a zone, two games): the main one killed, the backup went on after
+  3 minutes, chats came back.
+- Guide for the owner: gone, see `docs/TWO-DIRECTORIES-TEST-GUIDE.md`.
+
+Next:
+- His test. His database's number for `accounts/src/official.txt` (it is in Directory Host's log).
+- Then squads (4b), then records of all zones (4c).
+- 2026-12-26, evening: a download for Windows servers without a graphics card (CI job `no-graphics-card`), and the hosts'
+  logs start before their window opens.
+
+## 2026-12-27 — Pilot codes, open copies
+
+- Pilot codes; anybody copies the pilots without asking and can carry on from the copy; [Hide] removed. Everybody needs
+  this build (accounts `SPEAKS` 4). Pilots from before get a code when their password is changed.
+- After an independent review: copies follow whoever keeps the pilots now; a file says itself whether anything was left
+  out of it, so a removed backup keeps what it had; strangers who copy get less of the computer's time; carrying on
+  from a copy that was never accepted needs "Its address"; a pilot whose code is on another computer can type it.
+- Guide: `docs/TWO-DIRECTORIES-TEST-GUIDE.md` (the older guide is gone). Then kick and ban, squads.
+- "Your pilot": [Delete...] takes a pilot off this computer (`Window::delete`, `Account::forget`).
+- **Directories as equals** (approved; design `specs/2026-12-27-equal-directories-design.md`, its order of building, step
+  numbers from there). **Done:** the rules, `accounts::story` (step 1); all pilots of a directory, on disk, with names and signed
+  password data, `accounts::people` (heart of 2, and clashes of 4); two directories compare and swap, `accounts::swap`
+  (heart of 3). All tested apart.
+  Steps 4 to 7: directory (`desk.rs`, `desk/links.rs`), zones and games on it; the old folder is taken over and kept as
+  `pilots-before`; names asked at the other directories; email by two; chats, whereabouts, letters and time played go
+  between directories (`far.rs`). Accounts `SPEAKS` 5, `PROTOCOL` 17: everybody needs the new build.
+- Tried with the real programs on folders of the older build: three directories in a row, each with one address typed,
+  have the same pilots. Found and fixed: pilots of older builds stayed at their first directory until their owner played
+  again; now that directory does the work for them. The work was 10 times lighter than meant: 27 bits now.
+- Progress bars (owner's wish) for all that takes longer than a few seconds.
+- Independent review: 5 critical and 8 important findings, all fixed with tests but for what is in L40. Walk-through of the
+  guide with the real programs: also found that zones and games never heard of the second directory (fixed: told at once).
+  When the first is killed the zone goes over in 2 s, chats in 21 s.
+- **Next:** his test (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`). Then kick and ban in Zone Host, squads (4b), records (4c).
+
+## 2026-12-27 — Kick and ban, and squads (step 4b)
+
+Done (nobody has tried it yet; checked in the real programs on one computer):
+- Kick and ban in Zone Host (`server::bans`): for now, for a time, for good; [Let in again]; also for who left.
+- Squads (`accounts::squads`): all ten commands, squad chat, a line in Chats, the Squad column. No directory decides anything about them.
+- An older pilot's first step no longer waits for work the directory does anyway.
+- PROTOCOL 18, SPEAKS 6: everybody updates. The build before (run 52201148581) can be skipped.
+
+Next: his test (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`, then `docs/SQUADS-TEST-GUIDE.md`) once he can reach his friend's server; records of all zones (4c).
+Open: Q36, Q40, Q41.
+
+## 2026-12-27, evening — `?kick` in the game, words in macros, records of all zones (step 4c)
+
+Done (tried in the real programs on one computer; matches of several people only in tests, also over bad connections):
+- `?kick`, `?listkick`, `?delkick` for zone owners while they play; `%tickname` and the other words in messages and macros (Q40, Q41: yes).
+- Records of all zones: signed sums and matches at every directory, confirmed by the pilots' games; `?stats all`, [All zones], Data Terminal.
+- PROTOCOL 19, SPEAKS 7: everybody updates. The builds before (52201148581, 52214548712) can be skipped.
+
+Next: his tests once he can reach his friend's server (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`, `docs/SQUADS-TEST-GUIDE.md`,
+`docs/RECORDS-TEST-GUIDE.md`); then the rest of the internet design (staff, troublemakers). Open: Q36.
+
+## 2026-12-28 — A directory for Linux servers
+
+Owner's friend has a Linux server: a download that sets itself up (`docs/LINUX-DIRECTORY-START.txt`, see DESIGN). Talks to the build of run
+52230562272 (PROTOCOL 19, SPEAKS 7): nobody else has to update. The three tests of 2026-12-27 are still to come.
+
+The owner says it works for him (2026-12-28, 13:05). Squads and internet test 9 wait for his friend. (The failed Linux check of run 52331672150 was a test
+that looked too early; fixed, the programs are the same.)
+
 ## 2026-12-28 — Walls as solid as they look (branch `tileset-angle-collision`)
 
 The owner's idea: pilots no longer catch on the black half of slanted tiles. From `main`,
@@ -1993,3 +2223,154 @@ enormous radii, very fast ships.
 The owner flew it (2026-12-28): ships glide along slants and bounce at the real angle,
 bouncing bombs and bullets too; "felt really good". Next: merge. When this meets `internet-multiplayer`: take that branch's
 protocol number plus one.
+
+## 2026-12-28 — `main` brought into `internet-multiplayer`
+
+- The angled and rounded walls (#30 on `main`) are now in this branch too, so
+  zones over the internet have them. Everything of both branches is kept.
+- Clashes: the three documents (both texts kept), when tests run by themselves
+  (`ci.yml`), the network version, and one test's condition. `art.rs` and
+  `game.rs` had moved to other crates here; `main`'s changes went with them.
+- Network version 20 (this branch had 19, `main` 12). Every game and every
+  Zone Host needs this build; directories don't check this number, and their
+  own language is still 7.
+- Checked: a minute of SVS and of Trench Wars with bots gives the very same
+  numbers on `main` alone and here (`the_same_game_as_before`, recorded anew:
+  the new walls change it on purpose).
+- Each arena of a zone has a thread of its own, so working out the walls
+  (up to a few seconds on a crowded map) can't hold up another arena.
+
+Next: the owner's results of the squads test and internet test 9, both with
+this build.
+
+## 2026-12-28, evening — The owner's squads and records tests, and what they found
+
+Both went well (still with the builds before the merge). His three findings, fixed:
+- The Squad column (F2) stayed empty. Cause, reproduced here: two directories that both have the pilots but aren't linked. `?squad...` goes to the
+  first that answers, the zone asks another. Now every game tells all of the player's own directories about its own pilots, when it starts, each
+  hour and after every squad command (`lan::pilots::bring`). His zone's log fits; his directories themselves weren't looked at.
+- Commands (`?...`) work in the window Chats too; the answer to `?squad...` stands there. They are never sent to the others (one may hold a password).
+- What a zone says (kick, full, shut down...) stands under the zone's name, not "Local VS.". A reason that ends with a full stop no longer gets two.
+
+- "Altec~2": his friend deleted his pilots (that only takes them off the computer) and made one of the same name at the new Linux directory; the zone still
+  knew the old one. The owner's rule (2026-12-28): a directory that was replaced has no bearing on making a pilot again or getting an old one back.
+  Now: names of the zone's directory go first (`People::home`); left-over pilots who never came themselves don't keep a name at a directory
+  that is linked with none (`Desk::is_free`); each game brings its own pilots to a new directory (`accounts::pilot::bring`), with what
+  passwords of their group are proven with (`Desk::learn_from_copy`), so name and password work there.
+- **Who keeps what** (owner, 2026-12-28, after "every other player has my 12 words!?": nobody had, but everybody's game had everybody's locked
+  key, on which passwords could be tried). A game keeps its own pilots only; the copy older builds left is deleted. Zones keep who
+  everybody is, without locked keys (`People::open_copy`, `swap::Kind`). Directories keep all.
+
+Network version still 20, **SPEAKS 8: directory, Zone Host and games all need this build**, the Linux directory too.
+Next: he updates all, takes the old directory out of Zone Host and the games, and looks again. Open: Q42, Q43, Q44.
+
+## 2026-12-28, night — Brainstorming: one network of directories
+
+No code. One leader, automatic backups, a line of succession, signed fingerprints, no chat readable by owners:
+`docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. Waits for the owner's yes. Player-to-player was looked at and dropped; no other
+websites; Zone Host stays as it is. His test of a new squad at the new directory (build of run 52429416066) is still to come.
+
+## 2026-12-28, late — One network of directories, step 1
+
+He said yes to the plan; he can't test squads further now, and wants us to build on (squad trouble gets a branch of its own later).
+Done (tried in the real programs on one computer; four directories in tests):
+- A network has an identity (key of who began it) and a signed line of its directories (`accounts::network`, `accounts::desk::cluster`). Pointing to any
+  one of it is enough; the wish to stand in the line goes from one to the next until it reaches the first one, who writes the line.
+- Two networks don't link. One that is alone in its own gives it up for the one its owner points to; if both point, the older one stays.
+- "Point it to an existing directory" comes first, in Directory Host and `start.sh`; else a test network, which can be thrown away.
+- Safety light: Directory Host, `status.txt`, and the game under each directory.
+- Directories from before begin a test network by themselves, or take that of the one they point to.
+
+SPEAKS 9, list of zones (`net::directory`) 2, PROTOCOL still 20: directories, Zone Host and games all need this build.
+Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking over, to the end of the line, names final at once).
+
+## 2026-12-29 — One network, step 2: who leads
+
+- `accounts::network`: the line has entries for "leads now", "away for too long" and the waiting time;
+  `beside` compares two lines. `desk::cluster`: pulses, taking over, giving way, names asked of the leader
+  (far messages 8 to 11), "Orders" of an owner in a test network ([Let this one lead], [After 1 minute]; Linux
+  `lead`, `wait 1`). SPEAKS 10 between directories, list of zones 3.
+- Tried with the real programs: the first one killed, the Linux one led after a minute; back, it stood second.
+
+## 2026-12-29 — One network, steps 3 and 4
+
+- `desk::watch`: the leader's signed sum every minute (`far::Body::Sum`, 12), proofs (13), who leaves things out.
+  Each minute is signed once, also after a restart or with a folder put back (`signed.txt`).
+- `directory::copies`: folder `copies`, seven days and four weeks; [Copies...] in Directory Host, "go back to DATE" on Linux.
+- `Account::get_code`: a pilot code for older pilots, with the password they have.
+- Questions in our windows may have several rows of answers (`look::panel::question`).
+
+## 2026-12-29 — One network, step 5: nobody reads along
+
+- `talk::{Said, Up::Mates, Up::Stories, Up::Squad, Down::Mates}`: a game asks who of a squad is online, checks it in their stories, and
+  locks the line for their computers. Channels: only marks and locked text leave the game.
+- Next: he and his friend test all five steps (`docs/NETWORK-TEST-GUIDE.md`); then which directory is the real genesis.
+
+## 2026-12-29 — First link of two real directories: "but for 1"
+
+- A pilot whose last change only one directory takes (a request that waits 7 days, or changes in two places) made Safety stay red. Now
+  `Mate::there` says that both have all pilots; the log names the pilot and the reason (`Mate::notes`).
+- One side looked busy for two minutes: it waited for heaps the other tells only when it hears our sums (`Mate::hear`, sums).
+- Pilots page: two with one name are both listed.
+
+## 2026-12-29 — "Directory Database Host" (owner)
+
+- New name in every text; the program is `subspace-eternal-directory-database` (was `-directory-host`), its logs `directory-database-...`.
+  Settings and pilots stay where they are. The crate is still `directoryhost`, and older notes say "Directory Host".
+- A computer that slept (or whose clock was set) listens anew before it thinks that the leader is gone (`cluster::ASLEEP`).
+
+## 2026-12-29 — Directory Database Host asks one thing
+
+- He had expected only the address of an existing directory, as agreed on 2026-12-28. Now `App::first_page`: the address, [Connect], and it starts,
+  copies all and stands in the line. Then `simple_page`: how it is, name, start and shut down. All else is behind [Advanced...] (tabs as before),
+  the powers for testing under a heading of their own.
+- Fixed: the dates of [Copies...] couldn't be pressed.
+
+## 2026-12-29 — Standing in, and 7 days (owner)
+
+- 15 minutes "could just be the duration of the power outage". Now the next one only stands in after 15 minutes and the line stays; it leads for good
+  after 7 days without a sign of life. `accounts::network::{WAIT, STAY}`, `desk::cluster::{acting, is_better}`, `desk::watch` (`life.bin`: who was heard when,
+  vouched by others). SPEAKS 11: directories, Zone Host and games all need this build.
+- Buttons for tests, from any directory of the line: [Let the next one lead], [Short times], [Power cut], [Gone for good], [Catastrophe...] (`cluster::Order`; on Linux
+  "short times", "real times", "power cut", "gone for good", "catastrophe"). Who is gone for good leaves the line after 30 days; with short times after 9 minutes.
+  While it plays dead, only its pilot database is silent: its list of zones
+  still answers.
+- Fault found by the tests: a takeover was judged by the waiting time of now, not by that of then.
+- Tried with the real programs, a Linux genesis and the window: all three.
+
+## 2026-12-29, evening — The opening screen always asks for the address (owner)
+
+- He had begun genesis anew on Linux; his PC stood in the old network and refused the new one ("scrambling things up"). His wish: type the address on the
+  opening screen, as at the first time, and it connects and backs up.
+- Directory Database Host: whenever it doesn't run, the opening screen is the one question, with the address of the last time in it
+  (`App::first_page`, `asks_address`). While it runs: "Backs up with: ADDRESS [Change]". If that directory is in another network, one question
+  (`Ask::Over`): [Yes] puts the pilots here aside and joins.
+- Fixed: "Leads" was cut off at the edge (`Shown::who_leads` has two parts now).
+- Builds: only Windows and the Linux directory (CLAUDE.md).
+- His first test between two real machines: linked, 4 pilots at both, second in line within a minute.
+
+## 2026-12-29, night — Zone Host when a directory is gone (owner's sketch)
+
+- He saw "not listed" while genesis was off. Zones were in the lists of the other directories of the network already (`Listing::also`), but it wasn't
+  shown. Now: one line for each directory typed. If it doesn't answer, the one that has the zone takes its place on the screen, below it "in place of ...,
+  which is away"; meanwhile "cluster still healthy, re-directing to next in line...". Away for 7 days: replaced for good and kept (`Listing::replace`).
+- Only directories that another one could call back from outside are told to zones and games. A PC behind a router without port 7700 is a backup only.
+
+## 2026-12-29, night — "Another pilot has that number here"
+
+- He made a pilot at his PC's directory while genesis was off. The first pilot of a computer takes the number the computer had (`player.key`);
+  `first_key` only looked for that number among pilots of the same directory's group, so the second one got it again. Now any pilot counts, and
+  `pilot::make` takes a new number if the directory knows it. The directory looks at the number before it keeps the name.
+
+## 2026-12-29, night — "release NAME" (owner)
+
+- His friend was "Altec~2": the old Altec, deleted from his computer, kept the name in every new test network. In a test network an owner writes
+  "release Altec" to `directories.txt`: the pilot who has the name first doesn't count for it any more (`What::Release`, `People::released`); directories
+  have it from their line, zones are told (`Down::Released`). A real network has no such thing.
+
+## 2026-12-29, 19:08 — Tested by the owner between two real machines
+
+- Power cut, gone for good and catastrophe: as expected. Then a real one: he deleted genesis' `data` folder; set up anew with the PC's address, it was
+  called by the PC, had all 4 pilots within a minute and stood in the line again. "release Altec" worked: his friend has his name back.
+- He updated into a fresh folder twice (then `start.sh` asks its questions). Idea: `start.sh` could look for an older folder's `data`.
+- Still to be tested: a pilot made while genesis is off (fixed, build of run 52660820721); Zone Host going over to the PC (needs port 7700 let through).

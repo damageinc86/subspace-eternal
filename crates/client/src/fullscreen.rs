@@ -25,20 +25,11 @@ mod imp {
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::HiDpi::{
-        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumThreadWindows, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
         IsZoomed, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, HWND_TOP,
         SWP_FRAMECHANGED, SW_RESTORE, WS_POPUP, WS_VISIBLE,
     };
-
-    /// Before the window exists: window sizes and the mouse in real screen
-    /// pixels (see the top of this file).
-    pub fn dpi_aware() -> bool {
-        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 }
-    }
 
     /// A normal window whose inside (the picture) is `r` pixels, centred
     /// in the screen's work area; shrunk to the largest preset that fits
@@ -211,10 +202,6 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn dpi_aware() -> bool {
-        false
-    }
-
     pub fn resize(r: crate::options::Resolution) -> crate::options::Resolution {
         macroquad::miniquad::window::set_window_size(r.0, r.1);
         r
@@ -237,12 +224,6 @@ pub fn set(on: bool) {
 /// Switch "Fullscreen windowed" on or off.
 pub fn fill(on: bool) {
     imp::fill(on);
-}
-
-/// Window sizes in real screen pixels (Windows display scaling); call
-/// before the window is made. Whether it took.
-pub fn dpi_aware() -> bool {
-    imp::dpi_aware()
 }
 
 /// Make the window's inside `r` pixels (smaller if the screen is too

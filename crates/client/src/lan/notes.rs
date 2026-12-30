@@ -66,7 +66,7 @@ fn read(line: &str) -> Option<Held> {
 impl Notes {
     pub fn load(dir: &Path) -> Notes {
         let path = dir.join("seen").join("notes.txt");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let text = net::veil::read_text(&path, Default::default()).unwrap_or_default();
         // (Whether they are real is looked at when one is used.)
         let all = text.lines().filter_map(read);
         Notes {
@@ -100,7 +100,7 @@ impl Notes {
         let new = self
             .path
             .with_extension(format!("{}.new", std::process::id()));
-        std::fs::write(&new, t)?;
+        std::fs::write(&new, net::veil::hide(Default::default(), t.as_bytes())?)?;
         std::fs::rename(&new, &self.path)
     }
 
@@ -224,7 +224,7 @@ pub mod tests {
         }
         assert_eq!(all.all.len(), 1 + MOST_HEARSAY);
         all.save().unwrap();
-        let mut text = std::fs::read_to_string(d.join("seen/notes.txt")).unwrap();
+        let mut text = net::veil::read_text(&d.join("seen/notes.txt"), Default::default()).unwrap();
         text += "rubbish\n";
         std::fs::write(d.join("seen/notes.txt"), text).unwrap();
         let back = Notes::load(&d);

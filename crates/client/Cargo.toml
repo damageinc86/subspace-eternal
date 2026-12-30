@@ -15,17 +15,23 @@ bots = { path = "../bots" }
 modes = { path = "../modes" }
 net = { path = "../net" }
 server = { path = "../server" }
+zones = { path = "../zones" }
+accounts = { path = "../accounts" }
+look = { path = "../look" }
 macroquad = { version = "0.4", default-features = false, features = ["audio"] }
 miniz_oxide = "0.8"
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 gilrs = "0.11"
 
+[dev-dependencies]
+directory = { path = "../directory" }
+zones = { path = "../zones", features = ["testing"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Threading",
-    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }

@@ -106,6 +106,15 @@ impl Acceptor for MemAcceptor {
 }
 
 impl MemLink {
+    /// `alone`: it can't get lost, but neither waits for others.
+    fn put_alone(&mut self, event: LinkEvent) {
+        let s = &mut *self.net.lock().unwrap();
+        let lost = s.rng.below(100) < s.loss;
+        let again = if lost { 2 * s.delay + 2 } else { 0 };
+        let due = s.now + s.delay + s.rng.below(s.jitter + 1) + again;
+        s.ways[self.out].loose.push(Flight { due, event });
+    }
+
     fn put(&mut self, reliable: bool, event: LinkEvent) {
         let s = &mut *self.net.lock().unwrap();
         let lost = s.rng.below(100) < s.loss;
@@ -130,6 +139,12 @@ impl Link for MemLink {
     fn send(&mut self, reliable: bool, data: Vec<u8>) {
         if !self.done {
             self.put(reliable, LinkEvent::Message(data));
+        }
+    }
+
+    fn send_alone(&mut self, data: Vec<u8>) {
+        if !self.done {
+            self.put_alone(LinkEvent::Message(data));
         }
     }
 
@@ -209,6 +224,23 @@ mod tests {
         assert_eq!(sure, (0..100).collect::<Vec<u8>>());
         assert!((60..95).contains(&loose.len()), "{}", loose.len());
         assert!(!loose.is_sorted(), "some overtake others");
+    }
+
+    #[test]
+    fn alone_none_is_lost_and_none_waits() {
+        let net = Net::new(3, 5, 20, 0);
+        let (mut a, mut b) = net.pair();
+        let mut got = Vec::new();
+        for i in 0..300 {
+            if i < 200 {
+                a.send_alone(vec![i as u8]);
+            }
+            net.advance();
+            got.extend(drain(&mut b).into_iter().map(|v| (v, i - i32::from(v))));
+        }
+        assert_eq!(got.len(), 200);
+        let in_time = got.iter().filter(|g| g.1 <= 5).count();
+        assert!((140..185).contains(&in_time), "{in_time}");
     }
 
     #[test]

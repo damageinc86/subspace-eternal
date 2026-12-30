@@ -5,41 +5,44 @@
 //! [`Lan`] holds all of it for the main loop, which only shows windows and
 //! passes on what was chosen.
 
+pub mod bots_window;
 mod copies;
 pub mod dialog;
 mod download;
-pub mod files;
-pub mod host;
+pub mod export;
 mod notes;
-mod orders;
+mod online;
+pub mod pilots;
 mod place;
 pub mod profile;
-mod recorder;
 pub mod session;
-#[cfg(test)]
-mod testzone;
-mod wire;
 pub mod witness;
-pub mod zone;
+
+#[cfg(test)]
+use zones::lan::testzone;
+pub use zones::lan::{files, host, orders, wire, zone, BUILT_IN};
 
 use crate::freeze_log::event;
 use crate::hangar::panels::{Lists, Row};
-use dialog::{Answer, Dialog, Then};
+use dialog::{Answer, Dialog, Then, Way};
 use download::Download;
 use net::cert::{short, Identity};
 use net::discovery::{Finder, Notice, Responder};
 use net::link::{Link, LinkEvent};
 use net::msg::{FileInfo, ToClient, ToServer, Who, PROTOCOL};
 use net::player::Key;
-use net::quic::Target;
+use net::quic::{Reach, Target};
 use place::From;
 use profile::Profile;
 use server::{About, Beacon, Book};
 use session::{Session, Welcome};
 use sim::settings::ShipKind;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -51,9 +54,6 @@ const GROUP: &str = "copies";
 const SCORES: &str = "scores";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Zones that need no download: (key, name).
-pub const BUILT_IN: [(&str, &str); 2] = [("svs", "SVS"), ("trench", "Trench Wars")];
 
 /// A number nobody else has (the system seeds these for us).
 fn random() -> u64 {
@@ -71,11 +71,14 @@ struct Deployed {
     book: Option<Arc<Book>>,
 }
 
-/// What a line of the Local VS. window does.
+/// What a line of the Local VS. or the Online Zones window does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {
-    /// `bool`: our own beacon.
-    Join(Target, net::cert::Fingerprint, bool),
+    /// One more directory; what its buttons do with that one.
+    AddDirectory,
+    Directory(usize),
+    Pilot,
+    Join(Target, net::cert::Fingerprint, Way),
     Address,
     Name,
     Nothing,
@@ -93,6 +96,8 @@ enum Stage {
     Looking(Option<(String, String, u16)>, Vec<FileInfo>),
     /// Which of the files are on this computer already?
     Checking(From, Vec<FileInfo>, JoinHandle<Vec<Option<Vec<u8>>>>),
+    /// May they come? (Public zones, before anything is downloaded.)
+    Asking(From, Download),
     Getting(From, Download),
     /// Files go into the folders, and the zone is made ready.
     Placing(PlacingThread),
@@ -109,12 +114,22 @@ struct Joining {
     ship: ShipKind,
     /// Our own beacon.
     own: bool,
+    /// Found on this home's network, so it may know our LAN key.
+    home: bool,
+    /// The answer to whether its files may come.
+    agreed: Option<bool>,
+    /// The same once more, after a question.
+    again: Then,
 }
 
 /// So long the beacon has for our last page when we leave.
 const GOODBYE: std::time::Duration = std::time::Duration::from_millis(400);
 
-const UNREADABLE: &str = "The beacon answered something this game can't read.";
+/// What belongs to online play is kept apart in this folder.
+const ONLINE: &str = "online";
+const GUEST: &str = "guest.key";
+
+const UNREADABLE: &str = "The zone answered something this game can't read.";
 
 /// A downloaded zone goes into the folders below `base`, and is made ready.
 /// Also lines for the chat.
@@ -155,24 +170,6 @@ fn put_in_place(base: &Path, from: &From, d: Download) -> Result<(Zone, Vec<Stri
     Ok((zone, said))
 }
 
-/// Where the game keeps what belongs to the player, not to one copy of the
-/// game (owner, 2026-12-24): his key, name and his zones' scores live on when
-/// a new version is unpacked in a new folder. SSR_DATA_DIR (developer option)
-/// names another place, for two games on one computer.
-fn data_dir(base: &Path) -> PathBuf {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-    if let Some(d) = var("SSR_DATA_DIR") {
-        return d.into();
-    }
-    if let Some(d) = var("APPDATA") {
-        return Path::new(&d).join("Subspace Eternal");
-    }
-    match var("HOME") {
-        Some(d) => Path::new(&d).join(".local/share/subspace-eternal"),
-        None => base.join("lan"),
-    }
-}
-
 /// The first time, what earlier versions kept beside the game moves in.
 fn move_in(old: &Path, dir: &Path) {
     let files = ["player.txt", "server.cert", "server.key"];
@@ -185,6 +182,11 @@ fn move_in(old: &Path, dir: &Path) {
     }
 }
 
+/// How often we look whether somebody wants one of our pilots.
+const PILOT_NEWS: std::time::Duration = std::time::Duration::from_secs(3600);
+/// The same while the database has to hear of something.
+const PILOT_MUST: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A line of the "Reset zone scores" window.
 struct Kept {
     path: PathBuf,
@@ -193,10 +195,29 @@ struct Kept {
 
 pub struct Lan {
     base: PathBuf,
-    /// [`data_dir`].
+    /// [`zones::hosted::data_dir`].
     dir: PathBuf,
     /// Who we are to the hosts' score books.
     key: Option<Key>,
+    /// The pilot we are in the zone we're in, or on the way to.
+    account: Option<accounts::pilot::Account>,
+    /// Books of zones he wants to play in without one.
+    without: HashSet<net::player::Id>,
+    /// We play without the pilot this computer has, and with another key
+    /// than his: or the zone would know us all the same.
+    guest: bool,
+    /// Names of the pilots on this computer, for the list.
+    pilots: Vec<String>,
+    /// Looks for requests about them.
+    news: Option<JoinHandle<pilots::News>>,
+    news_at: Option<Instant>,
+    news_wait: std::time::Duration,
+    /// The pilot we are in the zone we're in.
+    flown: Option<(net::player::Id, net::player::Id)>,
+    /// The book of pilots the zone we're in uses.
+    zone_book: Option<net::player::Id>,
+    /// Those he was told of.
+    told: HashSet<[u8; 32]>,
     /// Books open in this game, also those of beacons still closing.
     books: Vec<(PathBuf, std::sync::Weak<Book>)>,
     /// The books there are, as last looked up and shown.
@@ -219,14 +240,20 @@ pub struct Lan {
     closing: Vec<JoinHandle<()>>,
     /// Yes was the answer to quitting.
     quit_agreed: bool,
+    /// The zone being exported.
+    export: Option<export::Export>,
     /// The dialog has just opened: letters typed before aren't meant for it.
     fresh: bool,
     finder: Option<Finder>,
     joining: Option<Joining>,
     /// The zone we're in, or on the way to.
     zone: Option<Arc<Zone>>,
+    zone_name: String,
     /// Whose beacon that is.
     host_of: String,
+    /// It is no home LAN game: another key, and records of their own (LAN
+    /// history never goes online; owner, 2026-12-24).
+    online: bool,
     /// For the chat, once inside.
     said: Vec<String>,
     /// Files still being put in place for a zone we no longer wait for.
@@ -239,6 +266,11 @@ pub struct Lan {
     pub dialog: Option<Dialog>,
     /// What Local VS.'s lines do, as last shown.
     picks: Vec<Pick>,
+    /// The same of Online Zones.
+    online_picks: Vec<Pick>,
+    directories: online::Online,
+    /// The zones as the menu bar's list has them.
+    in_menu: Vec<online::Found>,
     own_crates: Vec<String>,
     started: Instant,
 }
@@ -250,6 +282,8 @@ pub enum Next {
     Fly,
     /// Show the list of deployed beacons.
     Beacons,
+    /// Export beacon: which own bot sets go along?
+    ExportSets,
     Quit,
 }
 
@@ -274,40 +308,51 @@ fn copied(dir: &Path, path: &Path) -> Option<(String, Vec<server::chain::Chain>)
     Some((title, copies::chains(&g.files)))
 }
 
-/// "192.168.1.20", "192.168.1.20:7650" or a computer's name.
+/// Whether an address is of a home's own network (or this computer): a
+/// server there may know who we are in LAN games.
+fn is_home(to: &Target) -> bool {
+    match to {
+        Target::At(a) => net::quic::is_home(a.ip()),
+        // A computer's name in the house has no dots.
+        Target::Name(n, _) => !n.contains('.') || n.to_ascii_lowercase().ends_with(".local"),
+    }
+}
+
+fn pilot_names(dir: &Path) -> Vec<String> {
+    let all = accounts::pilot::Account::all(&dir.join(ONLINE));
+    all.into_iter().map(|a| a.name).collect()
+}
+
+/// What was typed, for a zone.
 fn read_address(text: &str) -> Result<Target, String> {
-    let t = text.trim();
-    let bad =
-        || format!("\"{t}\" isn't an address. It looks like 192.168.1.20 or 192.168.1.20:7650.");
-    if t.is_empty() {
-        return Err(bad());
-    }
-    if let Ok(a) = t.parse::<SocketAddrV4>() {
-        return Ok(Target::At(a.into()));
-    }
-    if let Ok(a) = t.parse::<Ipv4Addr>() {
-        return Ok(Target::At((a, server::FIRST_PORT).into()));
-    }
-    let (name, port) = match t.rsplit_once(':') {
-        Some((n, p)) => (n, p.parse().map_err(|_| bad())?),
-        None => (t, server::FIRST_PORT),
-    };
-    // An address with something missing or mistyped isn't a name.
-    if !name.contains(|c: char| c.is_ascii_alphabetic()) {
-        return Err(bad());
-    }
-    Ok(Target::Name(name.to_owned(), port))
+    Target::read(text, server::FIRST_PORT)
 }
 
 impl Lan {
     pub fn new(base: &Path) -> Lan {
-        let dir = data_dir(base);
+        let dir = zones::hosted::data_dir().unwrap_or_else(|| base.join("lan"));
         move_in(&base.join("lan"), &dir);
         Lan::with_dir(base, dir)
     }
 
     fn with_dir(base: &Path, dir: PathBuf) -> Lan {
         Lan {
+            directories: {
+                let mut o = online::Online::new(&dir.join(ONLINE));
+                o.also(&pilots::places(&dir.join(ONLINE)));
+                o
+            },
+            in_menu: Vec::new(),
+            pilots: pilot_names(&dir),
+            account: None,
+            without: HashSet::new(),
+            guest: false,
+            news: None,
+            news_at: None,
+            news_wait: PILOT_NEWS,
+            flown: None,
+            zone_book: None,
+            told: HashSet::new(),
             key: None,
             books: Vec::new(),
             kept: Vec::new(),
@@ -325,12 +370,15 @@ impl Lan {
             hidden: false,
             address: None,
             closing: Vec::new(),
+            export: None,
             quit_agreed: false,
             fresh: true,
             finder: None,
             joining: None,
             zone: None,
             host_of: String::new(),
+            online: false,
+            zone_name: String::new(),
             said: Vec::new(),
             placing: Vec::new(),
             new_files: false,
@@ -338,6 +386,7 @@ impl Lan {
             checking: None,
             dialog: None,
             picks: Vec::new(),
+            online_picks: Vec::new(),
             own_crates: Vec::new(),
             started: Instant::now(),
         }
@@ -346,7 +395,7 @@ impl Lan {
     /// Developer options (screenshots, and two games on one computer):
     /// SSR_LAN_NAME=<name>, SSR_LAN_DEPLOY=<zone key>, SSR_LAN_JOIN=<address>,
     /// SSR_LAN_SPOT=x,y (start on that tile),
-    /// SSR_LAN=name|address|firewall|quit|note (a dialog).
+    /// SSR_LAN=name|address|firewall|quit|note|pilot (a dialog).
     pub fn dev_start(&mut self, ship: ShipKind) -> Option<Next> {
         let var = |k: &str| std::env::var(k).ok();
         if let Some(n) = var("SSR_LAN_NAME") {
@@ -356,18 +405,22 @@ impl Lan {
         if let Some(key) = var("SSR_LAN_DEPLOY") {
             self.go(Then::Deploy(key));
         }
+        if var("SSR_LAN").as_deref() == Some("pilot") {
+            self.open_pilots(pilots::View::All);
+        }
         self.dialog = match var("SSR_LAN").as_deref() {
             Some("name") => Some(Dialog::name("Dave", Then::Nothing)),
             Some("address") => Some(Dialog::address()),
             Some("firewall") => Some(Dialog::firewall(Then::Nothing)),
             Some("quit") => Some(Dialog::Quit { inside: 2 }),
-            Some("note") => Some(Dialog::note("Local VS.", server::SHUT_DOWN)),
+            Some("note") => Some(self.zone_says(server::SHUT_DOWN)),
             _ => self.dialog.take(),
         };
         let to = read_address(&var("SSR_LAN_JOIN")?).ok()?;
         // With SSR_LAN_DEPLOY it is our own beacon: we are its host.
         let own = !self.beacons.is_empty();
-        self.go(Then::Join(to, None, own, ship))
+        let way = if own { Way::Own } else { Way::Typed };
+        self.go(Then::Join(to, None, way, ship))
     }
 
     /// This computer's clock, in hundredths of a second.
@@ -421,6 +474,7 @@ impl Lan {
             }
         }
         self.publish();
+        self.watch_pilots();
         match (looking, &mut self.finder) {
             (true, Some(f)) => {
                 let before = f.found().len();
@@ -499,8 +553,11 @@ impl Lan {
             if n.protocol == PROTOCOL {
                 text += &format!("  {} ms", f.ping);
                 local.push(Row::on(text));
-                self.picks
-                    .push(Pick::Join(f.address.into(), n.fingerprint, own));
+                self.picks.push(Pick::Join(
+                    f.address.into(),
+                    n.fingerprint,
+                    if own { Way::Own } else { Way::Lan },
+                ));
             } else {
                 local.push(Row::off(format!(
                     "{text}  Different version: {}",
@@ -524,7 +581,8 @@ impl Lan {
         }));
         self.picks.push(Pick::Name);
 
-        let deploy = (self.own_crates.iter())
+        let online = self.online_rows();
+        let deploy: Vec<Row> = (self.own_crates.iter())
             .map(|n| Row::on(n.clone()))
             .chain((BUILT_IN.iter()).map(|(_, n)| Row::on(format!("{n}  (built in)"))))
             .collect();
@@ -595,11 +653,148 @@ impl Lan {
             .collect();
         Lists {
             local,
+            online,
+            export: deploy.clone(),
+            export_sets: self.export_rows(),
             deploy,
             beacons,
             scores: self.kept_rows.clone(),
             beacons_note: note.iter().map(|s| (*s).to_owned()).collect(),
         }
+    }
+
+    /// The lines of Online Zones: the zones, then the directories.
+    fn online_rows(&mut self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let picks = &mut self.online_picks;
+        picks.clear();
+        let zones = self.directories.zones();
+        let directories = self.directories.directories();
+        for z in &zones {
+            let c = &z.card;
+            let count = format!("{}/{}", c.players, c.most);
+            let mut about: String = c.description.chars().take(36).collect();
+            if c.protocol != PROTOCOL {
+                about = format!("Different version: {}", c.version);
+            }
+            let ping = match z.ping {
+                Some(ms) => format!("{ms} ms"),
+                None => String::new(),
+            };
+            let text = format!("{:<32} {count:>7} {ping:>7}  {about}", c.name);
+            if c.protocol == PROTOCOL {
+                rows.push(Row::on(text.trim_end().into()));
+                picks.push(Pick::Join(
+                    z.target.clone(),
+                    z.fingerprint,
+                    Way::Online(z.reach),
+                ));
+            } else {
+                rows.push(Row::off(text));
+                picks.push(Pick::Nothing);
+            }
+        }
+        if zones.is_empty() {
+            rows.push(Row::off(if directories.is_empty() {
+                "No directory yet. A directory lists zones: ask for the address of one.".into()
+            } else if directories.iter().any(|d| d.state == Ok(false)) {
+                "Looking for zones...".into()
+            } else {
+                "No zone is online there now.".into()
+            }));
+            picks.push(Pick::Nothing);
+        }
+        let first = directories.iter().find_map(|d| d.health).map(|h| h.network);
+        for (i, d) in directories.into_iter().enumerate() {
+            let network = d.health.map(|h| {
+                let kind = if h.test { "Test network" } else { "Network" };
+                let other = match first == Some(h.network) {
+                    true => "",
+                    false => ". ANOTHER ONE than above: other pilots, other squads",
+                };
+                let name = accounts::network::short(&h.network);
+                format!("    {kind} {name}: {}{other}", h.text())
+            });
+            let state = match d.state {
+                Ok(true) if d.zones == 1 => "1 zone".into(),
+                Ok(true) => format!("{} zones", d.zones),
+                Ok(false) => "asking...".into(),
+                Err(e) => e,
+            };
+            let name = if d.name.is_empty() {
+                d.address
+            } else {
+                format!("{} ({})", d.name, d.address)
+            };
+            let mut row = Row::on(format!("Directory {name}: {state}"));
+            row.buttons = vec!["[Remove]"];
+            if d.changed {
+                row.buttons.push("[Use the new one]");
+            }
+            rows.push(row);
+            picks.push(Pick::Directory(i));
+            if let Some(t) = network {
+                rows.push(Row::off(t));
+                picks.push(Pick::Nothing);
+            }
+        }
+        rows.push(Row::on(if self.pilots.is_empty() {
+            "Your pilot...  (your own name and record in online zones)".into()
+        } else {
+            format!("Your pilot: {}...", self.pilots.join(", "))
+        }));
+        picks.push(Pick::Pilot);
+        rows.push(Row::on("Add a directory...".into()));
+        picks.push(Pick::AddDirectory);
+        rows.push(Row::on("Enter a zone's address...".into()));
+        picks.push(Pick::Address);
+        rows
+    }
+
+    /// The same zones for the menu bar's Zones list.
+    pub fn list_online(&mut self) -> Vec<crate::ui::OnlineEntry> {
+        self.in_menu = self.directories.zones();
+        (self.in_menu.iter())
+            .map(|z| crate::ui::OnlineEntry {
+                id: z.fingerprint,
+                name: z.card.name.clone(),
+                ping: z.ping.map_or(String::new(), |p| p.to_string()),
+                players: z.card.players.to_string(),
+                on: z.card.protocol == PROTOCOL,
+            })
+            .collect()
+    }
+
+    /// Zone `i` of that list was chosen, flying `ship`.
+    pub fn enter_online(&mut self, i: usize, ship: ShipKind) -> Option<Next> {
+        let z = self.in_menu.get(i)?;
+        let to = Pick::Join(z.target.clone(), z.fingerprint, Way::Online(z.reach));
+        self.choose(to, ship)
+    }
+
+    /// Every frame. `open`: Online Zones is.
+    pub fn look_online(&mut self, open: bool) {
+        if open {
+            self.directories.tick();
+        } else {
+            self.directories.rest();
+        }
+    }
+
+    /// A line of Online Zones was chosen, flying `ship`.
+    pub fn choose_online(&mut self, line: usize, ship: ShipKind) -> Option<Next> {
+        // (Second buttons count on after the lines.)
+        let n = self.online_picks.len().max(1);
+        let p = self.online_picks.get(line % n)?.clone();
+        if let Pick::Directory(i) = p {
+            let d = self.directories.directories().into_iter().nth(i)?;
+            self.dialog = Some(Dialog::AboutDirectory {
+                address: d.address,
+                trust: line >= n,
+            });
+            return None;
+        }
+        self.choose(p, ship)
     }
 
     /// The books there are, looked up now and then.
@@ -795,13 +990,7 @@ impl Lan {
     /// The book of the zone with this number: the one open already, if any.
     fn book(&mut self, number: &str, zone: &str) -> Result<Arc<Book>, String> {
         // A crate may come from anywhere: only a plain name becomes a file's.
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        let name = if number.len() <= 64 && !number.is_empty() && number.chars().all(plain) {
-            number.to_lowercase()
-        } else {
-            let sha = net::cert::sha256(number.as_bytes());
-            sha[..16].iter().map(|b| format!("{b:02x}")).collect()
-        };
+        let name = zones::hosted::file_of(number);
         let path = self.dir.join(SCORES).join(format!("{name}.{SCORES}"));
         self.open_book(path, zone)
     }
@@ -928,8 +1117,23 @@ impl Lan {
 
     /// A line of Local VS. was chosen, flying `ship`.
     pub fn choose_local(&mut self, line: usize, ship: ShipKind) -> Option<Next> {
-        match self.picks.get(line)?.clone() {
+        let p = self.picks.get(line)?.clone();
+        self.choose(p, ship)
+    }
+
+    fn choose(&mut self, p: Pick, ship: ShipKind) -> Option<Next> {
+        match p {
             Pick::Nothing => None,
+            Pick::Pilot => {
+                self.open_pilots(pilots::View::All);
+                None
+            }
+            Pick::AddDirectory => {
+                self.dialog = Some(Dialog::directory());
+                None
+            }
+            // (Its buttons: [`Lan::choose_online`].)
+            Pick::Directory(_) => None,
             Pick::Name => {
                 self.dialog = Some(Dialog::name(&self.profile.name, Then::Nothing));
                 None
@@ -938,8 +1142,111 @@ impl Lan {
                 self.dialog = Some(Dialog::address());
                 None
             }
-            Pick::Join(to, print, own) => {
-                self.ask_name_then(Then::Join(to, Some(print), own, ship))
+            Pick::Join(to, print, way) => {
+                self.ask_name_then(Then::Join(to, Some(print), way, ship))
+            }
+        }
+    }
+
+    /// Which pilot we play as online, and where.
+    pub fn flown(&self) -> Option<crate::chats::Flown> {
+        let s = self.session.as_ref().filter(|s| s.welcome.pilot)?;
+        let who = self.flown.filter(|_| self.online)?;
+        Some(crate::chats::Flown {
+            folder: self.dir.join(ONLINE),
+            directories: self.directories.addresses(),
+            who,
+            zone: s.zone_id(),
+        })
+    }
+
+    /// Where records of all zones are asked for.
+    pub fn world(&self) -> crate::world_records::Directories {
+        crate::world_records::Directories {
+            folder: self.dir.join(ONLINE),
+            addresses: self.directories.addresses(),
+        }
+    }
+
+    /// Names of our own pilots.
+    pub fn own_pilots(&self) -> Vec<String> {
+        let all = accounts::pilot::Account::all(&self.dir.join(ONLINE));
+        all.into_iter().map(|a| a.name).collect()
+    }
+
+    /// Why we have no chats, if [`Lan::flown`] is nobody.
+    pub fn no_chats(&self) -> crate::chats::window::Missing {
+        use crate::chats::window::Missing;
+        match &self.session {
+            Some(s) if self.online && s.welcome.name.starts_with('^') => Missing::Pilot,
+            Some(_) if self.online => Missing::Database,
+            _ => Missing::Online,
+        }
+    }
+
+    /// The zones online now, as [`Lan::enter_online`] counts them.
+    pub fn online_names(&mut self) -> Vec<String> {
+        self.list_online().into_iter().map(|z| z.name).collect()
+    }
+
+    /// The window about our pilots.
+    pub fn open_pilots(&mut self, view: pilots::View) {
+        let dirs = self.directories.addresses();
+        let mut w = pilots::Window::new(&self.dir.join(ONLINE), dirs, &self.profile.name, view);
+        if let Some(s) = self.session.as_ref().filter(|_| self.online) {
+            let id = self.flown.filter(|_| s.welcome.pilot);
+            let book = id.map(|w| w.0).or(self.zone_book);
+            w.playing = book.map(|b| (b, id.map(|w| w.1), s.welcome.name.clone()));
+        }
+        self.dialog = Some(Dialog::Pilot(dialog::PilotWindow(Rc::new(RefCell::new(w)))));
+    }
+
+    /// Now, not in an hour.
+    pub fn look_for_news(&mut self) {
+        self.news_at = None;
+    }
+
+    /// Every frame: does anybody else want one of our pilots? `now`: he may
+    /// be told.
+    fn watch_pilots(&mut self) {
+        // What a zone told of him.
+        let asks = self.session.as_mut().and_then(|s| s.pilot_asks.take());
+        if let (Some(b), Some(w)) = (asks, self.flown) {
+            if pilots::heard(&self.dir.join(ONLINE), w, &b) {
+                self.news_at = None;
+            }
+        }
+        let due = self.news_at.is_none_or(|t| t.elapsed() >= self.news_wait);
+        if due && self.news.is_none() && !self.pilots.is_empty() {
+            self.news_at = Some(Instant::now());
+            let (dir, all) = (self.dir.join(ONLINE), self.directories.addresses());
+            self.news = Some(std::thread::spawn(move || pilots::news(&dir, &all)));
+        }
+        let busy = self.session.is_some() || self.joining.is_some() || self.dialog.is_some();
+        if busy || !self.news.as_ref().is_some_and(JoinHandle::is_finished) {
+            return;
+        }
+        let news = self.news.take().map(JoinHandle::join);
+        let Some(news) = news.and_then(Result::ok) else {
+            return;
+        };
+        self.directories.also(&news.places);
+        self.news_wait = if news.must { PILOT_MUST } else { PILOT_NEWS };
+        for (which, name, o) in news.asks {
+            if self.told.insert(o.ask) {
+                event("online: a request about a pilot of ours is open");
+                self.dialog = Some(Dialog::Asked {
+                    text: server::pilots::warning(&name, &o.deed, o.due)
+                        .split(" If this wasn't you")
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                        + " Was that you?",
+                    view: pilots::View::Stop(which, o.ask),
+                });
+                // (Others the next time.)
+                self.news_at = None;
+                return;
             }
         }
     }
@@ -976,20 +1283,65 @@ impl Lan {
                     }
                 }
             }
-            Then::Join(to, print, own, ship) => match self.join(to, print, own, ship) {
+            Then::Join(to, print, way, ship) => match self.join(to, print, way, ship) {
                 Ok(()) => Some(Next::Fly),
                 Err(e) => {
-                    self.dialog = Some(Dialog::note("Local VS.", &e));
+                    self.dialog = Some(self.zone_says(&e));
                     None
                 }
             },
         }
     }
 
+    /// What a zone, or the way to it, has to say, under the zone's name
+    /// (owner, 2026-12-28).
+    pub fn zone_says(&self, text: &str) -> Dialog {
+        let title = match &self.zone_name[..] {
+            "" => "Local VS.",
+            name => name,
+        };
+        Dialog::note(title, text)
+    }
+
     /// The dialog was answered.
     pub fn answered(&mut self, answer: Answer, ship: ShipKind) -> Option<Next> {
         let d = self.dialog.take()?;
         match (d, answer) {
+            (Dialog::Pilot(_), _) => {
+                self.pilots = pilot_names(&self.dir);
+                None
+            }
+            (Dialog::Asked { view, .. }, Answer::Yes) => {
+                self.open_pilots(view);
+                None
+            }
+            (Dialog::NoPilot { book, .. }, Answer::Yes) => {
+                let has = accounts::pilot::Account::all(&self.dir.join(ONLINE));
+                self.open_pilots(if !has.is_empty() {
+                    pilots::View::All
+                } else {
+                    pilots::View::Make(book)
+                });
+                None
+            }
+            (
+                Dialog::NoPilot {
+                    guests: true,
+                    book,
+                    then,
+                    ..
+                },
+                Answer::No,
+            ) => {
+                self.without.insert(book);
+                self.go(then)
+            }
+            (Dialog::Download { .. }, a) => {
+                if let Some(j) = &mut self.joining {
+                    j.agreed = Some(a == Answer::Yes);
+                }
+                None
+            }
             (_, Answer::No) => None,
             (Dialog::Name { text, then }, Answer::Yes) => {
                 let name = server::name::clean(&text);
@@ -1002,12 +1354,27 @@ impl Lan {
                 self.go(then)
             }
             (Dialog::Address { text }, Answer::Yes) => match read_address(&text) {
-                Ok(to) => self.ask_name_then(Then::Join(to, None, false, ship)),
+                Ok(to) => self.ask_name_then(Then::Join(to, None, Way::Typed, ship)),
                 Err(e) => {
                     self.dialog = Some(Dialog::note("Local VS.", &e));
                     None
                 }
             },
+            (Dialog::AboutDirectory { address, trust }, Answer::Yes) => {
+                if trust {
+                    self.directories.trust(&address);
+                } else {
+                    self.directories.remove(&address);
+                }
+                None
+            }
+            (Dialog::Directory { text }, Answer::Yes) => {
+                match self.directories.add(&text) {
+                    Ok(()) => event("online: a directory was added"),
+                    Err(e) => self.dialog = Some(Dialog::note("Online Zones", &e)),
+                }
+                None
+            }
             (Dialog::Firewall { then, .. }, Answer::Yes) => {
                 self.profile.firewall_told = true;
                 self.save_profile();
@@ -1028,6 +1395,14 @@ impl Lan {
                     event("lan: the host wants a player's copy of the records");
                     b.want_back(place, &from);
                 }
+                None
+            }
+            (Dialog::OverwriteBeacon, Answer::Yes) => {
+                self.export_now(true);
+                None
+            }
+            (Dialog::Exported { path }, Answer::Yes) => {
+                export::show_folder(&path);
                 None
             }
             (Dialog::Note { .. }, Answer::Yes) => None,
@@ -1076,6 +1451,7 @@ impl Lan {
             arenas: zone.arenas(),
             files: zone.files.clone(),
             version: VERSION.into(),
+            public: false,
         };
         let arenas = (0..about.arenas.len())
             .map(|i| -> server::Maker {
@@ -1163,10 +1539,11 @@ impl Lan {
         &mut self,
         to: Target,
         print: Option<net::cert::Fingerprint>,
-        own: bool,
+        way: Way,
         ship: ShipKind,
     ) -> Result<(), String> {
         self.leave();
+        let again = Then::Join(to.clone(), print, way, ship);
         event(format_args!(
             "lan: joining {to:?} as \"{}\"",
             self.profile.name
@@ -1175,11 +1552,24 @@ impl Lan {
             Target::At(a) => a.port(),
             Target::Name(_, p) => *p,
         };
-        let mut link: Box<dyn Link> = Box::new(net::quic::connect(to, print)?);
+        // (What a directory names is never home, whatever it says of itself.)
+        let (own, home, reach) = match way {
+            Way::Own => (true, true, Reach::Anywhere),
+            Way::Lan => (false, true, Reach::Anywhere),
+            Way::Typed => (false, is_home(&to), Reach::Anywhere),
+            Way::Online(reach) => (false, false, reach),
+        };
+        let mut link: Box<dyn Link> = Box::new(net::quic::connect_to(to, print, reach)?);
         // We have our own beacon's zone.
         let mine = self.beacons.iter().find(|d| d.beacon.port() == port);
         self.zone = mine.filter(|_| own).map(|d| d.zone.clone());
         let own = self.zone.is_some();
+        // (Until it says itself how it is called.)
+        self.zone_name = match (&self.zone, way) {
+            (Some(z), _) => z.name().to_owned(),
+            (None, Way::Online(_)) => "Online Zones".into(),
+            _ => String::new(),
+        };
         let stage = if own {
             Stage::Connecting
         } else {
@@ -1191,8 +1581,42 @@ impl Lan {
             Stage::Looking(None, Vec::new())
         };
         self.said.clear();
+        if own {
+            self.set_online(false);
+        }
+        self.joining = Some(Joining {
+            link,
+            stage,
+            ship,
+            own,
+            home,
+            agreed: None,
+            again,
+        });
+        Ok(())
+    }
+
+    /// Where who we are is kept, and what we remember, for the kind of zone
+    /// we're in.
+    fn folder(&self) -> PathBuf {
+        if self.online {
+            self.dir.join(ONLINE)
+        } else {
+            self.dir.clone()
+        }
+    }
+
+    fn set_online(&mut self, online: bool) {
+        self.account = None;
+        if std::mem::take(&mut self.guest) {
+            self.key = None;
+        }
+        if self.online != online {
+            self.online = online;
+            self.key = None;
+        }
         if self.key.is_none() {
-            match Key::load_or_make(&self.dir) {
+            match Key::load_or_make(&self.folder()) {
                 Ok(k) => self.key = Some(k),
                 Err(e) => {
                     event(format_args!("ERROR lan: playing without a record: {e}"));
@@ -1200,13 +1624,6 @@ impl Lan {
                 }
             }
         }
-        self.joining = Some(Joining {
-            link,
-            stage,
-            ship,
-            own,
-        });
-        Ok(())
     }
 
     /// `connection`: this connection's number, which our key proves us on.
@@ -1217,12 +1634,18 @@ impl Lan {
         ship: ShipKind,
         own: bool,
     ) -> ToServer {
-        let me = self.key.as_ref().zip(connection);
+        // (A pilot's key and pass go to public zones only.)
+        let pilot = self.account.as_ref().filter(|_| self.online && !own);
+        let key = pilot.map(|a| &a.key).or(self.key.as_ref());
+        let me = key.zip(connection);
         ToServer::Hello {
             protocol: PROTOCOL,
             version: VERSION.into(),
             arena,
-            who: Who::Guest(self.profile.name.clone()),
+            who: match pilot {
+                Some(a) => Who::Pass(a.pass().encode()),
+                None => Who::Guest(self.profile.name.clone()),
+            },
             ship: ship.index() as u8,
             // Only our own beacon learns our secret.
             host_secret: if own { self.secret } else { 0 },
@@ -1238,7 +1661,8 @@ impl Lan {
             return false;
         };
         event(format_args!("lan: to arena {arena}"));
-        let own = s.welcome.host;
+        // (An owner of a public zone is no host: our secret stays here.)
+        let own = s.welcome.host && !self.online;
         s.finish(GOODBYE);
         let mut link = s.into_link();
         let hello = self.hello(link.connection(), arena as u16, ship, own);
@@ -1248,8 +1672,24 @@ impl Lan {
             stage: Stage::Waiting,
             ship,
             own,
+            home: !self.online,
+            agreed: None,
+            again: Then::Nothing,
         });
         true
+    }
+
+    /// What we may do with the bots here, and which there are.
+    pub fn bots_here(&self, game: &crate::game::Game) -> (net::msg::BotRights, Vec<String>) {
+        match &self.session {
+            Some(s) if game.lan => (s.rights.clone(), s.bot_names(game)),
+            _ => Default::default(),
+        }
+    }
+
+    /// Whether the zone we're in is a public one.
+    pub fn is_online(&self) -> bool {
+        self.online
     }
 
     /// The join screen's line while a zone downloads.
@@ -1259,7 +1699,20 @@ impl Lan {
                 let (got, all) = d.progress();
                 Some(format!("Downloading zone: {}%", got * 100 / all.max(1)))
             }
+            Stage::Asking(..) => Some("Waiting for your answer".into()),
             Stage::Placing(_) => Some("Downloading zone: 100%".into()),
+            _ => None,
+        }
+    }
+
+    /// How far the download is, from 0 to 1.
+    pub fn downloaded(&self) -> Option<f32> {
+        match &self.joining.as_ref()?.stage {
+            Stage::Getting(_, d) => {
+                let (got, all) = d.progress();
+                Some(got as f32 / all.max(1) as f32)
+            }
+            Stage::Placing(_) => Some(1.0),
             _ => None,
         }
     }
@@ -1317,9 +1770,25 @@ impl Lan {
             Stage::Checking(from, list, t) if t.is_finished() => {
                 let have = t.join().map_err(|_| "Your files can't be read.")?;
                 let d = Download::new(list, have);
-                event(format_args!("lan: {} bytes to download", d.progress().1));
-                Stage::Getting(from, d)
+                let bytes = d.progress().1;
+                event(format_args!("lan: {bytes} bytes to download"));
+                if self.online && !d.finished() {
+                    self.dialog = Some(Dialog::Download {
+                        zone: self.zone_name.clone(),
+                        files: d.missing(),
+                        bytes,
+                    });
+                    Stage::Asking(from, d)
+                } else {
+                    Stage::Getting(from, d)
+                }
             }
+            Stage::Asking(from, d) => match j.agreed {
+                Some(true) => Stage::Getting(from, d),
+                // (He knows why: nothing to tell.)
+                Some(false) => return Err(String::new()),
+                None => Stage::Asking(from, d),
+            },
             Stage::Placing(t) if t.is_finished() => {
                 let (zone, said) = t.join().map_err(|_| "This zone can't be played.")??;
                 self.zone = Some(Arc::new(zone));
@@ -1379,8 +1848,37 @@ impl Lan {
                     host,
                     arenas,
                     files,
+                    public,
+                    pilots,
+                    guests,
                 },
             ) => {
+                self.set_online(public || !j.home);
+                self.zone_book = pilots;
+                if let Some(book) = pilots.filter(|_| self.online) {
+                    self.account = pilots::account(&self.dir.join(ONLINE), &book);
+                    let without = pilots::without(&self.dir.join(ONLINE), &book);
+                    let asked = guests && (without || self.without.contains(&book));
+                    if self.account.is_none() && !asked {
+                        self.dialog = Some(Dialog::NoPilot {
+                            zone: server::name::clean(&zone_name),
+                            guests,
+                            name: self.profile.name.clone(),
+                            book,
+                            then: j.again.clone(),
+                        });
+                        // (He knows why.)
+                        return Err(String::new());
+                    }
+                    let own = self.key.as_ref().map(Key::id);
+                    let his = accounts::pilot::Account::all(&self.dir.join(ONLINE));
+                    let his = |id| his.iter().any(|a| a.id == id);
+                    if self.account.is_none() && own.is_some_and(his) {
+                        self.guest = true;
+                        self.key = Key::at(&self.folder().join(GUEST)).ok();
+                    }
+                }
+                self.zone_name = server::name::clean(&zone_name);
                 event(format_args!(
                     "lan: zone \"{}\" ({}) of {}: {} arenas, {files} files",
                     zone_name.escape_debug(),
@@ -1454,31 +1952,51 @@ impl Lan {
         let (number, name) = place.unwrap_or_default();
         let arena = if number.is_empty() { name } else { number };
         let place = witness::place(&server, &zone.number(), &arena);
-        let seen = witness::path(&self.dir, &place);
+        let folder = self.folder();
+        let seen = witness::path(&folder, &place);
         let group = witness::place(&server, &zone.number(), "");
         let about = copies::About {
             zone: zone.name().to_owned(),
             host: self.host_of.clone(),
             group: group.iter().map(|b| format!("{b:02x}")).collect(),
-            own: w.host,
+            own: w.host && !self.online,
         };
+        // Copies of the record and notes about it are for LAN games only,
+        // never online (owner, 2026-12-24).
+        let lan = !self.online;
+        let copies = || copies::Copies::new(&folder, &zone.number(), &arena, &place, about);
         let keeps = witness::Keeps {
             place,
-            notes: notes::Notes::load(&self.dir),
-            copies: Some(copies::Copies::new(
-                &self.dir,
-                &zone.number(),
-                &arena,
-                &place,
-                about,
-            )),
+            notes: if lan {
+                notes::Notes::load(&folder)
+            } else {
+                Default::default()
+            },
+            copies: lan.then(copies),
             host: self.host_of.clone(),
         };
         let mut session = Session::new(j.link, w, self.now());
         // (Without a key we play without a record: nothing to watch.)
         if self.key.is_some() {
-            match Key::load_or_make(&self.dir) {
-                Ok(k) => session.watch(k, seen, keeps, self.now()),
+            let pilot = self.account.take().filter(|_| session.welcome.pilot);
+            let key = match pilot {
+                Some(a) => {
+                    let me = a.id;
+                    self.flown = Some((a.book, a.id));
+                    self.account = pilots::open(&folder, (a.book, a.id)).ok();
+                    Ok((a.key, me))
+                }
+                None if self.guest => Key::at(&folder.join(GUEST)).map(|k| {
+                    let me = k.id();
+                    (k, me)
+                }),
+                None => Key::load_or_make(&folder).map(|k| {
+                    let me = k.id();
+                    (k, me)
+                }),
+            };
+            match key {
+                Ok((k, me)) => session.watch(k, me, seen, keeps, self.now()),
                 Err(e) => event(format_args!("ERROR lan: {e}")),
             }
         }
@@ -1489,6 +2007,9 @@ impl Lan {
     /// Leave the beacon we're in or joining.
     pub fn leave(&mut self) {
         if let Some(mut j) = self.joining.take() {
+            if matches!(self.dialog, Some(Dialog::Download { .. })) {
+                self.dialog = None;
+            }
             j.link.close("left");
             if let Stage::Placing(t) = j.stage {
                 self.placing.push(t);
@@ -1526,6 +2047,7 @@ impl Drop for Lan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
 
     /// One at a time: only one game on a computer answers those who look.
     static ALONE: Mutex<()> = Mutex::new(());
@@ -1552,6 +2074,11 @@ mod tests {
         assert_eq!(a("10.0.0.2:7651").unwrap(), "10.0.0.2:7651");
         assert_eq!(a("DAVES-PC").unwrap(), "DAVES-PC:7650");
         assert_eq!(a("daves-pc:7651").unwrap(), "daves-pc:7651");
+        assert_eq!(a("2001:db8::1").unwrap(), "[2001:db8::1]:7650");
+        assert_eq!(a("[2001:db8::1]").unwrap(), "[2001:db8::1]:7650");
+        assert_eq!(a("[2001:db8::1]:7651").unwrap(), "[2001:db8::1]:7651");
+        assert_eq!(a("zone.example.com").unwrap(), "zone.example.com:7650");
+        assert!(a("2001:db8:::1").is_err() && a("[::1]:x").is_err());
         assert!(a("192.168.1").is_err() && a("192.168.1.300").is_err());
         assert!(a("").is_err() && a("1.2.3.4:x").is_err() && a("1.2.3.4:99999").is_err());
     }
@@ -1608,7 +2135,7 @@ mod tests {
             let i = l
                 .picks
                 .iter()
-                .position(|p| matches!(p, Pick::Join(_, _, true)));
+                .position(|p| matches!(p, Pick::Join(_, _, Way::Own)));
             if let Some(i) = i {
                 assert!(lists.local[i].text.contains("Dave (you)"));
                 break i;
@@ -1668,9 +2195,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert_eq!(why, server::SHUT_DOWN);
+        assert_eq!(l.zone_says(&why), Dialog::note("SVS", &why));
         l.leave();
         // The name is remembered.
-        assert_eq!(Lan::new(l.dir.parent().unwrap()).profile.name, "Dave");
+        // (Not `Lan::new`: that reads this computer's own player.)
+        let again = Lan::with_dir(l.dir.parent().unwrap(), l.dir.clone());
+        assert_eq!(again.profile.name, "Dave");
     }
 
     /// The owner's first two-computer test (2026-12-24): somebody flying in
@@ -1687,6 +2217,9 @@ mod tests {
             stage: Stage::Waiting,
             ship: ShipKind::Warbird,
             own: false,
+            home: true,
+            agreed: None,
+            again: Then::Nothing,
         });
         for id in [0, 5] {
             let at = Position::default();
@@ -1701,6 +2234,7 @@ mod tests {
             zone_name: "SVS".into(),
             arena: 0,
             flying: Flying::default(),
+            pilot: false,
             host: false,
         };
         beacon.send(true, welcome.encode());
@@ -1713,6 +2247,9 @@ mod tests {
             stage: Stage::Waiting,
             ship: ShipKind::Warbird,
             own: false,
+            home: true,
+            agreed: None,
+            again: Then::Nothing,
         });
         beacon.send(true, vec![250, 1]);
         assert!(matches!(l.poll_joining(), Some(Err(e)) if e.contains("can't read")));
@@ -1747,7 +2284,7 @@ mod tests {
         assert_eq!(host.choose_deploy(0), Some(Next::Beacons));
         let to: std::net::SocketAddr = (Ipv4Addr::LOCALHOST, host.beacons[0].beacon.port()).into();
         let ship = ShipKind::Warbird;
-        host.join(to.into(), None, false, ship).unwrap();
+        host.join(to.into(), None, Way::Typed, ship).unwrap();
         let end = Instant::now() + std::time::Duration::from_secs(60);
         let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
         let let_in = |l: &mut Lan| loop {
@@ -1764,7 +2301,7 @@ mod tests {
         for i in 0..100 {
             let mut b = lan(&format!("guest{i}"));
             b.profile.name = "Guest".into();
-            b.join(to.into(), None, false, ship).unwrap();
+            b.join(to.into(), None, Way::Typed, ship).unwrap();
             let r = loop {
                 assert!(Instant::now() < end);
                 // The host flies on meanwhile.
@@ -1839,7 +2376,7 @@ mod tests {
         // The host's own player needs no download and says so with his
         // secret.
         let to = Target::At(([127, 0, 0, 1], port).into());
-        assert_eq!(h.go(Then::Join(to, None, true, ship)), Some(Next::Fly));
+        assert_eq!(h.go(Then::Join(to, None, Way::Own, ship)), Some(Next::Fly));
         let w = wait(|| h.poll_joining().map(Result::unwrap));
         assert!(w.host && w.name == "Dave" && !h.take_new_files());
         let mut his = h.enter(w, ship).unwrap();
@@ -1873,7 +2410,10 @@ mod tests {
         // Coming back: nothing to download.
         g.leave();
         let to = Target::At(([127, 0, 0, 1], port).into());
-        assert_eq!(g.go(Then::Join(to, None, false, ship)), Some(Next::Fly));
+        assert_eq!(
+            g.go(Then::Join(to, None, Way::Typed, ship)),
+            Some(Next::Fly)
+        );
         wait(|| g.poll_joining().map(Result::unwrap));
         assert_eq!(g.take_said(), [""; 0]);
         for l in [h, g] {
@@ -1922,14 +2462,20 @@ mod tests {
                 stage: Stage::Looking(None, Vec::new()),
                 ship: ShipKind::Warbird,
                 own: false,
+                home: true,
+                agreed: None,
+                again: Then::Nothing,
             });
             let mut host = net.acceptor().accept().unwrap();
             let zone = ToClient::Zone {
+                pilots: None,
+                guests: true,
                 zone: "x".into(),
                 zone_name: "X".into(),
                 host: "Eve".into(),
                 arenas: vec!["x".into()],
                 files: list.len() as u16,
+                public: false,
             };
             host.send(true, zone.encode());
             host.send(true, ToClient::Files(list).encode());
@@ -1944,7 +2490,10 @@ mod tests {
             });
             let e = e.unwrap_err();
             println!("{e}");
-            assert_eq!(testzone::tree(&l.base).len(), 0, "{e}");
+            // (Our own key aside.)
+            let mut left = testzone::tree(&l.base);
+            left.remove("lan/player.key");
+            assert_eq!(left.len(), 0, "{e}");
             assert!(!l.take_new_files());
         }
     }
@@ -1979,7 +2528,8 @@ mod tests {
         let join = |h: &Lan, l: &mut Lan, own: bool| {
             let port = h.beacons[0].beacon.port();
             let to = Target::At(([127, 0, 0, 1], port).into());
-            l.join(to, None, own, ship).unwrap();
+            l.join(to, None, if own { Way::Own } else { Way::Typed }, ship)
+                .unwrap();
         };
         let enter = |l: &mut Lan| {
             let w = wait(|| l.poll_joining().map(Result::unwrap));
@@ -2004,7 +2554,7 @@ mod tests {
         let mut h = start(&base);
         let port = h.beacons[0].beacon.port();
         let to = Target::At(([127, 0, 0, 1], port).into());
-        h.join(to, None, true, ship).unwrap();
+        h.join(to, None, Way::Own, ship).unwrap();
         let mut his = enter(&mut h);
         let mut g = ann();
         join(&h, &mut g, false);
@@ -2078,7 +2628,7 @@ mod tests {
                     .into(),
             );
             if own {
-                l.join(to, None, true, ship).unwrap();
+                l.join(to, None, Way::Own, ship).unwrap();
             } else {
                 join(&h, &mut other, false);
             }
@@ -2139,5 +2689,584 @@ mod tests {
         move_in(&old, &new);
         assert_eq!(read("player.txt").as_deref(), Some("name = Dave"), "once");
         let _ = std::fs::remove_dir_all(&l.base);
+    }
+
+    #[test]
+    fn what_is_home_and_what_is_the_internet() {
+        let home = |t: &str| is_home(&read_address(t).unwrap());
+        for t in [
+            "192.168.1.20",
+            "10.1.2.3:7651",
+            "172.16.0.1",
+            "169.254.3.4",
+            "127.0.0.1",
+            "[::1]",
+            "fe80::1",
+            "fd00::5",
+            "DAVES-PC",
+            "daves-pc.local",
+            "::ffff:192.168.1.20",
+        ] {
+            assert!(home(t), "{t}");
+        }
+        for t in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.64.0.1",
+            "2001:db8::1",
+            "zone.example.com",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!home(t), "{t}");
+        }
+    }
+
+    /// LAN history never goes online (owner, 2026-12-24): a public zone sees
+    /// another key, also when it says it is a LAN beacon, or when it stands
+    /// in the same house.
+    #[test]
+    fn the_lan_key_never_leaves_the_lan() {
+        let mut l = lan("keys");
+        l.profile.name = "Dave".into();
+        let key_shown = |l: &mut Lan, home: bool, public: bool| {
+            let net = net::memory::Net::new(1, 0, 0, 0);
+            let (mut server, mine) = net.pair();
+            l.set_online(!home);
+            l.joining = Some(Joining {
+                link: Box::new(mine),
+                stage: Stage::Looking(None, Vec::new()),
+                ship: ShipKind::Warbird,
+                own: false,
+                home,
+                agreed: None,
+                again: Then::Nothing,
+            });
+            let zone = ToClient::Zone {
+                pilots: None,
+                guests: true,
+                zone: "svs".into(),
+                zone_name: "SVS".into(),
+                host: "Eve".into(),
+                arenas: vec!["svs".into()],
+                files: 0,
+                public,
+            };
+            server.send(true, zone.encode());
+            assert!(l.poll_joining().is_none());
+            let Some(LinkEvent::Message(m)) = server.poll() else {
+                panic!()
+            };
+            match ToServer::decode(&m) {
+                Some(ToServer::Hello {
+                    key, host_secret, ..
+                }) => {
+                    assert_eq!(host_secret, 0);
+                    key
+                }
+                m => panic!("{m:?}"),
+            }
+        };
+        let lan_key = Key::load_or_make(&l.dir).unwrap().id();
+        assert_eq!(key_shown(&mut l, true, false), lan_key);
+        let online = Key::load_or_make(&l.dir.join("online")).unwrap().id();
+        assert_ne!(online, lan_key);
+        for (home, public) in [(true, true), (false, true), (false, false)] {
+            assert_eq!(key_shown(&mut l, home, public), online);
+            assert_eq!(l.folder(), l.dir.join("online"));
+        }
+        assert_eq!(key_shown(&mut l, true, false), lan_key, "home again");
+    }
+
+    /// However a zone from a directory is chosen, it doesn't pass for a
+    /// home's beacon.
+    #[test]
+    fn listed_zones_are_never_home() {
+        let mut l = lan("listed");
+        l.profile.name = "Dave".into();
+        let ship = ShipKind::Warbird;
+        let to = Target::read("127.0.0.1:47990", 1).unwrap();
+        let zone = online::Found {
+            target: to.clone(),
+            fingerprint: [7; 32],
+            card: Default::default(),
+            ping: None,
+            reach: Reach::Anywhere,
+        };
+        let home = |l: &mut Lan| l.joining.take().unwrap().home;
+        l.in_menu = vec![zone.clone()];
+        assert_eq!(l.enter_online(0, ship), Some(Next::Fly));
+        assert!(!home(&mut l));
+        l.online_picks = vec![Pick::Join(to.clone(), [7; 32], Way::Online(zone.reach))];
+        assert_eq!(l.choose_online(0, ship), Some(Next::Fly));
+        assert!(!home(&mut l));
+        // As it was for the others.
+        for (way, is) in [(Way::Lan, true), (Way::Own, true), (Way::Typed, true)] {
+            l.join(to.clone(), Some([7; 32]), way, ship).unwrap();
+            assert_eq!(home(&mut l), is, "{way:?}");
+        }
+        let far = Target::read("192.0.2.1", 1).unwrap();
+        l.join(far, None, Way::Typed, ship).unwrap();
+        assert!(!home(&mut l));
+    }
+
+    /// A zone on the internet, over the real network code: it asks before
+    /// anything is downloaded, and nothing of it gets among the LAN records.
+    #[test]
+    fn a_public_zone_asks_before_the_first_download() {
+        let _alone = alone();
+        let h = lan("publichost");
+        testzone::build(&h.base);
+        let (files, _) = files::collect(&h.base, "warzone night").unwrap();
+        let zone = Arc::new(Zone::own(files).unwrap());
+        let about = About {
+            zone: zone.key.clone(),
+            zone_name: zone.name().into(),
+            arenas: zone.arenas(),
+            files: zone.files.clone(),
+            version: VERSION.into(),
+            ..Default::default()
+        };
+        let arenas = (0..about.arenas.len())
+            .map(|i| -> server::Maker {
+                let zone = zone.clone();
+                Box::new(move || Ok(Box::new(host::Host::new(zone.host(i)?, "1"))))
+            })
+            .collect();
+        let public = server::Public {
+            bans: Default::default(),
+            roll: None,
+            grounds: None,
+            port: 47350,
+            most: 9,
+            owner: [1; 32],
+            owners: Default::default(),
+            description: String::new(),
+            news: String::new(),
+            listed: Default::default(),
+        };
+        let id = Identity::make().unwrap();
+        let book = Book::open(&h.dir.join("z.scores"), "Z").unwrap().0;
+        let places = book.places(&zone.numbered_arenas());
+        let book = Some((Arc::new(book), places));
+        let b = Beacon::start_public(about, &id, arenas, book, public).unwrap();
+        let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
+
+        let mut g = lan("publicguest");
+        g.profile.name = "Ann".into();
+        let ship = ShipKind::Warbird;
+        let asked = |g: &mut Lan| {
+            g.join(to.into(), None, Way::Typed, ship).unwrap();
+            wait(|| {
+                assert!(g.poll_joining().is_none());
+                g.dialog.clone()
+            })
+        };
+        let d = asked(&mut g);
+        assert!(
+            matches!(&d, Dialog::Download { zone, files, bytes }
+                if zone == "Warzone Night" && *files > 10 && *bytes > 100_000),
+            "{d:?}"
+        );
+        assert_eq!(g.answered(Answer::No, ship), None);
+        assert_eq!(wait(|| g.poll_joining()).unwrap_err(), "", "he knows why");
+        assert!(!g.base.join("crates").exists());
+        asked(&mut g);
+        g.answered(Answer::Yes, ship);
+        let w = wait(|| g.poll_joining()).unwrap();
+        assert!(g.base.join("crates/Warzone Night.crate").is_file());
+        let mut game = g.enter(w, ship).unwrap();
+        let mut chat = crate::chat::Chat::default();
+        let watching = g.session.as_ref().unwrap().witness.as_ref().unwrap();
+        assert!(!watching.keeps_copies(), "LAN only");
+        for _ in 0..300 {
+            let now = g.now();
+            let s = g.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            game.run_tick(sim::ship::Input::NONE);
+            s.after_ticks(&mut game, now);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        g.leave();
+        copies::wait();
+        let there: Vec<String> = testzone::tree(&g.dir).into_keys().collect();
+        assert!(there.iter().any(|p| p == "online/player.key"), "{there:?}");
+        assert!(
+            there.iter().any(|p| p.starts_with("online/seen/")),
+            "{there:?}"
+        );
+        assert!(there.iter().all(|p| p.starts_with("online/")), "{there:?}");
+        let kept = |t: &str| there.iter().any(|p| p.contains(t));
+        assert!(!kept("copies") && !kept("notes"), "LAN only: {there:?}");
+        // The second time there is nothing to ask.
+        g.join(to.into(), None, Way::Typed, ship).unwrap();
+        assert!(wait(|| g.poll_joining()).is_ok());
+        assert_eq!(g.dialog, None);
+    }
+
+    /// Types into the window about pilots, field by field, and does it.
+    fn fill(w: &mut pilots::Window, all: &[(pilots::Field, &str)]) {
+        use look::panel::{Input, Pages};
+        for (f, t) in all {
+            w.press(pilots::Hit::Type(*f));
+            Pages::update(
+                w,
+                Input {
+                    back: 200,
+                    letters: t.chars().collect(),
+                    ..Default::default()
+                },
+            );
+        }
+        w.press(pilots::Hit::Do);
+        settle(w);
+    }
+
+    fn settle(w: &mut pilots::Window) {
+        use look::panel::{Input, Pages};
+        wait(|| {
+            Pages::update(w, Input::default());
+            (!w.is_busy()).then_some(())
+        });
+    }
+
+    fn text_of(w: &pilots::Window) -> String {
+        use look::panel::Pages;
+        let line = |l: &look::panel::Line<pilots::Hit>| {
+            let p = l.left.iter().chain(&l.right);
+            p.map(|p| p.text.clone()).collect::<String>()
+        };
+        let q = w.question().map_or(String::new(), |q| q.text);
+        w.lines().iter().map(line).collect::<Vec<_>>().join("\n") + &q
+    }
+
+    /// A pilot is made in the window, flies in a zone, is asked for by a
+    /// thief, and stopped; each through the real network code.
+    #[test]
+    fn a_pilot_of_his_own() {
+        accounts::lock::light_work();
+        use pilots::{Field, Hit, View};
+        let _alone = alone();
+        let h = lan("pilothost");
+        let set = directory::Settings {
+            port: 47390,
+            pilots: directory::Pilots::Here,
+            ..Default::default()
+        };
+        let d = directory::start(&h.base.join("dir"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", d.port());
+        let zone = Arc::new(Zone::built_in("svs").unwrap());
+        let about = About {
+            zone: zone.key.clone(),
+            zone_name: "Night".into(),
+            arenas: zone.arenas(),
+            version: VERSION.into(),
+            ..Default::default()
+        };
+        let arenas = (0..about.arenas.len())
+            .map(|i| -> server::Maker {
+                let zone = zone.clone();
+                Box::new(move || Ok(Box::new(host::Host::new(zone.host(i)?, "1"))))
+            })
+            .collect();
+        let roll = Arc::new(server::pilots::Roll::open(&h.base.join("roll"), true).0);
+        let public = server::Public {
+            bans: Default::default(),
+            roll: Some((roll.clone(), Box::new(|_| Ok(())))),
+            grounds: None,
+            port: 47360,
+            most: 9,
+            owner: [1; 32],
+            owners: Default::default(),
+            description: String::new(),
+            news: String::new(),
+            listed: server::listing::Listed {
+                directories: vec![at.clone()],
+                ..Default::default()
+            },
+        };
+        let id = Identity::make().unwrap();
+        let book = Book::open(&h.dir.join("z.scores"), "Z").unwrap().0;
+        let places = book.places(&zone.numbered_arenas());
+        let book = Some((Arc::new(book), places));
+        let b = Beacon::start_public(about, &id, arenas, book, public).unwrap();
+        let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
+        let known = wait(|| roll.about().0);
+
+        let mut g = lan("pilotguest");
+        g.profile.name = "Ann".into();
+        g.directories.add(&at).unwrap();
+        let ship = ShipKind::Warbird;
+        let online = g.dir.join(ONLINE);
+        // Without a pilot he is asked, and may go on without.
+        let ask = |g: &mut Lan| {
+            g.join(to.into(), None, Way::Typed, ship).unwrap();
+            wait(|| {
+                assert_eq!(g.poll_joining()?.unwrap_err(), "");
+                g.dialog.clone()
+            })
+        };
+        let q = ask(&mut g);
+        assert!(matches!(&q, Dialog::NoPilot { guests: true, book, .. } if *book == known));
+        assert_eq!(g.answered(Answer::No, ship), Some(Next::Fly));
+        let w = wait(|| g.poll_joining()).unwrap();
+        assert_eq!((&w.name[..], w.pilot), ("^Ann", false));
+        g.leave();
+        g.without.clear();
+        // He makes one. The key he had becomes his pilot's.
+        ask(&mut g);
+        g.answered(Answer::Yes, ship);
+        let Some(Dialog::Pilot(w)) = g.dialog.clone() else {
+            panic!()
+        };
+        let mut w = w.0.borrow_mut();
+        settle(&mut w);
+        let new = [
+            (Field::New, "seven red tigers"),
+            (Field::Again, "seven red tigerz"),
+        ];
+        fill(&mut w, &new);
+        assert!(text_of(&w).contains("aren't the same"), "{}", text_of(&w));
+        assert!(!text_of(&w).contains("tigers"));
+        w.press(Hit::Ok);
+        fill(&mut w, &[(Field::Again, "seven red tigers")]);
+        assert!(
+            text_of(&w).contains("Computers he is on"),
+            "{}",
+            text_of(&w)
+        );
+        drop(w);
+        g.answered(Answer::No, ship);
+        assert_eq!(g.pilots, ["Ann"]);
+        let a = pilots::account(&online, &known).unwrap();
+        assert_eq!(a.id, Key::load_or_make(&online).unwrap().id());
+        g.join(to.into(), None, Way::Typed, ship).unwrap();
+        let w = wait(|| g.poll_joining()).unwrap();
+        assert_eq!((&w.name[..], w.pilot), ("Ann", true));
+        let mut game = g.enter(w, ship).unwrap();
+        let mut chat = crate::chat::Chat::default();
+        for _ in 0..400 {
+            let now = g.now();
+            let s = g.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            s.check_soon(now);
+            game.run_tick(sim::ship::Input::NONE);
+            s.after_ticks(&mut game, now);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        let lines: Vec<_> = chat.messages.iter().map(|m| m.text.clone()).collect();
+        let lines = lines.join("\n");
+        assert!(!lines.contains("WARNING"), "{lines}");
+        // The zone tells the database who is in it, his game does too.
+        let mut chats = crate::chats::Chats::default();
+        wait(|| {
+            chats.frame(g.flown(), true, &mut chat);
+            chats.is_up().then_some(())
+        });
+        let mut n = 0;
+        wait(|| {
+            if n % 100 == 0 {
+                chats.command("?find ann");
+            }
+            n += 1;
+            chats.frame(g.flown(), true, &mut chat);
+            let now = g.now();
+            let s = g.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            let mut all = chat.messages.iter();
+            all.any(|m| m.text == "Ann is in Night.").then_some(())
+        });
+        // Her squad shows in the player list.
+        chats.command("?squadcreate=The Aces:tiger");
+        let t = std::time::Instant::now();
+        wait(|| {
+            chats.frame(g.flown(), true, &mut chat);
+            let now = g.now();
+            let s = g.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            let me = game.player().id;
+            (game.squads == [(me, "The Aces".to_owned())]).then_some(())
+        });
+        println!("the zone knew after {:?}", t.elapsed());
+        chats.close();
+        // What the zone says of her is at the directory.
+        g.leave();
+        let world = g.world();
+        let t = wait(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let t = world.pilot("ann").join().unwrap().unwrap();
+            (!t.sheets.is_empty()).then_some(t)
+        });
+        assert_eq!(
+            (&t.name[..], &t.sheets[0].1.zone_name[..]),
+            ("Ann", "Night")
+        );
+        assert!(t.sheets[0].1.all.contains("played="), "{t:?}");
+        assert!(world.pilot("nobody").join().unwrap().is_err());
+        let w = wait(|| {
+            g.join(to.into(), None, Way::Typed, ship).unwrap();
+            wait(|| g.poll_joining()).ok()
+        });
+        g.enter(w, ship).unwrap();
+        // Another choice counts from the next time he joins, and says so.
+        g.open_pilots(View::One((known, a.id)));
+        let Some(Dialog::Pilot(w)) = g.dialog.take() else {
+            panic!()
+        };
+        settle(&mut w.0.borrow_mut());
+        assert!(!text_of(&w.0.borrow()).contains("you are still"));
+        w.0.borrow_mut().press(Hit::Without(known));
+        let t = text_of(&w.0.borrow());
+        assert!(t.contains("you are still Ann."), "{t}");
+        w.0.borrow_mut().press(Hit::Fly((known, a.id)));
+        assert!(!text_of(&w.0.borrow()).contains("you are still"));
+        settle(&mut w.0.borrow_mut());
+        // Whom he flies he can't delete.
+        w.0.borrow_mut().press(Hit::Delete((known, a.id)));
+        assert!(text_of(&w.0.borrow()).contains("You are flying this pilot"));
+        g.leave();
+        // A brother plays without: nobody takes him for Ann.
+        for (hit, name) in [
+            (Hit::Without(known), "^Ann"),
+            (Hit::Fly((known, a.id)), "Ann"),
+        ] {
+            g.open_pilots(View::One((known, a.id)));
+            let Some(Dialog::Pilot(w)) = g.dialog.take() else {
+                panic!()
+            };
+            let mut w = w.0.borrow_mut();
+            settle(&mut w);
+            assert!(look::panel::Pages::lines(&*w).iter().any(|l| {
+                let mut p = l.left.iter().chain(&l.right);
+                p.any(|p| p.hit == Some(hit))
+            }));
+            w.press(hit);
+            let w = wait(|| {
+                g.join(to.into(), None, Way::Typed, ship).unwrap();
+                wait(|| g.poll_joining()).ok()
+            });
+            assert_eq!(w.name, name);
+            g.enter(w, ship).unwrap();
+            g.leave();
+        }
+        // On a second computer: the same pilot, and nothing looks wrong.
+        let mut l = lan("pilotlaptop");
+        l.profile.name = "Someone".into();
+        l.directories.add(&at).unwrap();
+        l.open_pilots(View::Enter(known));
+        let Some(Dialog::Pilot(w)) = l.dialog.take() else {
+            panic!()
+        };
+        let mut w = w.0.borrow_mut();
+        settle(&mut w);
+        fill(
+            &mut w,
+            &[(Field::Name, "ann"), (Field::Password, "seven red tigers")],
+        );
+        assert!(text_of(&w).contains("pilot code"), "{}", text_of(&w));
+        w.press(Hit::Ok);
+        fill(&mut w, &[(Field::Pilot, &a.code().to_lowercase())]);
+        assert!(
+            text_of(&w).contains("Computers he is on"),
+            "{}",
+            text_of(&w)
+        );
+        // (The first one's connection may linger for a moment.)
+        let w = wait(|| {
+            l.join(to.into(), None, Way::Typed, ship).unwrap();
+            wait(|| l.poll_joining()).ok()
+        });
+        assert_eq!((&w.name[..], w.pilot), ("Ann", true));
+        let mut game = l.enter(w, ship).unwrap();
+        let mut chat = crate::chat::Chat::default();
+        for _ in 0..400 {
+            let now = l.now();
+            let s = l.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            s.check_soon(now);
+            game.run_tick(sim::ship::Input::NONE);
+            s.after_ticks(&mut game, now);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        let lines: Vec<_> = chat.messages.iter().map(|m| m.text.clone()).collect();
+        let lines = lines.join("\n");
+        assert!(!lines.contains("WARNING"), "{lines}");
+        l.leave();
+        // Taken off the laptop, he is only gone there; back with his password.
+        {
+            let folder = l.dir.join(ONLINE);
+            let on = || accounts::pilot::Account::all(&folder);
+            let chats = on()[0].chats();
+            std::fs::create_dir_all(&chats).unwrap();
+            std::fs::write(chats.join("x.chat"), "x").unwrap();
+            let all = l.directories.addresses();
+            let mut w = pilots::Window::new(&folder, all, "", View::All);
+            settle(&mut w);
+            assert!(text_of(&w).contains("[Delete...]"));
+            w.press(Hit::Go(View::Delete((known, a.id))));
+            assert!(text_of(&w).contains("can't be undone"), "{}", text_of(&w));
+            assert_eq!(on().len(), 1);
+            w.press(Hit::Delete((known, a.id)));
+            assert_eq!(
+                look::panel::Pages::note(&w),
+                Some("Ann is off this computer.")
+            );
+            assert!(on().is_empty() && !chats.exists());
+            w.press(Hit::Go(View::Enter(known)));
+            let code = a.code().to_owned();
+            let who = [
+                (Field::Name, "Ann"),
+                (Field::Password, "seven red tigers"),
+                (Field::Pilot, &code[..]),
+            ];
+            fill(&mut w, &who);
+            assert_eq!(on().len(), 1, "{}", text_of(&w));
+        }
+        // Somebody at the laptop wants a new password: the first is warned.
+        let which = (known, a.id);
+        let all = l.directories.addresses();
+        let mut w = pilots::Window::new(&l.dir.join(ONLINE), all, "", View::Here(which));
+        let p = "eight blue whales";
+        fill(&mut w, &[(Field::New, p), (Field::Again, p)]);
+        assert!(
+            text_of(&w).contains("You asked for a new password"),
+            "{}",
+            text_of(&w)
+        );
+        g.news_at = None;
+        let d2 = wait(|| {
+            g.watch_pilots();
+            g.dialog.clone()
+        });
+        assert!(matches!(&d2, Dialog::Asked { text, .. } if text.contains("Was that you?")));
+        g.answered(Answer::Yes, ship);
+        let Some(Dialog::Pilot(w)) = g.dialog.clone() else {
+            panic!()
+        };
+        let mut w = w.0.borrow_mut();
+        settle(&mut w);
+        fill(&mut w, &[(Field::Password, "seven red tigers")]);
+        assert!(!text_of(&w).contains("Somebody asked"), "{}", text_of(&w));
+        // Every page fits and can be drawn with the longest name.
+        for v in [
+            View::All,
+            View::Words(which),
+            View::Coded(which),
+            View::Email(which),
+            View::ByWords(known),
+        ] {
+            w.press(Hit::Go(v));
+            settle(&mut w);
+            assert!(!text_of(&w).is_empty());
+        }
+        drop(w);
+        // Nothing of all this lies in the clear on the disk.
+        for (name, bytes) in testzone::tree(&g.dir) {
+            for secret in ["seven red tigers", "eight blue whales"] {
+                let there = bytes.windows(secret.len()).any(|x| x == secret.as_bytes());
+                assert!(!there, "{name}");
+            }
+        }
+        drop(b);
+        drop(d);
     }
 }

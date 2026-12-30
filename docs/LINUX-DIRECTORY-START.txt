@@ -1,0 +1,82 @@
+A DIRECTORY FOR A LINUX SERVER
+(Subspace Eternal)
+
+It has no window and needs no graphics card, no desktop and nothing to be
+installed. It needs an ordinary 64-bit processor (x86-64).
+
+TO START IT
+1. Copy the file ending in .tar.gz to the server. (On a Windows PC the free
+   program WinSCP does that: your PC on the left, the server on the right.)
+2. Open the server's command line. (On your PC press the Windows key, type cmd,
+   press Enter, and type:  ssh root@ADDRESS  with the server's address.)
+3. Type these three lines, each followed by Enter:
+
+      tar xzf subspace-eternal-directory-linux.tar.gz
+      cd subspace-eternal-directory
+      sh start.sh
+
+4. It asks two questions, only this once:
+   - Which directory it shall back up: the address of any one of the network.
+     It copies all pilots then and keeps them safe, by itself. (Only for
+     trying things out: type TEST for a network of its own, apart from all
+     others.)
+   - What the directory is called.
+5. It runs now, and by itself whenever the server starts.
+
+IF IT CAN'T BE REACHED
+Many providers have a firewall of their own. On the provider's website let
+port 7700, kind UDP, through.
+
+HOW IS IT?
+      cat status.txt
+It says how many zones, games and pilots there are, which network this directory
+is in, its place in the line, and whether all directories have the same pilots.
+
+TO POINT IT TO A DIRECTORY LATER
+In this folder (with the other one's address):
+      echo "203.0.113.5" > data/directory/directories.txt
+To end that:
+      echo "remove 203.0.113.5" > data/directory/directories.txt
+It can only leave a network in which it is alone.
+
+TO THROW A TEST NETWORK AWAY AND BEGIN A NEW ONE
+      echo "new test network" > data/directory/directories.txt
+Its pilots are put aside, in a folder "pilots-old". Players' games bring their
+own pilots along again.
+
+WHO LEADS A TEST NETWORK (in a real one nobody decides that)
+      echo "lead" > data/directory/directories.txt
+makes this directory the first one ("next one leads": the one after the first). If the first one is gone, the next one stands
+in for it after 15 minutes, and leads for good after 7 days. To watch that sooner:
+      echo "short times" > data/directory/directories.txt
+("real times" ends it.) Then, in the same way, "power cut" lets the first one play
+dead for 2 minutes, "gone for good" for 6, and "catastrophe" makes it lose all its
+data (put aside, not deleted). All of that can be done at any directory of the line.
+
+TO FREE A NAME (only in a test network)
+If a pilot nobody has any more keeps a name, for example Altec:
+      echo "release Altec" > data/directory/directories.txt
+The next pilot of that name ("Altec~2") is called Altec then, or a new one can take it.
+The old one isn't deleted.
+
+COPIES
+The folder data/directory/copies has a copy of each of the last seven days, and one
+of each of the four weeks before. Only if a fault in the program damaged the pilots:
+      echo "go back to 2026-12-28" > data/directory/directories.txt
+
+TO STOP IT
+      sh stop.sh
+
+A NEWER VERSION
+Stop it, unpack the newer file over this folder the same way, and start it. The
+pilots stay: they are in the folder "data". Don't delete that one.
+
+WHAT IT DOESN'T DO
+It doesn't send emails for forgotten passwords. (A directory made with Directory
+Host can.)
+
+KEEP THE FOLDER "data" TO YOURSELF
+It holds the directory's own key. Don't copy it to a second computer to get a
+second directory: unpack the download there, and type this one's address.
+
+If something is wrong, the newest file in the folder "logs" says why.

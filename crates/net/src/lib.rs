@@ -7,9 +7,13 @@
 
 pub mod cert;
 pub mod clock;
+pub mod control;
+pub mod directory;
 pub mod discovery;
+pub mod files;
 pub mod link;
 pub mod memory;
 pub mod msg;
 pub mod player;
 pub mod quic;
+pub mod veil;

@@ -2,8 +2,14 @@
 //! files, and hands those who say hello to the arena they want.
 
 use crate::arena::SharedFile;
-use net::link::{Acceptor, Link, LinkEvent, Met};
+use crate::control::Desk;
+use crate::listing::Listing;
+use crate::pilots::Clerk;
+use net::control::Wish;
+use net::directory::read_question;
+use net::link::{Acceptor, Link, LinkEvent, Met, Nobody};
 use net::msg::{FileInfo, ToClient, ToServer, LISTED, PIECE, PROTOCOL};
+use net::player::{Id, Proof};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
@@ -33,6 +39,8 @@ pub struct About {
     pub files: Vec<SharedFile>,
     /// The game's version, shown when versions differ.
     pub version: String,
+    /// A zone on the internet, not a home's LAN beacon.
+    pub public: bool,
 }
 
 struct Visitor {
@@ -53,7 +61,17 @@ pub struct Door {
     visitors: Vec<Visitor>,
     size: u64,
     log: Vec<String>,
+    /// Where the owner controls a public zone from.
+    pub desk: Option<Desk>,
+    /// The directories it is listed in.
+    pub listing: Option<Listing>,
+    /// Fetches the pilots it knows.
+    pub clerk: Option<Clerk>,
+    /// Keeps the owner's word whether guests may come in.
+    pub keep_guests: Option<KeepGuests>,
 }
+
+pub type KeepGuests = Box<dyn FnMut(bool) -> Result<(), String> + Send>;
 
 /// Where an arena's players come from.
 pub struct Corridor(pub Receiver<Guest>);
@@ -84,6 +102,10 @@ impl Door {
             moving,
             visitors: Vec::new(),
             log: Vec::new(),
+            desk: None,
+            listing: None,
+            clerk: None,
+            keep_guests: None,
         }
     }
 
@@ -103,6 +125,34 @@ impl Door {
         while let Ok((link, hello)) = self.moving.try_recv() {
             self.lead(link, hello);
         }
+        if let Some(d) = &mut self.desk {
+            self.log.extend(d.tick());
+            if let Some(l) = &mut self.listing {
+                for (seat, wish) in std::mem::take(&mut d.wanted) {
+                    let done = match (&wish, &self.clerk) {
+                        (Wish::Guests(may), Some(c)) => {
+                            c.roll.set_guests(*may);
+                            (self.keep_guests.as_mut()).map_or(Ok(()), |k| k(*may))
+                        }
+                        _ => l.wish(&wish),
+                    };
+                    if let Err(why) = done {
+                        d.no(seat, why);
+                    }
+                }
+                l.tick(now);
+                d.listing(l.everywhere());
+                self.log.extend(l.take_log());
+                if let Some(c) = &mut self.clerk {
+                    c.tick(now, &l.names());
+                    if now.is_multiple_of(1000) {
+                        l.also(c.others(), c.reach());
+                    }
+                    self.log.append(&mut c.log);
+                    d.pilots(c.roll.now());
+                }
+            }
+        }
         for mut v in std::mem::take(&mut self.visitors) {
             if self.serve(&mut v, now) {
                 self.visitors.push(v);
@@ -111,6 +161,15 @@ impl Door {
     }
 
     pub fn shut_down(&mut self, why: &str) {
+        if let Some(Err(e)) = self.clerk.as_mut().map(Clerk::shut_down) {
+            self.log.push(format!("ERROR {e}"));
+        }
+        if let Some(l) = &mut self.listing {
+            l.leave();
+        }
+        if let Some(d) = &mut self.desk {
+            d.shut_down(why);
+        }
         for v in &mut self.visitors {
             v.link.close(why);
         }
@@ -137,6 +196,21 @@ impl Door {
         }
     }
 
+    fn seat(&mut self, mut link: Box<dyn Link>, key: &Id, proof: &Proof) {
+        let said = match &mut self.desk {
+            Some(d) => d.sit_down(link, key, proof),
+            None => {
+                let why = "This is a LAN beacon: only its host's game controls it.";
+                link.close(why);
+                Err(why)
+            }
+        };
+        self.log.push(match said {
+            Ok(()) => "an owner is at the controls".into(),
+            Err(why) => format!("kept somebody from the controls: {why}"),
+        });
+    }
+
     fn refuse(&mut self, v: &mut Visitor, why: &str) {
         self.log.push(format!("refused somebody: {why}"));
         v.link.close(why);
@@ -159,8 +233,14 @@ impl Door {
                 Some(LinkEvent::Message(m)) => m,
             };
             v.heard = now;
-            if matches!(ToServer::hello_protocol(&m), Some(p) if p != PROTOCOL) {
-                let why = different(&self.about.version);
+            if let (Some(t), false, Some(l)) = (read_question(&m), v.looked, &self.listing) {
+                // A directory looks whether we are really here. (He closes.)
+                v.looked = true;
+                v.link.send(true, l.answer(&t).to_vec());
+                continue;
+            }
+            if let Some(his) = ToServer::hello_protocol(&m).filter(|p| *p != PROTOCOL) {
+                let why = different(&self.about.version, his);
                 self.refuse(v, &why);
                 return false;
             }
@@ -169,6 +249,11 @@ impl Door {
                     // His connection goes on in the arena.
                     let link = std::mem::replace(&mut v.link, Box::new(Nobody));
                     self.lead(link, m);
+                    return false;
+                }
+                Some(ToServer::Control { key, proof, .. }) if !v.looked => {
+                    let link = std::mem::replace(&mut v.link, Box::new(Nobody));
+                    self.seat(link, &key, &proof);
                     return false;
                 }
                 Some(ToServer::Look { .. }) if !v.looked => {
@@ -202,12 +287,17 @@ impl Door {
 
     fn show(&mut self, v: &mut Visitor) {
         let a = &self.about;
+        let known = self.clerk.as_ref().map(|c| c.roll.about());
+        let (pilots, guests) = known.unwrap_or((None, true));
         let zone = ToClient::Zone {
             zone: a.zone.clone(),
             zone_name: a.zone_name.clone(),
             host: a.host.clone(),
             arenas: a.arenas.clone(),
             files: a.files.len() as u16,
+            public: a.public,
+            pilots,
+            guests,
         };
         v.link.send(true, zone.encode());
         for some in a.files.chunks(LISTED) {
@@ -224,23 +314,16 @@ impl Door {
     }
 }
 
-/// What a game of another version is told.
-pub fn different(version: &str) -> String {
+/// What a program of another version is told; `his`: the messages it speaks.
+pub fn different(version: &str, his: u16) -> String {
+    let who = if his < PROTOCOL {
+        "your program is older. Get the newest one"
+    } else {
+        "your program is newer. The zone's owner has to update the zone"
+    };
     format!(
-        "This beacon runs version {version} of the game, yours is different. Both need the same \
-         version."
+        "This zone runs version {version} (network {PROTOCOL}) and {who} (yours: network {his})."
     )
-}
-
-/// No connection at all.
-pub struct Nobody;
-
-impl Link for Nobody {
-    fn send(&mut self, _: bool, _: Vec<u8>) {}
-    fn poll(&mut self) -> Option<LinkEvent> {
-        None
-    }
-    fn close(&mut self, _: &str) {}
 }
 
 #[cfg(test)]
@@ -262,6 +345,7 @@ mod tests {
                 file("conf/x/x.conf", Vec::new()),
             ],
             version: "1".into(),
+            public: false,
         };
         let (to, from): (Vec<_>, Vec<_>) = (0..2).map(|_| channel()).unzip();
         let (back, moving) = channel();

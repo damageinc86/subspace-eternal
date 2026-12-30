@@ -16,6 +16,7 @@ pub struct Download {
     asked: VecDeque<(u16, u32)>,
     got: u64,
     total: u64,
+    missing: usize,
 }
 
 impl Download {
@@ -23,12 +24,13 @@ impl Download {
     pub fn new(list: Vec<FileInfo>, have: Vec<Option<Vec<u8>>>) -> Download {
         let mut todo = VecDeque::new();
         let mut data = Vec::new();
-        let mut total = 0;
+        let (mut total, mut missing) = (0, 0);
         let have = have.into_iter().chain(std::iter::repeat(None));
         for (i, (f, had)) in list.iter().zip(have).enumerate() {
             if had.is_none() {
                 todo.extend((0..f.size).step_by(PIECE).map(|at| (i as u16, at)));
                 total += u64::from(f.size);
+                missing += 1;
             }
             data.push(had.unwrap_or_default());
         }
@@ -39,6 +41,7 @@ impl Download {
             asked: VecDeque::new(),
             got: 0,
             total,
+            missing,
         }
     }
 
@@ -65,6 +68,11 @@ impl Download {
         self.data[file as usize].extend_from_slice(data);
         self.got += data.len() as u64;
         Ok(())
+    }
+
+    /// Files that weren't on this computer.
+    pub fn missing(&self) -> usize {
+        self.missing
     }
 
     pub fn finished(&self) -> bool {

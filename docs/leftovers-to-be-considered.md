@@ -46,6 +46,42 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - Limits to tell plainly: a match nobody else was in, everybody working together, or
   a changed game program feeding false events while playing.
 
+**Internet play**
+
+- **Q36. Renaming a pilot** (asked 2026-12-26 after he wondered why a new name didn't count). Now a name is
+  for good and a new name is a new pilot, as in the original. Should a pilot be able to take a new name and
+  keep record, squad and chats, with the old one reserved for him?
+- **Q42. Giving a pilot up for good.** [Delete...] only takes a pilot off this computer. At the *same* directory the name stays his, so it can't be made
+  anew there (at a new directory it can, since 2026-12-28). Should there be a [Give up for good...] (with the password) that frees
+  the name? Every directory would need the new build (SPEAKS goes up).
+- **Q43. [Save my pilot to a file...]** (offered 2026-12-28 after he asked what happens when a hard drive dies). One small file for a USB stick, which
+  opens only with the password; it works with an empty new directory. Until then: copy the folder
+  `%APPDATA%\\Subspace Eternal`. Asked whether to build it.
+- **Q44. One network of directories.** Approved 2026-12-28, all 5 steps built 2026-12-29, not tested between two homes
+  (`docs/superpowers/specs/2026-12-28-directory-cluster-design.md`). Still to come from him, before the real start: which directory is the
+  genesis. The network of the real one is then built into the game, and a hidden switch begins it.
+- **L45. One directory for each internet address** isn't enforced yet (test networks may have two at home). Needed for the real network.
+- **L52. The real network starts completely empty** (owner, 2026-12-29: "every piece of software to start completely empty without any
+  leftovers from testing. A brand new genesis and brand new network"). To be built before it begins: directories, zones and games of the real
+  build take nothing from the test networks (pilots in the game's folder, what zones know of pilots, records, squads, chats, copies, addresses of
+  directories, identities). Players' settings, graphics, sounds, maps and beacons stay. Until then: tests go on for long, features come and go.
+  Belongs to L48 and Q44.
+- **L46. The line of directories can fill up** (300 entries, each change of the leader is one): after years it needs a
+  way to begin anew with the same order. 2026-12-29.
+- **L47. Games don't compare the leader's signed sums.** Directories do, also when two of them meet for the first time. A game
+  that uses directories of two halves which never meet could be the only witness. 2026-12-29.
+- **L48. Before the real network: the button for a network of its own goes.** Directory Database Host asks one thing since 2026-12-29 (the address
+  of any directory). [Advanced...] still has [Begin a test network of its own...], and the Linux script still takes TEST. Agreed: nobody can
+  start a network from the program then.
+- **L51. Should the code be private while testing?** (He, 2026-12-29.) Told: it doesn't make pilots safer, testers may ask for the source (AGPL),
+  and private builds cost money. Public until he says otherwise.
+- **L49. A change that only counts at one of two directories.** Shown calmly now, and named in the log. A request that waited its 7 days at one
+  directory waits again at a new one (it can't know that they passed). Two changes older than a week in two places stay apart until the
+  pilot changes something again. Should his game settle that by itself? 2026-12-29.
+- **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). Built: pilot code, directories as equals, email recovery
+  by two. Rest: kick and ban in Zone Host. Then squads.
+- **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for
+  many thousand pilots; pack it one day at a start.
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase
@@ -187,15 +223,13 @@ that it still happens before fixing it.
 
 ## L. Later ideas and planned work
 
-- **L1.** Online play: the server, the directory server, online zones and "Download
-  zones". **The next job** (owner, 2026-12-25), as decentralized as possible while the
-  data stays trustworthy; begins with a brainstorm. See `docs/HANDOFF.md`. It also
-  brings real rosters, and must tell players where the source code is.
+- **L1.** Online play: designed and approved 2026-12-25
+  (`docs/superpowers/specs/2026-12-25-internet-play-design.md`), built in eight steps.
 - **L2.** King of the Hill (crowns), as an add-on module or its own mode.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
   notices, extra announcements, flair).
 - **L4.** Bots inside arena packs, and saving bot line-ups in zones with
-  several arenas.
+  several arenas. (For public zones done 2026-12-25: a beacon file has each arena's bots.)
 - **L5.** A welcome message setting for your own zones, and menu colours.
 - **L6.** Choosing ship settings files from Zone Admin's Arena settings.
 - **L7.** New game modes in the Game mode builder, such as a TF2-style
@@ -205,7 +239,8 @@ that it still happens before fixing it.
 - **L10.** Hangar stations that still say "Coming soon": map editor, tileset
   editor, stats, screenshots, saving recent gameplay video,
   Export beacon.
-- **L11.** Letting players other than zone admins use some bot commands.
+- **L11.** Letting players other than zone admins use some bot commands. For online zones
+  it is built (2026-12-25, `?bot` and [Change bots]); LAN beacons stay with the host only.
 - **L12.** Sniper 1996: parts that are still approximate (prize
   distribution, some mine and shrapnel rules, special tiles). See
   `docs/SNIPER_1996.md`.
@@ -233,15 +268,104 @@ that it still happens before fixing it.
   results stay, some 15 MB a year for an arena played an hour a day. Over 90 MB (six years
   of that) no copy is kept, over 96 MB it isn't checked. Later, if ever needed: send a
   newcomer only what is new to him.
-- **L22. Scrambling the record file.** In the approved design, not built: every change
-  already shows, and with an open program anybody can undo a scramble. Advised: leave it
-  out. (2026-12-25)
+- **L22. Scrambling the record file.** Done 2026-12-26: he wants every file of game, zone and directory
+  hidden as well as possible. `net::veil`; logs stay plain, and what players edit (maps, settings, packs, bots).
 - **L23. Each game checks kills on bots for itself** (option 3 of Q31). Now they are the
   host's word, but for the kills everybody sees. Only if he still wants it. (2026-12-24)
 
 - **L24. The rest of LAN play, stage 5:** long sessions on bad connections and several
   beacons at once. Not started; it would also be a good first step for online play.
   (2026-12-25)
+
+- **L25. Old pilot names** (2026-12-25): do unused names in the pilot database ever become
+  free? Until the owner says so: never. Needed by step 4 of internet play.
+- **L26. Staff powers online** (2026-12-25): who may do what (moderator, super moderator,
+  sysop)? Needed by step 6 of internet play, with L19 (lag).
+- **L27. Zone Host, small things** from the review of step 1 (2026-12-25). None loses anything:
+  1. An owner can only be taken off the list while he is in the zone; a list of owners by name
+     with [Remove] would be better. (Best with accounts, step 2.)
+  2. (done with accounts, 2026-12-26)
+  3. "Another place" takes plain letters only and no pasting; a path with "ü" can't be typed.
+     Dropping the file on the window works.
+  4. A very long list of arenas is cut off on the Zone page.
+  5. A newer beacon that can't start has already replaced the older one under "Zones you hosted
+     before".
+  6. If a zone's identity file can't be read for a moment, the zone gets a new identity.
+  7. An owner may read about putting records back, which only LAN beacons can do.
+- **L28. Troublemakers in a public zone** (2026-12-25), before zones are open to strangers
+  (step 6): leaving and coming back gets round the three seconds between two changes of the
+  bots, and floods the chat; one player going in and out all the time makes others wait at the
+  door ("Too many are coming in at once"). Count both by connection.
+- **L30. Zones of 500 to 1,000 players** (owner, 2026-12-25: usual in the early days). Now 128 in a
+  whole zone (`room::MOST_PLAYERS`, `quic::MOST_CONNECTIONS`, Zone Host's field), my limit from LAN
+  play. To do as a job of its own: count the limit per arena, not per zone; send the positions of
+  far ships less often, as ASSS does (look up its rule first and raise it with the owner in the
+  usual words); how the original spread people over public arenas; then a test with 1,000 simulated
+  players that measures traffic and time per tick, and set the limit by that.
+- **L33. His friend's connection** (2026-12-25). Choppy over playit.gg at 140 ms. Wanted: his
+  friend's newest session log, or the "ping" lines in Zone Host's log after a game with the build
+  of 2026-12-25. That tells whether packets get lost or come unevenly.
+
+- **L36. Accounts, small things** (2026-12-25, from building step 2b):
+  1. (Done: "Chosen pilots" for who may change an arena's bots.)
+  2. A pilot signs records only with his first computer: with others his results have one
+     confirmation less.
+  3. A zone without a database: the first Dave there doesn't keep the name yet (approved design).
+  4. If the database's clock was ahead once, requests made afterwards wait longer by that much.
+  5. The game doesn't tell by itself that recovery words were set for a pilot; zones do.
+  6. Behind a relay all players look like one home, so there one stranger can use up a day's recovery
+     emails for everybody.
+  7. Sending through Gmail wasn't tried with a real account yet: the owner's test will show.
+
+- **L37. The server version, small things** (2026-12-25, from building step 3):
+  1. A directory on a server has no window from afar: its settings are changed on the PC and the
+     folder is uploaded again. Moving it back home is done by hand.
+  2. A zone on a server can only be started from there once it is shut down from afar.
+  3. Controlling a server from a second PC of the owner: the key would have to go there (now: copy
+     `control.key` by hand).
+  4. The server program isn't updated from afar.
+  5. No servers with ARM processors.
+  6. If the system kills the server program (out of memory, say), Linux with systemd starts it again
+     within seconds. Elsewhere it may stay off until that computer restarts.
+
+- **L38. The Mac download** (owner, 2026-12-25: "include a mac build"). Built 2026-12-26 (run
+  52017774618, `subspace-eternal-v0.0.1-macos`) for both kinds of Macs; the tests of the rules, zones and pilots pass
+  on a real Mac. Nobody has seen it draw: GitHub's Macs have no graphics card. Wanted: somebody with a Mac
+  who starts it (`docs/MAC-START.txt`).
+
+- **L39. Chats, small things** (2026-12-26, from building step 4a):
+  1. A zone a pilot was in can claim he was there longer than he was, back to the day he made his
+     pilot. His own game could confirm the time too, as it does with matches since 4c.
+  2. While the pilot database is away, a private message to a pilot you never wrote to can't be sent
+     (the zone's way would let its owner read it). To people in your list it waits and goes later.
+  3. A computer of yours that is off for a year loses letters that waited for it; so does one with
+     more than 500 waiting. Your other computers have them.
+- **L40. Directories as equals, small things** (2026-12-27): a computer added to a pilot at one directory is "(unknown)" in
+  the list of computers at another, as names of computers aren't swapped.
+  - **Two settled ends.** If two directories can't reach each other for more than 7 days, and a pilot's password is changed
+    differently at both meanwhile, each stays with its own ("the same pilots but for 1"). The rule to settle it exists
+    (`Deed::Unite`, with both passwords); his game has no button for it yet.
+  - One player who changes his game can make one pilot number in two groups; directories then stay different for him alone.
+  - "Your pilot" doesn't say when one of the two directories for email recovery is gone for ever. (Turn it on again.)
+  - Whoever runs a directory can try common channel names against the marks channels travel under. Channels were never secret
+    (their names are the only key, as in the original).
+  - A pilot's time played counts only what zones report to directories that still know him or did; a stranger's claim gives way
+    to that of directories the owner chose.
+- **L41. Windows servers without a graphics card** (2026-12-26: Directory Database Host closed at once on his friend's VM).
+  A download of its own brings Mesa, which draws with the processor; tried on GitHub's Windows machine. His
+  friend found it used 25% of the processor (2026-12-27): it draws once a second now while nobody touches it. Rest: two client
+  tests sometimes fail on GitHub's slow Windows machine only (`two_pilots_chat_across_zones`,
+  `deploy_find_join_and_shut_down`): give them more time.
+
+- **L42. Squads, small things** (2026-12-27): lines written while you are offline are lost, as with channels; the Chats window
+  doesn't list who is online of your squad; a squad of more than 500 pilots shows 500 in `?squadlist`; the button "Stats for last match" covers
+  the end of the F2 box's Full view on a window 1541 wide.
+- **L43. Records of all zones, small things** (2026-12-27): a zone whose matches are often denied isn't marked as a whole yet (each such match is
+  red); no ranking over several zones; the `%area` names of Continuum are right, but where one part of the map ends is our reading (five equal parts);
+  `%red` means the nearest enemy carrier on our radar, also our reading.
+
+- **Q34.** Settled by building it (owner asked for the button 2026-12-27): [Delete...] on "Your pilot" takes a pilot off the
+  computer with his chats, after a page that says so. In the database he stays.
 
 - **L44. Bots that use slanted walls** (owner, 2026-12-28: "for a later idea"). Bouncing
   bombs and bullets now turn on a wall's real slope, so a shot can be banked round a
@@ -253,6 +377,21 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.
+
+- **Q35, Q37, Q39. Backups, one official set of pilots, directories as equals** (2026-12-26 and 27): directories as equals, no
+  official set, private groups allowed. Built 2026-12-27; `docs/DESIGN.md`.
+
+- **L29. A zone behind a relay in the online list** (2026-12-25): **yes**, "Address players
+  use" in Zone Host, any address or name, not one service's only. Built with step 2;
+  `docs/DESIGN.md`, "Internet play".
+
+- **Q32. Databases that split** (2026-12-26): **yes** ("I will trust you to implement all
+  appropriate strategies"). Named spares take over by themselves; books that grew apart
+  merge. Step 5; design in `docs/superpowers/specs/2026-12-25-internet-play-design.md`.
+- **Q33. A zone owner who signs false results** (2026-12-26): **yes**, players' games
+  confirm match results online, an exception from "comparing notes is for LAN only". LAN
+  records and keys still never go online. Part 4c; same design.
 - **Q31. What instead of the security chip?** (2026-12-24) Games compare notes: yes.
   Copies on friends' computers: yes, never online. No online time stamps, no key locked
   to a Windows account, no moving seal key. Built 2026-12-25.

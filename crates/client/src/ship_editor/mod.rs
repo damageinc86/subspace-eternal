@@ -3,12 +3,10 @@
 //! arena (design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`).
 //! The panel itself is shared with the arena builder (`settings_panel`).
 
-pub mod arena_map;
-pub mod conf_doc;
-pub mod info;
 pub mod picker;
-pub mod sets;
 pub mod targets;
+
+pub use zones::ship_editor::{arena_map, conf_doc, info, sets};
 
 use crate::game::Game;
 use crate::settings_panel::{Host, Panel};
@@ -708,5 +706,11 @@ mod tests {
         assert_eq!(ShipEditor::panel_width(1000.0), 420.0);
         assert_eq!(ShipEditor::panel_width(1600.0), 672.0);
         assert_eq!(ShipEditor::panel_width(4000.0), 760.0);
+    }
+
+    #[test]
+    fn preview_map_carries_its_tileset() {
+        let t = crate::art::tileset_from_lvl(arena_map::BYTES).expect("the map's own tileset");
+        assert_eq!((t.width, t.height), (304, 160));
     }
 }
