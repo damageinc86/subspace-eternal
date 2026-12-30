@@ -76,13 +76,13 @@ class Card:
             self.out += buf
             samples -= n
 
-    def save(self, path):
+    def save(self, path, peak=0.885, fade=0.5):
         x = np.frombuffer(bytes(self.out), "<i2").astype(float)
         # The card's output let no standing voltage through.
         f = np.fft.rfft(x, 2 * len(x))
         hz = np.fft.rfftfreq(2 * len(x), 1 / RATE)
         x = np.fft.irfft(f * (hz / 45) ** 4 / (1 + (hz / 45) ** 4), 2 * len(x))[: len(x)]
-        x *= np.minimum(1, np.arange(len(x), 0, -1) / (0.5 * RATE)) * 29000 / np.abs(x).max()
+        x *= np.minimum(1, np.arange(len(x), 0, -1) / (fade * RATE)) * peak * 32767 / np.abs(x).max()
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
