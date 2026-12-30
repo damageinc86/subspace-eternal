@@ -77,6 +77,20 @@ class Card:
             samples -= n
 
 
+    def save(self, path):
+        x = np.frombuffer(bytes(self.out), "<i2").astype(float)
+        # The card's output let no standing voltage through.
+        f = np.fft.rfft(x, 2 * len(x))
+        hz = np.fft.rfftfreq(2 * len(x), 1 / RATE)
+        x = np.fft.irfft(f * (hz / 45) ** 4 / (1 + (hz / 45) ** 4), 2 * len(x))[: len(x)]
+        x *= np.minimum(1, np.arange(len(x), 0, -1) / (0.5 * RATE)) * 29000 / np.abs(x).max()
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(x.astype("<i2").tobytes())
+
+
 STEP = 0.14  # a sixteenth
 NOTE = 415.3
 # Lead: from step, steps long.
@@ -158,17 +172,34 @@ def main(path):
             c.pitch(5, 46 + 120 * math.exp(-(t - kick_at) * 38))
         c.run(int((k + 1) * TICK * RATE) - done)
         done = int((k + 1) * TICK * RATE)
-    x = np.frombuffer(bytes(c.out), "<i2").astype(float)
-    # The card's output let no standing voltage through.
-    f = np.fft.rfft(x, 2 * len(x))
-    hz = np.fft.rfftfreq(2 * len(x), 1 / RATE)
-    x = np.fft.irfft(f * (hz / 45) ** 4 / (1 + (hz / 45) ** 4), 2 * len(x))[: len(x)]
-    x *= np.minimum(1, np.arange(len(x), 0, -1) / (0.5 * RATE)) * 29000 / np.abs(x).max()
-    with wave.open(path, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(RATE)
-        w.writeframes(x.astype("<i2").tobytes())
+    c.save(path)
+
+
+# The match's bell: the original's (a B at 1989 Hz, a second one a little above
+# that shimmers against it, partials about 650 Hz to each side, a short ping).
+BELL = ((0x01, 0x25, 0xF2, 0xF4, 0), (0x03, 0x00, 0xF2, 0xF4, 0), 0x02)
+PING = ((0x05, 0x1C, 0xF6, 0x06, 0), (0x07, 0x08, 0xF6, 0x06, 0), 0x00)
+
+
+def bell(path):
+    """The ding of a match's end and its echo, nothing else (owner): 0.32
+    seconds apart, each a little over half as loud."""
+    c = Card()
+    done = 0
+    parts = ((BELL, 1989 / 3, 0), (BELL, 2143 / 3, 10), (PING, 6277 / 7, 8))
+    for k in range(int(4.6 / TICK)):
+        t = k * TICK
+        for n in range(8):
+            if n * 0.32 <= t + 1e-9 < n * 0.32 + TICK:
+                # The first rings out on its own voices; the echoes take turns.
+                first = 0 if n == 0 else 3 if n % 2 else 6
+                for v, (instrument, hz, quiet) in enumerate(parts, first):
+                    c.off(v)
+                    c.load(v, instrument, quiet + 7 * n)
+                    c.pitch(v, hz)
+        c.run(int((k + 1) * TICK * RATE) - done)
+        done = int((k + 1) * TICK * RATE)
+    c.save(path)
 
 
 if __name__ == "__main__":
