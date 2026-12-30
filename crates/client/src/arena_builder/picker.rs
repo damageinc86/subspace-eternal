@@ -25,6 +25,10 @@ const TOP: f32 = 28.0;
 /// Said when a locked column is clicked.
 const LOCKED_NOTE: &str =
     "These are locked in with this Base Duel mode: it was built with this settings file and map.";
+/// Said when a Killer Wasp mode is chosen (only its test arena in the Game
+/// mode builder can be played so far).
+const NO_WASP_PACKS: &str =
+    "Killer Wasp can't go into an arena pack yet: fly it in the Game mode builder.";
 /// Said for a Base Duel mode saved before modes kept their settings file.
 const RESAVE_NOTE: &str = "This Base Duel mode was saved before modes kept their settings file: overwrite it in the Game mode builder to lock its settings file in.";
 const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
@@ -213,7 +217,11 @@ pub struct Picker {
 pub(crate) fn load_sets(conf: &Path) -> Vec<SetRef> {
     let mut out: Vec<SetRef> = sets::templates()
         .iter()
-        .zip([("SVS", "svs.conf"), ("Trench Wars", "trench.conf")])
+        .zip([
+            ("SVS", "svs.conf"),
+            ("Trench Wars", "trench.conf"),
+            ("Killer Wasp", "killer-wasp.conf"),
+        ])
         .map(|((_, text), (name, file_name))| SetRef {
             name: name.to_owned(),
             folder: BUILT_IN.to_owned(),
@@ -1320,6 +1328,11 @@ impl Picker {
                         self.status = Some(format!("{} can't be read: {p}", m.name));
                         return None;
                     }
+                    if matches!(m.kind, Some(modes::ModeKind::KillerWasp(_))) {
+                        // (Its messages between computers don't exist yet.)
+                        self.status = Some(NO_WASP_PACKS.into());
+                        return None;
+                    }
                     let name = m.name.clone();
                     if self.mode != i {
                         // The map list may change with the mode.
@@ -2138,7 +2151,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let conf = d.join("conf");
         std::fs::create_dir_all(&conf).unwrap();
-        let [(_, svs), (_, trench)] = sets::templates();
+        let [(_, svs), (_, trench), _] = sets::templates();
         sets::create(&conf, "pub", svs).unwrap();
         sets::create(&conf, "tw", trench).unwrap();
         std::fs::write(conf.join("tw").join("tw-vie.conf"), svs).unwrap();
@@ -2189,6 +2202,19 @@ mod tests {
     }
 
     #[test]
+    fn killer_wasp_stays_out_of_arena_packs_for_now() {
+        let (d, conf, _) = setup("wasp");
+        let text =
+            modes::wasp::rules::mode_text("Wasps", &modes::wasp::rules::WaspRules::default());
+        crate::mode_editor::files::create(&d, &text, "Wasps").unwrap();
+        let mut p = Picker::new(&d, &conf);
+        let before = p.mode;
+        choose_mode(&mut p, "Wasps");
+        assert_eq!(p.mode, before);
+        assert_eq!(p.status.as_deref(), Some(NO_WASP_PACKS));
+    }
+
+    #[test]
     fn sets_split_by_the_chosen_mode() {
         let (_, _, mut p) = setup("split");
         choose_mode(&mut p, "Standard VIE flag game");
@@ -2201,10 +2227,16 @@ mod tests {
             .collect();
         assert_eq!(
             inc,
-            [(
-                "Trench Wars".to_owned(),
-                "FlagMode is 2, needs 0 (+2 more)".to_owned()
-            )]
+            [
+                (
+                    "Trench Wars".to_owned(),
+                    "FlagMode is 2, needs 0 (+2 more)".to_owned()
+                ),
+                (
+                    "Killer Wasp".to_owned(),
+                    "MaxFlags is 0, needs 1 or more (+1 more)".to_owned()
+                )
+            ]
         );
         open_folder(&mut p, "tw");
         assert_eq!(names(&p, &p.compatible()), ["tw-vie"]);
@@ -2847,7 +2879,7 @@ mod tests {
     #[test]
     fn the_window_grows_with_the_screen() {
         let (_, conf, _) = setup("grow");
-        let [(_, svs), _] = sets::templates();
+        let [(_, svs), ..] = sets::templates();
         for i in 0..40 {
             std::fs::write(conf.join("pub").join(format!("extra{i:02}.conf")), svs).unwrap();
         }
@@ -2881,7 +2913,7 @@ mod tests {
     #[test]
     fn the_mouse_wheel_scrolls_a_long_column() {
         let (_, conf, _) = setup("wheel");
-        let [(_, svs), _] = sets::templates();
+        let [(_, svs), ..] = sets::templates();
         for i in 0..40 {
             std::fs::write(conf.join("pub").join(format!("extra{i:02}.conf")), svs).unwrap();
         }

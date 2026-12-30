@@ -435,7 +435,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let conf = d.join("conf");
         std::fs::create_dir_all(&conf).unwrap();
-        let [(_, svs), (_, trench)] = sets::templates();
+        let [(_, svs), (_, trench), _] = sets::templates();
         sets::create(&conf, "pub", svs).unwrap();
         sets::create(&conf, "tw", trench).unwrap();
         let ed = ModeEditor::new(&d);

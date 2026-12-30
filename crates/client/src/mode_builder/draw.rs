@@ -172,6 +172,48 @@ fn list(
     }
 }
 
+/// What was found on the map for Killer Wasp.
+fn wasp_rows(w: &modes::wasp::scan::Scan) -> Vec<(String, TextColour)> {
+    let mut rows = Vec::new();
+    if let Some(l) = &w.layout {
+        rows.push((
+            "Everything Killer Wasp needs is here:".into(),
+            TextColour::Green,
+        ));
+        let pods: u32 = l.fields.iter().filter_map(|f| f.pods).sum();
+        for text in [
+            format!("  Freighter track: {} tiles long", l.track.tiles.len()),
+            format!(
+                "  Cargo bays: {} orange, {} blue",
+                l.bays[0].len(),
+                l.bays[1].len()
+            ),
+            if pods > 0 {
+                format!("  Cargo fields: {} ({pods} pods asked for)", l.fields.len())
+            } else {
+                format!("  Cargo fields: {}", l.fields.len())
+            },
+        ] {
+            rows.push((text, TextColour::White));
+        }
+        for s in &l.stations {
+            let [(a, _), (b, _)] = &s.sides;
+            rows.push((
+                format!("  Station {}: {} / {}", s.number, a.name(), b.name()),
+                TextColour::White,
+            ));
+        }
+    } else {
+        rows.push((
+            "This map isn't ready for Killer Wasp yet:".into(),
+            TextColour::Red,
+        ));
+    }
+    rows.extend(w.problems.iter().map(|p| (p.clone(), TextColour::Red)));
+    rows.extend(w.warnings.iter().map(|p| (p.clone(), TextColour::Yellow)));
+    rows
+}
+
 /// The Bots section shows: the Game mode builder flying a scanned Base
 /// Duel map.
 fn bots_section(b: &ModeBuilder) -> bool {
@@ -326,6 +368,7 @@ fn layout_at(
         && progress.is_none()
         && !b.preview_declined
         && !b.leaving
+        && !(b.is_killer_wasp() && b.not_ready().is_some())
     {
         b.chosen().map(|map| {
             wrap_text(
@@ -478,6 +521,8 @@ fn layout_at(
             &mut y,
             if b.is_base_duel() {
                 "Scanning Base Duel regions..."
+            } else if b.is_killer_wasp() {
+                "Scanning map regions for Killer Wasp..."
             } else {
                 "Scanning game mode..."
             }
@@ -510,7 +555,9 @@ fn layout_at(
             y += 4.0;
         }
         let mut rows: Vec<(String, TextColour)> = Vec::new();
-        if !b.is_base_duel() {
+        if let Some(w) = &b.wasp {
+            rows.extend(wasp_rows(w));
+        } else if !b.is_base_duel() {
             rows.push(("Game mode loaded.".into(), TextColour::White));
         } else if scan.bases.is_empty() {
             rows.push((NO_BASES.into(), TextColour::Red));
@@ -634,8 +681,7 @@ fn layout_at(
             }
             let mut back_x = X + PAD;
             {
-                let save = if matches!(&b.scan, Some(s) if !b.is_base_duel() || !s.bases.is_empty())
-                {
+                let save = if b.not_ready().is_none() {
                     TextColour::Yellow
                 } else {
                     TextColour::Blue
@@ -1335,17 +1381,13 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         }
         Click::ConfirmClearGraphics | Click::CancelClearGraphics => {}
         Click::CloseGraphics => b.close_graphics(),
-        Click::Save => match &b.scan {
-            Some(s) if !b.is_base_duel() || !s.bases.is_empty() => {
-                b.naming = Some(b.default_name())
-            }
-            Some(_) => b.status = Some(NO_BASES.into()),
-            _ => b.status = Some("Scan a map first.".into()),
+        Click::Save => match b.not_ready() {
+            None => b.naming = Some(b.default_name()),
+            Some(why) => b.status = Some(why.into()),
         },
         Click::Exit => {
-            let unsaved_mode = b.workspace == Workspace::GameModeBuilder
-                && matches!(b.scan, Some(ref s) if !b.is_base_duel() || !s.bases.is_empty())
-                && !b.saved;
+            let unsaved_mode =
+                b.workspace == Workspace::GameModeBuilder && b.not_ready().is_none() && !b.saved;
             if unsaved_mode || b.unsaved_graphics() {
                 b.leaving = true;
             } else {

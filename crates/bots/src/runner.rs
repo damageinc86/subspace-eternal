@@ -591,6 +591,13 @@ impl Runner {
             .is_some_and(|b| b.behaviour == Some(Behaviour::WarzoneFlagging))
     }
 
+    /// The bots in play.
+    pub fn ids(&self) -> Vec<u16> {
+        (0..self.brains.len() as u16)
+            .filter(|&id| self.lineup.bot_of(id).is_some())
+            .collect()
+    }
+
     pub fn name_of(&self, id: u16) -> Option<&str> {
         self.lineup
             .bot_of(id)

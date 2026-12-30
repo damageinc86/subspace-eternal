@@ -67,7 +67,7 @@ fn conf_in(folder: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Starting points for a new set: the game's own settings.
-pub fn templates() -> [(&'static str, &'static str); 2] {
+pub fn templates() -> [(&'static str, &'static str); 3] {
     [
         (
             "SVS (built in)",
@@ -76,6 +76,10 @@ pub fn templates() -> [(&'static str, &'static str); 2] {
         (
             "Trench Wars (built in)",
             include_str!("../../../../assets/ships/trench.conf"),
+        ),
+        (
+            "Killer Wasp (built in)",
+            include_str!("../../../../assets/ships/killer-wasp.conf"),
         ),
     ]
 }

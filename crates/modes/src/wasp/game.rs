@@ -282,6 +282,19 @@ impl Wasp {
         }
     }
 
+    /// One line for `?time`.
+    pub fn status(&self) -> String {
+        let score = format!("Orange {} - {} Blue", self.rounds[0], self.rounds[1]);
+        match (&self.phase, self.layout.is_some()) {
+            (_, false) => "This map has no Killer Wasp regions.".into(),
+            (Phase::Idle, _) => "Killer Wasp: type .startkw to start a match.".into(),
+            (Phase::Choosing(t), _) => {
+                format!("Pick your role ({} seconds left).", t.div_ceil(100))
+            }
+            _ => score,
+        }
+    }
+
     pub fn command(
         &mut self,
         world: &mut World,

@@ -1,5 +1,5 @@
 //! Engineering > Game mode builder (owner, 2026-12-10): pick a buildable
-//! kind of mode (Base Duel for now) and a map, scan the map's regions,
+//! kind of mode (Base Duel, Killer Wasp) and a map, scan the map's regions,
 //! fly the map with the mode running, and save the mode for that map.
 //! The Arena Extended graphics editor shares the arena picker and flying
 //! preview so graphics can be assigned and tested against the mode's events.
@@ -73,7 +73,10 @@ pub fn apply_bot_request(
 /// The kinds of mode the builder makes.
 const BASE_DUEL_LABEL: &str = "Base Duel";
 
+const KILLER_WASP_LABEL: &str = "Killer Wasp";
+
 const BASE_DUEL: usize = 0;
+const KILLER_WASP: usize = 1;
 const SCAN_ANIMATION_TIME: Duration = Duration::from_millis(650);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +166,9 @@ pub struct ModeBuilder {
     pub map_folder_open: bool,
     pub map: Option<usize>,
     pub scan: Option<Scan>,
+    /// What the map's regions say about Killer Wasp, when that is the mode
+    /// (`scan` then only says that the map was read).
+    pub wasp: Option<modes::wasp::scan::Scan>,
     scan_animation_started: Option<Instant>,
     pub preview_declined: bool,
     preview_requested: bool,
@@ -226,6 +232,7 @@ impl ModeBuilder {
             map_folder_open: false,
             map: None,
             scan: None,
+            wasp: None,
             scan_animation_started: None,
             preview_declined: false,
             preview_requested: false,
@@ -344,14 +351,37 @@ impl ModeBuilder {
         self.scan_selected_mode();
     }
 
-    /// The Game mode builder's modes: Base Duel (owner, as in #15).
+    /// The Game mode builder's modes: Base Duel (owner, as in #15) and
+    /// Killer Wasp (owner, 2026-12-29).
     fn mode_names(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(BASE_DUEL_LABEL)
+        [BASE_DUEL_LABEL, KILLER_WASP_LABEL].into_iter()
     }
 
-    /// The chosen pack's mode in the graphics editor; else Base Duel.
+    /// The chosen pack's mode in the graphics editor; else the picked kind.
     fn mode_name(&self) -> &str {
-        self.pack_mode.as_ref().map_or(BASE_DUEL_LABEL, |m| &m.name)
+        match &self.pack_mode {
+            Some(m) => &m.name,
+            None if self.kind == KILLER_WASP => KILLER_WASP_LABEL,
+            None => BASE_DUEL_LABEL,
+        }
+    }
+
+    pub(super) fn is_killer_wasp(&self) -> bool {
+        self.pack_mode.is_none() && self.mode_picked && self.kind == KILLER_WASP
+    }
+
+    /// Why the scanned map can't be saved as a game mode.
+    pub(super) fn not_ready(&self) -> Option<&'static str> {
+        let Some(scan) = &self.scan else {
+            return Some("Scan a map first.");
+        };
+        if self.is_base_duel() && scan.bases.is_empty() {
+            return Some(NO_BASES);
+        }
+        if self.wasp.as_ref().is_some_and(|w| w.layout.is_none()) {
+            return Some(WASP_PROBLEMS);
+        }
+        None
     }
 
     pub(super) fn is_base_duel(&self) -> bool {
@@ -416,7 +446,7 @@ impl ModeBuilder {
     }
 
     pub fn choose_mode(&mut self, index: usize) {
-        if index != BASE_DUEL {
+        if index > KILLER_WASP {
             return;
         }
         let saved = self.saved && self.mode_picked && self.kind == index;
@@ -483,6 +513,7 @@ impl ModeBuilder {
         self.unsaved = false;
         self.live_dirty = false;
         self.scan = None;
+        self.wasp = None;
         self.scan_animation_started = None;
         self.preview_declined = false;
         self.preview_requested = false;
@@ -510,7 +541,11 @@ impl ModeBuilder {
             self.graphic_slots.clear();
             return;
         }
-        self.graphic_slots = modes::baseduel::graphic_slots();
+        self.graphic_slots = if self.is_killer_wasp() {
+            modes::ModeKind::KillerWasp(Default::default()).graphic_slots()
+        } else {
+            modes::baseduel::graphic_slots()
+        };
         crate::freeze_log::event(format_args!(
             "mode builder discovered {} graphics events for {} (arena map: {})",
             self.graphic_slots.len(),
@@ -528,6 +563,27 @@ impl ModeBuilder {
             self.status = Some(format!("{}: This map can't be read.", m.name));
             return;
         };
+        if self.is_killer_wasp() {
+            let found = modes::wasp::scan::scan(&map);
+            crate::freeze_log::event(format_args!(
+                "mode builder scan {} on {}: {}, {} problems",
+                self.mode_name(),
+                m.file,
+                if found.layout.is_some() {
+                    "complete"
+                } else {
+                    "not complete"
+                },
+                found.problems.len()
+            ));
+            for w in found.problems.iter().chain(&found.warnings) {
+                crate::freeze_log::event(format_args!("mode builder scan: {w}"));
+            }
+            self.wasp = Some(found);
+            self.scan = Some(Scan::default());
+            self.scan_animation_started = Some(Instant::now());
+            return;
+        }
         let result = modes::bdscan::scan(&map);
         crate::freeze_log::event(format_args!(
             "mode builder scan {} on {}: {} graphics slots, {} bases",
@@ -685,6 +741,8 @@ impl ModeBuilder {
         if self.scan.is_none() {
             self.status
                 .get_or_insert_with(|| "Choose a readable map first.".into());
+        } else if self.is_killer_wasp() && self.not_ready().is_some() {
+            self.status = Some(WASP_PROBLEMS.into());
         } else if self.set.is_none() && self.pack_start.is_none() {
             self.status = Some("Choose a settings file to fly the map.".into());
         } else {
@@ -871,11 +929,26 @@ impl ModeBuilder {
     pub fn mode_text(&self, name: &str) -> Option<String> {
         let scan = self.scan.as_ref()?;
         let m = self.chosen()?;
+        let map_folder = self.folders.get(self.folder).map(|f| f.name.clone());
+        let set = self.set.and_then(|i| self.sets.get(i));
+        if self.is_killer_wasp() {
+            self.wasp.as_ref()?.layout.as_ref()?;
+            let rules = modes::wasp::rules::WaspRules {
+                map: m.file.clone(),
+                map_size: m.bytes.len() as u64,
+                map_check: modes::baseduel::crc32(&m.bytes),
+                map_folder,
+                settings_folder: set.map(|s| s.folder.clone()),
+                settings_file: set.map(|s| s.file_name.clone()),
+                ..Default::default()
+            };
+            return Some(modes::wasp::rules::mode_text(name, &rules));
+        }
         let mut rules = base_duel_rules(m, scan);
         // The settings file and maps folder go with the mode: the arena
         // builder locks them in (owner, 2026-12-15).
-        rules.map_folder = self.folders.get(self.folder).map(|f| f.name.clone());
-        if let Some(set) = self.set.and_then(|i| self.sets.get(i)) {
+        rules.map_folder = map_folder;
+        if let Some(set) = set {
             rules.settings_folder = Some(set.folder.clone());
             rules.settings_file = Some(set.file_name.clone());
         }
@@ -884,11 +957,8 @@ impl ModeBuilder {
 
     /// Save the scanned mode as `name` in `library/modes` of `base`.
     pub fn save(&mut self, base: &Path, name: &str) -> Result<PathBuf, String> {
-        let Some(scan) = &self.scan else {
-            return Err("Scan a map first.".into());
-        };
-        if self.is_base_duel() && scan.bases.is_empty() {
-            return Err(NO_BASES.into());
+        if let Some(why) = self.not_ready() {
+            return Err(why.into());
         }
         let text = self.mode_text(name).ok_or("Scan a map first.")?;
         let file = crate::mode_editor::files::create(base, &text, name)?;
@@ -907,11 +977,8 @@ impl ModeBuilder {
     /// Overwrite saved mode `name` with the scanned mode, and update every
     /// arena pack holding it (owner, 2026-12-15).
     pub fn save_over(&mut self, name: &str) -> Result<PathBuf, String> {
-        let Some(scan) = &self.scan else {
-            return Err("Scan a map first.".into());
-        };
-        if self.is_base_duel() && scan.bases.is_empty() {
-            return Err(NO_BASES.into());
+        if let Some(why) = self.not_ready() {
+            return Err(why.into());
         }
         // Graphics live in arena packs, not in modes (owner, 2026-12-16).
         let text = self.mode_text(name).ok_or("Scan a map first.")?;
@@ -947,6 +1014,10 @@ fn base_duel_rules(map: &maps::MapEntry, scan: &Scan) -> modes::baseduel::BaseDu
         ..Default::default()
     }
 }
+
+/// What the builder says when a map lacks regions Killer Wasp needs (they
+/// are listed).
+pub const WASP_PROBLEMS: &str = "This map isn't ready for Killer Wasp yet: see the red lines.";
 
 /// What the builder says when a map has no Base Duel points.
 pub const NO_BASES: &str = "No base duel warp-in/tag points found on this map.";
@@ -1513,6 +1584,43 @@ mod tests {
             b.status.as_deref(),
             Some("Choose a settings file to fly the map.")
         );
+    }
+
+    #[test]
+    fn killer_wasp_is_built_from_its_map() {
+        let d = base("wasp");
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        assert_eq!(
+            b.mode_names().collect::<Vec<_>>(),
+            ["Base Duel", "Killer Wasp"]
+        );
+        b.choose_mode(1);
+        pick_set(&mut b, "Built-in", "Killer Wasp");
+        // A map without its regions: said, and neither flown nor saved.
+        pick(&mut b, "bd", "bdeg");
+        assert!(b.wasp.as_ref().is_some_and(|w| !w.problems.is_empty()));
+        b.request_preview();
+        assert!(b.take_preview().is_none());
+        assert_eq!(b.status.as_deref(), Some(WASP_PROBLEMS));
+        assert!(b.save(&d, "Wasps").is_err());
+        // The game's own map: everything is there.
+        pick(&mut b, "Built-in", "killer-wasp");
+        assert_eq!(b.not_ready(), None);
+        b.request_preview();
+        let start = b.take_preview().expect("the arena to fly");
+        assert_eq!(start.settings_name, "killer-wasp.conf");
+        let file = b.save(&d, "Wasps").unwrap();
+        let saved = modes::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let modes::ModeKind::KillerWasp(r) = saved.kind else {
+            panic!("not Killer Wasp")
+        };
+        assert!(r.fits_map("killer-wasp.lvl", &start.map));
+        assert_eq!(r.settings_file.as_deref(), Some("killer-wasp.conf"));
+        // Back to Base Duel: nothing of it is left.
+        b.choose_mode(0);
+        assert!(b.wasp.is_none() && b.is_base_duel());
+        let (g, _) = crate::game::Game::arena(&start, sim::settings::ShipKind::Spider).unwrap();
+        assert!(g.mode.wasp().is_some_and(|w| w.layout().is_some()));
     }
 
     #[test]

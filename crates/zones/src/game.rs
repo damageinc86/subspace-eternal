@@ -150,7 +150,7 @@ impl Game {
         world.apply_cfg(&cfg);
         let mut g = Self::build(world, kind, near);
         g.cfg = cfg;
-        g.mode = modes::Runner::new(&mode);
+        g.mode = modes::Runner::on_map(&mode, &g.world.map);
         g.mode_info = mode;
         g.apply_mode_rules();
         let (mut lineup, perms, problems) = match &c.lineup {
@@ -566,6 +566,13 @@ impl Game {
         } else {
             self.mode.tick(&mut self.world, &name)
         };
+        let log = self.log_name();
+        if let Some(w) = self.mode.wasp_mut() {
+            w.bots = self.bots.ids();
+            for line in w.take_log() {
+                crate::freeze_log::event(format_args!("{log}killer wasp: {line}"));
+            }
+        }
         tick_stage(5, tick);
         self.mode_out.extend(out);
         let mut events = std::mem::take(&mut self.world.events);
@@ -609,6 +616,11 @@ impl Game {
         if !self.world.allows_ship(kind) {
             self.bot_notices
                 .push("That ship is not enabled in this arena's settings.".into());
+            return;
+        }
+        if !self.spectating() && self.mode.wasp().is_some_and(|w| !w.may_change_ship()) {
+            self.bot_notices
+                .push("Your role decides your ship: pick it when a match starts.".into());
             return;
         }
         self.world.spectate(self.me, false);
@@ -1073,7 +1085,7 @@ impl Game {
         world.apply_cfg(&cfg);
         let mut g = Self::build(world, kind, None);
         g.cfg = cfg;
-        g.mode = modes::Runner::new(&mode);
+        g.mode = modes::Runner::on_map(&mode, &g.world.map);
         g.extended = crate::extended::ExtendedPlan::for_arena(&mode, start);
         g.mode_info = mode;
         g.apply_mode_rules();
@@ -1084,7 +1096,7 @@ impl Game {
     /// builder, after a change to the kind of flag game).
     pub fn restart_flag_game(&mut self) {
         self.recycle();
-        self.mode = modes::Runner::new(&self.mode_info);
+        self.mode = modes::Runner::on_map(&self.mode_info, &self.world.map);
         self.apply_mode_rules();
         self.mode_out.clear();
     }

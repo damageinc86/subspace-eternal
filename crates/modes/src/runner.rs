@@ -97,6 +97,9 @@ impl Runner {
 
     /// Base Duel's round clock ("MM:SS") while a round is on.
     pub fn round_clock(&self) -> Option<String> {
+        if let Some(w) = &self.wasp {
+            return w.round_clock();
+        }
         self.duel.as_ref()?.round_clock()
     }
 
@@ -125,6 +128,10 @@ impl Runner {
     }
 
     pub fn watch(&mut self) {
+        // (Killer Wasp over a network comes later.)
+        if self.wasp.is_some() {
+            return;
+        }
         match &mut self.duel {
             Some(d) => d.watch(),
             None => self.turf.watch(),
@@ -162,6 +169,9 @@ impl Runner {
 
     /// One line for `?time` and the screen.
     pub fn status(&self) -> String {
+        if let Some(w) = &self.wasp {
+            return w.status();
+        }
         match &self.duel {
             Some(d) => d.status(),
             None => self.turf.status(),
