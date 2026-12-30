@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn every_original_sound_decodes() {
-        assert_eq!(Sfx::ALL.len(), 85);
+        assert_eq!(Sfx::ALL.len(), 86);
         for &sfx in Sfx::ALL {
             let pcm = decode_wav(sfx.built_in()).unwrap_or_else(|| panic!("{sfx:?}"));
             // All 22 050 Hz mono, except a few chat "bongs" at 11 025 Hz.

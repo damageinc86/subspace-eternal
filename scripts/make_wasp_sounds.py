@@ -219,59 +219,48 @@ def forge():
     save("kwforge.wav", ring + 1.4 * burst + 0.6 * hiss, 0.7)
 
 
-def go():
-    """A round begins: an electric guitar "says" GOOO GO GO GO GOOOOO (owner,
-    2026-12-30: "waaoowww wahh wahh wahh wahhwwww"): the whammy bar bends each
-    note, a wah pedal opens and shuts its mouth, and the last one dives away.
-    Rough as an old sound card: 11 kHz, 8 bits."""
-    total = int(RATE * 3.1)
-    t = np.arange(total) / RATE
-    hz, loud, mouth = np.full(total, 220.0), np.zeros(total), np.full(total, 350.0)
+# Notes of the round's start: when, how long, semitones from A3.
+GO = ((0.0, 0.62, 12), (0.66, 0.3, 10), (0.99, 0.3, 7), (1.32, 0.3, 5), (1.65, 1.35, 0))
 
-    def note(at, long, bend, wah, end=0.03):
-        """`bend`: (part of the note, semitones from A3); `wah`: the same in Hz."""
-        i, n = int(at * RATE), int(long * RATE)
-        k = np.linspace(0, 1, n)
-        semi = np.interp(k, *zip(*bend))
-        hz[i : i + n] = 220 * 2 ** (semi / 12)
-        mouth[i : i + n] = np.exp(np.interp(k, [a for a, _ in wah], [np.log(b) for _, b in wah]))
-        s = k * long
-        loud[i : i + n] = np.minimum(1, s / 0.006) * np.minimum(1, (long - s) / end) * (0.75 + 0.25 * np.exp(-s * 9))
 
-    # Waaaooowww: scooped up, held, and let down.
-    note(0.0, 0.86, [(0, 4), (0.1, 7.4), (0.2, 7), (0.55, 7), (1, -3)],
-         [(0, 380), (0.14, 1900), (0.45, 1300), (1, 330)], 0.08)
-    # Wahh wahh wahh.
-    for k in range(3):
-        note(0.95 + 0.25 * k, 0.2, [(0, 4), (0.25, 7), (0.6, 7), (1, 4.5)], [(0, 380), (0.35, 2100), (1, 520)])
-    # Wahhhwwwww: the bar goes all the way down.
-    note(1.72, 1.36, [(0, 5), (0.06, 7.3), (0.12, 7), (0.32, 7), (0.62, -2), (0.85, -14), (1, -24)],
-         [(0, 380), (0.1, 2300), (0.4, 1500), (0.75, 600), (1, 220)], 0.35)
-    # The hand on the bar shakes the long ones.
-    long = ((t > 0.2) & (t < 0.5)) | ((t > 1.95) & (t < 2.7))
-    hz *= 2 ** (0.45 * np.sin(2 * np.pi * 6.2 * t) * long / 12)
-    phase = np.cumsum(hz) / RATE
-    # Two strings, a fifth apart and a little out of tune, and the pick.
+def go(kind="synth", name="kwgo.wav"):
+    """A round begins: GOOO GO GO GO GOOOOO as long held notes that step down,
+    with an echo, and just a touch of the whammy bar at the end of each (owner,
+    2026-12-30). `kind`: "speaker" (a PC's: one bare square wave), "synth" (a
+    MIDI lead) or "guitar" (a MIDI guitar)."""
+    total = int(RATE * 4.2)
+    dry = np.zeros(total)
     saw = lambda p: 2 * (p % 1) - 1
-    x = saw(phase) + 0.8 * saw(phase * 1.004 + 0.3) + 0.35 * saw(phase * 1.498) + 0.3 * np.sign(np.sin(np.pi * phase))
-    pick = np.zeros(total)
-    for at in (0, 0.95, 1.2, 1.45, 1.72):
+    square = lambda p, wide: np.where(p % 1 < wide, 1.0, -1.0)
+    for at, long, semi in GO:
+        n = int(long * RATE)
+        s = np.arange(n) / RATE
+        last = long > 1
+        # Held, then it sinks a little: most on the last one.
+        sink = -np.clip((s - long * 0.55) / (long * 0.45), 0, 1) ** 1.6 * (3.0 if last else 0.7)
+        shake = 0.18 * np.sin(2 * np.pi * 5.5 * s) * np.clip((s - 0.25) / 0.3, 0, 1)
+        hz = 220 * 2 ** ((semi + sink + shake) / 12)
+        p = np.cumsum(hz) / RATE
+        if kind == "speaker":
+            x = square(p, 0.5)
+        elif kind == "synth":
+            # Two pulses that beat against each other, and one an octave down.
+            wide = 0.36 + 0.12 * np.sin(2 * np.pi * 0.9 * (s + at))
+            x = square(p, wide) + square(p * 1.006 + 0.2, 0.5) + 0.7 * square(p / 2, 0.5) + 0.5 * saw(p * 0.996)
+        else:
+            x = sum(g * saw(p * r * d) for r, g in ((1, 1), (1.4983, 0.55), (0.5, 0.6)) for d in (0.998, 1.003))
+            x = np.tanh(low(x, 2600) * 1.6)
+        edge = np.minimum(1, s / 0.008) * np.minimum(1, (long - s) / (0.45 if last else 0.04))
         i = int(at * RATE)
-        pick[i : i + 260] = rng.normal(size=260) * np.linspace(1, 0, 260)
-    x = np.tanh(high(x * loud, 110) * 3.5) + 0.5 * pick
-    # The pedal: a narrow band that moves (a state-variable filter).
-    out, a, b = np.empty(total), 0.0, 0.0
-    f = 2 * np.sin(np.pi * mouth / RATE)
-    for i in range(total):
-        a += f[i] * b
-        c = x[i] - a - 0.24 * b
-        b += f[i] * c
-        out[i] = b + 0.28 * a
-    y = np.tanh(1.5 * out / np.abs(out).max() * 2.2) * np.clip(loud * 3, 0, 1)
-    y = low(high(y, 100), 4300)
-    # The sound card.
-    y = np.repeat(y[::2], 2)[:total]
-    save("kwgo.wav", np.round(y / np.abs(y).max() * 100) / 100, 0.8)
+        dry[i : i + n] += x * edge * (0.8 + 0.2 * np.exp(-s * 6))
+    dry = low(dry, {"speaker": 6500, "synth": 4200, "guitar": 3200}[kind])
+    # The echo comes back every 0.24 seconds, softer and duller.
+    out, back = dry.copy(), dry
+    for k in range(5):
+        back = low(np.concatenate([np.zeros(int(0.24 * RATE)), back])[:total], 2800) * 0.46
+        out += back
+    out *= np.clip((4.2 - np.arange(total) / RATE) / 0.4, 0, 1)
+    save(name, out, 0.62)
 
 
 if __name__ == "__main__":
