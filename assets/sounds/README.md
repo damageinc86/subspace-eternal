@@ -16,3 +16,6 @@ portal), `warppnt` (portal placed); toggles `multion`, `multioff`,
 `stealth`, `cloak`, `xradar`, `antiwarp`, `off`; `prize`; `flag`; powerball
 `goal`, `ballbnc`, `catch`, `throw`; chat sounds `bong1-26`; `victory`,
 `victoryl` (music); `hum` (not used by either reference); `arena-enter`.
+
+Our own, made by `scripts/make_wasp_sounds.py` for Killer Wasp (placeholders):
+`kwstart` (heavy guitar, then a sword clang), `kwsword`, `kwmace`.

@@ -20,6 +20,7 @@ mod combat;
 mod commands;
 mod controls;
 mod counter_digits;
+mod dev_script;
 mod display;
 mod extended;
 mod fullscreen;
@@ -47,6 +48,7 @@ mod sound_pack;
 mod statbox;
 mod stats_window;
 mod ui;
+mod wasp;
 mod world_records;
 mod zone_admin;
 
@@ -627,6 +629,8 @@ async fn main() {
     let mut sniper_bonus_tex: Option<Texture2D> = None;
     let mut graphics_pack = graphics_pack::Picker::default();
     let mut sound_pack = sound_pack::Picker::default();
+    let mut wasp = wasp::Screen::default();
+    let mut script = dev_script::Script::load();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
     // Seconds not yet counted by the hangar's 100 Hz clock.
@@ -775,6 +779,7 @@ async fn main() {
                 sniper_art_backup = Some(backup);
                 ships_tex = texture(&art.ships);
                 nightwasp_tex = texture(&art.nightwasp);
+                wasp.forget_pictures();
             } else {
                 game.bot_notices.push(
                     "Sniper: optional shipset missing or invalid; add shipsets/Sniper/ships.bmp."
@@ -790,6 +795,7 @@ async fn main() {
                 art.ships_source = source;
                 ships_tex = texture(&art.ships);
                 nightwasp_tex = texture(&art.nightwasp);
+                wasp.forget_pictures();
                 if let Screen::Hangar(h) = &mut screen {
                     h.refresh_shipset(&art);
                 }
@@ -1072,6 +1078,7 @@ async fn main() {
                 if shipset.update(&mut art, &default_nightwasp, &graphics_base) {
                     ships_tex = texture(&art.ships);
                     nightwasp_tex = texture(&art.nightwasp);
+                    wasp.forget_pictures();
                     h.refresh_shipset(&art);
                 }
             } else {
@@ -1288,6 +1295,9 @@ async fn main() {
                 bots_window.open = false;
                 chats.window.open = false;
             }
+        }
+        if let Some(s) = &script {
+            input = s.held();
         }
         if dev.autopilot {
             input = autopilot(game.tick);
@@ -1743,6 +1753,13 @@ async fn main() {
                                             });
                                             if let (Some(fi), Some(mi)) = (fi, mi) {
                                                 b.choose_map(fi, mi);
+                                                // The mode the map is for.
+                                                if b.scan
+                                                    .as_ref()
+                                                    .is_some_and(|s| s.bases.is_empty())
+                                                {
+                                                    b.choose_mode(1);
+                                                }
                                                 b.request_preview();
                                             }
                                         }
@@ -1975,6 +1992,20 @@ async fn main() {
                 editor_leave = chosen.take();
             }
         }
+        // Killer Wasp's window where roles are picked goes before what is
+        // under it.
+        let picking = wasp.takes_mouse(view::ui_mouse())
+            && mode_builder::draw::takes_mouse(
+                matches!(screen, Screen::Playing),
+                settings_was_open || settings.open,
+                menu.selectable(),
+                stats_window.open || details.open || records.open || bots_window.open,
+            );
+        if picking && is_mouse_button_pressed(MouseButton::Left) {
+            if let Some(line) = wasp.click(view::ui_mouse()) {
+                game.mode_command(&line);
+            }
+        }
         // Input and flying preview for the active mode workspace.
         if let Some(b) = &mut mode_builder {
             // Leaving a test arena (Back to the columns) wipes its chat
@@ -2004,7 +2035,7 @@ async fn main() {
                 matches!(screen, Screen::Playing),
                 settings_was_open || settings.open,
                 menu.selectable(),
-                stats_window.open || details.open || records.open || bots_window.open,
+                stats_window.open || details.open || records.open || bots_window.open || picking,
             );
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && mouse_ok {
@@ -2678,6 +2709,7 @@ async fn main() {
                 perf_start.elapsed().as_secs_f64() * 1000.0
             );
         }
+        wasp.update(&game, &art, &sounds);
         freeze_log.stage("render", game.tick);
         // Picture.
         clear_background(BLACK);
@@ -2750,6 +2782,7 @@ async fn main() {
             ed.targets
                 .draw(&game, &menu.font, |x, y| to_screen(cam, x, y));
         }
+        wasp.draw_under(&game, &menu.font, cam);
         draw_flags(&game, &art, &object_tex, cam);
         combat::draw_bricks(&game, &art, &effect_tex, cam);
         combat::draw_greens(&game, &art, &effect_tex, cam, sniper_bonus_tex.as_ref());
@@ -2769,6 +2802,7 @@ async fn main() {
             (shake.0 - panel_shift, shake.1),
             options.names,
             banner.active.as_ref(),
+            &wasp,
         );
         effects.draw(&game, &art, &effect_tex, cam, true);
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
@@ -2793,6 +2827,7 @@ async fn main() {
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         draw_flag_timer(&game, &art, &effect_tex, &menu.font);
+        wasp.draw_hud(&game, &menu.font);
         // Base Duel: the base and score, below the flag timer's place.
         if let Some(line) = game.mode.score_line() {
             menu.font.draw(
@@ -2908,7 +2943,9 @@ async fn main() {
         radar.update(game.map(), options.radar_size, options.radar_zoom);
         let full_map = actions.held(A::BigRadar) || std::env::var("SSR_FULLMAP").is_ok();
         let clock = chrono::Local::now().format("%-I:%M%P").to_string();
-        let marks = combat::radar_marks(&game, &art, session.target, &effects.blasts(game.tick));
+        let mut marks =
+            combat::radar_marks(&game, &art, session.target, &effects.blasts(game.tick));
+        marks.extend(wasp.radar_marks(&game));
         radar.draw(
             &menu.font,
             game.view_ship().pixel_pos(),
@@ -2980,6 +3017,15 @@ async fn main() {
         if let Some((path, at)) = &dev.screenshot {
             if frame >= *at {
                 get_screen_data().export_png(path);
+                break;
+            }
+        }
+        if let Some(s) = &mut script {
+            let asked = s.run(&mut game);
+            if let Some(path) = asked.shot {
+                get_screen_data().export_png(&path);
+            }
+            if asked.quit {
                 break;
             }
         }
@@ -4355,6 +4401,7 @@ fn draw_ship(
     shake: (f32, f32),
     names: options::Names,
     banner: Option<&Texture2D>,
+    wasp: &wasp::Screen,
 ) {
     // The ship stays put in the world; a camera shake moves it on screen.
     let (cx, cy) = (
@@ -4362,7 +4409,17 @@ fn draw_ship(
         view::world_h() / 2.0 - shake.1,
     );
     let p = game.player();
-    draw_others(game, art, ships, nightwasp, effects, font, (cx, cy), names);
+    draw_others(
+        game,
+        art,
+        ships,
+        nightwasp,
+        effects,
+        font,
+        (cx, cy),
+        names,
+        wasp,
+    );
     if game.view_ship().x != p.ship.x || game.view_ship().y != p.ship.y {
         // Watching someone else: our own (parked) ship isn't on screen.
         return;
@@ -4391,16 +4448,18 @@ fn draw_ship(
     };
     let (x, y, w, h) = art::ship_rect(frame, index, game.ship().direction());
     let half = frame as f32 / 2.0;
-    draw_texture_ex(
-        ships,
-        (cx - half).round(),
-        (cy - half).round(),
-        WHITE,
-        DrawTextureParams {
-            source: Some(Rect::new(x as f32, y as f32, w as f32, h as f32)),
-            ..Default::default()
-        },
-    );
+    if !wasp.draw_ship(game, p.id, cx, cy) {
+        draw_texture_ex(
+            ships,
+            (cx - half).round(),
+            (cy - half).round(),
+            WHITE,
+            DrawTextureParams {
+                source: Some(Rect::new(x as f32, y as f32, w as f32, h as f32)),
+                ..Default::default()
+            },
+        );
+    }
     if p.flash_ticks > 0 {
         let sheet = art.effect(Effect::Flash);
         let f = one_shot_frame(sheet, sim::player::FLASH_TICKS, p.flash_ticks);
@@ -4487,6 +4546,7 @@ fn draw_others(
     font: &ui::BitmapFont,
     (cx, cy): (f32, f32),
     names: options::Names,
+    wasp: &wasp::Screen,
 ) {
     let me = game.player();
     let frame = art.ship_frame();
@@ -4533,16 +4593,18 @@ fn draw_others(
             (ships, p.kind.index() as u32)
         };
         let (sx, sy, w, h) = art::ship_rect(frame, index, p.ship.direction());
-        draw_texture_ex(
-            tex,
-            (x - half).round(),
-            (y - half).round(),
-            WHITE,
-            DrawTextureParams {
-                source: Some(Rect::new(sx as f32, sy as f32, w as f32, h as f32)),
-                ..Default::default()
-            },
-        );
+        if !wasp.draw_ship(game, p.id, x, y) {
+            draw_texture_ex(
+                tex,
+                (x - half).round(),
+                (y - half).round(),
+                WHITE,
+                DrawTextureParams {
+                    source: Some(Rect::new(sx as f32, sy as f32, w as f32, h as f32)),
+                    ..Default::default()
+                },
+            );
+        }
         draw_turrets(game, art, effects, p.id, x, y);
         if p.flash_ticks > 0 {
             let sheet = art.effect(Effect::Flash);

@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Makes Killer Wasp's own sounds (original, computed here; no samples):
+kwstart.wav (a heavy guitar riff that ends in a sword clang), kwsword.wav (a
+laser sword's swing) and kwmace.wav (the mace swung round).
+
+    python3 scripts/make_wasp_sounds.py
+"""
+import os
+import wave
+
+import numpy as np
+
+RATE = 22050
+OUT = os.path.join(os.path.dirname(__file__), "..", "assets", "sounds")
+rng = np.random.default_rng(7)
+
+
+def string(freq, seconds, bright, damp):
+    """A plucked string (Karplus-Strong)."""
+    n = int(RATE * seconds)
+    period = RATE / freq
+    size = int(period)
+    line = rng.uniform(-1, 1, size)
+    for _ in range(int(bright)):
+        line = (line + np.roll(line, 1)) / 2
+    out = np.empty(n)
+    for i in range(n):
+        out[i] = line[i % size]
+        line[i % size] = damp * (line[i % size] + line[(i + 1) % size]) / 2
+    return out
+
+
+def low(x, cut):
+    """Keep what is below `cut` Hz (gentle slope)."""
+    f = np.fft.rfft(x, 2 * len(x))
+    hz = np.fft.rfftfreq(2 * len(x), 1 / RATE)
+    return np.fft.irfft(f / (1 + (hz / cut) ** 4), 2 * len(x))[: len(x)]
+
+
+def high(x, cut):
+    return x - low(x, cut)
+
+
+def chord(root, seconds, mute):
+    """A power chord: root, fifth and octave, on two guitars."""
+    damp = 0.93 if mute else 0.998
+    out = np.zeros(int(RATE * seconds))
+    for detune in (0.997, 1.004):
+        for ratio, gain in ((1, 1.0), (1.498, 0.8), (2, 0.6)):
+            out += gain * string(root * ratio * detune, seconds, 2, damp)
+    fade = min(len(out), 200)
+    out[-fade:] *= np.linspace(1, 0, fade)
+    return out
+
+
+def amp(x):
+    """Heavy distortion, then a speaker."""
+    x = high(x, 90)
+    x = np.tanh(x * 9) + 0.35 * np.tanh(x * 40)
+    return high(low(x, 3800), 70)
+
+
+def drum(seconds=0.22):
+    t = np.arange(int(RATE * seconds)) / RATE
+    kick = np.sin(2 * np.pi * (48 * t + 9 * (1 - np.exp(-t * 32)))) * np.exp(-t * 17)
+    return kick + 0.25 * rng.normal(size=len(t)) * np.exp(-t * 70)
+
+
+def clang(seconds):
+    """Two blades: bright partials that don't fit together, a hard start."""
+    t = np.arange(int(RATE * seconds)) / RATE
+    out = np.zeros(len(t))
+    for hz, gain, decay in (
+        (1180, 0.7, 4.0),
+        (1873, 0.8, 4.6),
+        (2741, 1.0, 5.0),
+        (3390, 0.8, 6.0),
+        (4522, 0.7, 7.5),
+        (5871, 0.5, 9.0),
+        (7313, 0.4, 12.0),
+    ):
+        for beat in (0, 6.5):
+            out += gain * np.sin(2 * np.pi * (hz + beat) * t + hz) * np.exp(-t * decay * 0.5)
+    out += 1.0 * high(rng.normal(size=len(t)), 2500) * np.exp(-t * 90)
+    return out
+
+
+def save(name, x, peak=0.9):
+    x = np.clip(x / np.abs(x).max() * peak, -1, 1)
+    with wave.open(os.path.join(OUT, name), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes((x * 32767).astype("<i2").tobytes())
+
+
+def start():
+    # E minor gallop: (beat, semitones over low E, sixteenths long, muted).
+    step = 0.1
+    riff = [
+        (0, 0, 2, False), (2, 0, 1, True), (3, 0, 1, True), (4, 0, 2, True),
+        (6, 3, 2, False), (8, 0, 1, True), (9, 0, 1, True), (10, 5, 2, False),
+        (12, 6, 1, False), (13, 5, 1, False), (14, 3, 2, False), (16, 0, 9, False),
+    ]
+    total = int(RATE * 3.6)
+    guitar, drums = np.zeros(total), np.zeros(total)
+    for at, semi, long, mute in riff:
+        c = chord(82.4 * 2 ** (semi / 12), long * step, mute)
+        i = int(at * step * RATE)
+        guitar[i : i + len(c)] += c
+        d = drum()
+        drums[i : i + len(d)] += d
+    g = amp(guitar / 2.2)
+    g *= np.interp(np.arange(total) / RATE, [0, 2.2, 2.9, 3.0], [1, 1, 0.15, 0])
+    out = 0.55 * g / np.abs(g).max() + 0.4 * drums / np.abs(drums).max()
+    c = clang(1.2)
+    i = int(2.4 * RATE)
+    out[i : i + len(c)] += (0.95 * c / np.abs(c).max())[: total - i]
+    save("kwstart.wav", out)
+
+
+def sword():
+    t = np.arange(int(RATE * 0.42)) / RATE
+    rise = np.exp(-(((t - 0.2) / 0.1) ** 2))
+    hz = 95 + 85 * rise
+    phase = 2 * np.pi * np.cumsum(hz) / RATE
+    hum = sum(np.sin(phase * k + k) / k for k in (1, 2, 3, 5, 7))
+    air = low(high(rng.normal(size=len(t)), 500), 2600) * rise
+    ends = np.clip(np.minimum(t / 0.03, (t[-1] - t) / 0.08), 0, 1)
+    save("kwsword.wav", (np.tanh(hum * 1.6) * (0.35 + rise) + 1.1 * air) * ends, 0.7)
+
+
+def mace():
+    t = np.arange(int(RATE * 0.4)) / RATE
+    whirl = low(high(rng.normal(size=len(t)), 180), 1100)
+    whirl *= np.sin(np.pi * t / t[-1]) * (1 + 0.8 * np.sin(2 * np.pi * 11 * t))
+    chain = np.zeros(len(t))
+    for at in (0.02, 0.09, 0.15, 0.21, 0.27):
+        i = int(at * RATE)
+        c = clang(0.05) * 0.05
+        chain[i : i + len(c)] += c
+    save("kwmace.wav", whirl + chain, 0.75)
+
+
+if __name__ == "__main__":
+    start()
+    sword()
+    mace()

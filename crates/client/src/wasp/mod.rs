@@ -1,0 +1,253 @@
+//! Killer Wasp on the screen (owner, 2026-12-29): team colours and
+//! placeholder pictures, the bar on top, the window where everybody picks a
+//! role, and the sounds. Everything is drawn from the mode's
+//! [`View`]; other game modes never get here.
+
+mod art;
+mod hud;
+mod roster;
+
+use crate::game::Game;
+use crate::sound::{Sfx, Sounds};
+use crate::ui::BitmapFont;
+use macroquad::prelude::*;
+use modes::wasp::game::{Phase, PodView, View};
+use sim::duty::StrikeKind;
+
+/// Each team's colour, the darker or lighter one with it, and its name.
+pub const TEAM: [Color; 2] = [
+    Color::new(1.0, 0.43, 0.0, 1.0),
+    Color::new(0.27, 0.8, 1.0, 1.0),
+];
+pub const ACCENT: [Color; 2] = [
+    Color::new(1.0, 0.89, 0.7, 1.0),
+    Color::new(0.08, 0.37, 1.0, 1.0),
+];
+pub const NAME: [&str; 2] = ["ORANGE", "BLUE"];
+
+fn faded(c: Color, a: f32) -> Color {
+    Color { a: c.a * a, ..c }
+}
+
+/// What the screen keeps of a Killer Wasp arena.
+#[derive(Default)]
+pub struct Screen {
+    art: Option<art::WaspArt>,
+    /// This frame's view; `None` in every other mode.
+    view: Option<View>,
+    /// The strikes seen on the last frame, by player.
+    striking: Vec<bool>,
+}
+
+impl Screen {
+    /// The ship pictures changed: colour them again.
+    pub fn forget_pictures(&mut self) {
+        self.art = None;
+    }
+
+    /// Once a frame, before drawing: read the mode and play what is new.
+    pub fn update(&mut self, game: &Game, pictures: &crate::art::Art, sounds: &Sounds) {
+        let Some(w) = game.mode.wasp().filter(|w| w.layout().is_some()) else {
+            self.view = None;
+            self.striking.clear();
+            return;
+        };
+        if self.art.is_none() {
+            self.art = Some(art::WaspArt::new(pictures));
+        }
+        let new = w.view();
+        if let Some(old) = &self.view {
+            for sfx in news(old, &new, game.me) {
+                sounds.play(sfx);
+            }
+        }
+        self.view = Some(new);
+        let mut striking = vec![false; game.world.players.len()];
+        for (i, on) in striking.iter_mut().enumerate() {
+            let strike = game.world.duty(i as u16).and_then(|d| d.strike.as_ref());
+            *on = strike.is_some();
+            if let (Some(s), false) = (strike, self.striking.get(i).copied().unwrap_or(false)) {
+                let sfx = match s.kind {
+                    StrikeKind::Dash => Sfx::Rocket1,
+                    StrikeKind::Mace => Sfx::KwMace,
+                    StrikeKind::Sword => Sfx::KwSword,
+                };
+                sounds.play_at(sfx, near(game, i));
+            }
+        }
+        self.striking = striking;
+    }
+
+    /// What lies under the ships.
+    pub fn draw_under(&self, game: &Game, font: &BitmapFont, cam: (f32, f32)) {
+        if let (Some(v), Some(a), Some(l)) = (
+            &self.view,
+            &self.art,
+            game.mode.wasp().and_then(|w| w.layout()),
+        ) {
+            a.draw_under(v, l, font, cam, game.tick);
+        }
+    }
+
+    /// Player `id`'s ship at (`x`, `y`) on the screen, with all that belongs
+    /// to it. False in other modes: draw it as ever.
+    pub fn draw_ship(&self, game: &Game, id: u16, x: f32, y: f32) -> bool {
+        match (&self.view, &self.art) {
+            (Some(v), Some(a)) => a.draw_ship(v, game, id, x, y),
+            _ => false,
+        }
+    }
+
+    /// The bar on top, and the window where roles are picked.
+    pub fn draw_hud(&self, game: &Game, font: &BitmapFont) {
+        if let (Some(v), Some(a)) = (&self.view, &self.art) {
+            if roster::shown(v.phase) {
+                roster::draw(v, a, game, font);
+            } else {
+                hud::draw(v, a, game, font);
+            }
+        }
+    }
+
+    /// The freighter, the stations and the queens on the radar.
+    pub fn radar_marks(&self, game: &Game) -> Vec<crate::combat::Mark> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for s in &v.stations {
+            let c = s.owner.map_or(GRAY, |t| TEAM[t as usize % 2]);
+            out.push(((s.x / 1000, s.y / 1000), c, 3.0));
+        }
+        if let Some(f) = &v.freighter {
+            out.push(((f.x / 1000, f.y / 1000), WHITE, 5.0));
+        }
+        for t in 0..2 {
+            let queen = v.seats[t].first().copied().flatten();
+            let at = queen.and_then(|id| game.world.players.get(id as usize));
+            if let Some(p) = at.filter(|p| p.in_game && !p.is_dead() && !p.left) {
+                let c = TEAM[t];
+                out.push(((p.ship.x / 1000, p.ship.y / 1000), c, 4.0));
+            }
+        }
+        out
+    }
+
+    /// Whether the window where roles are picked has the mouse.
+    pub fn takes_mouse(&self, mouse: (f32, f32)) -> bool {
+        self.view.as_ref().is_some_and(|v| {
+            roster::shown(v.phase) && {
+                let l = roster::layout(crate::view::ui_w(), crate::view::ui_h(), v.seats[0].len());
+                l.panel.contains(vec2(mouse.0, mouse.1))
+            }
+        })
+    }
+
+    /// What a click there tells the mode.
+    pub fn click(&self, mouse: (f32, f32)) -> Option<String> {
+        let v = self.view.as_ref()?;
+        let l = roster::layout(crate::view::ui_w(), crate::view::ui_h(), v.seats[0].len());
+        let (team, seat) = l.hit(mouse).filter(|_| roster::open(v.phase))?;
+        Some(format!(".kwpick {team} {seat}"))
+    }
+}
+
+/// How loud something at player `i` is (as weapons: nothing beyond a screen
+/// and a half).
+fn near(game: &Game, i: usize) -> f32 {
+    let (a, b) = (game.view_ship(), &game.world.players[i].ship);
+    let d = ((a.x - b.x) as f32).hypot((a.y - b.y) as f32) / 1000.0;
+    (1.0 - d / 1200.0).clamp(0.0, 1.0)
+}
+
+/// The sounds of what changed between two frames, for player `me`.
+fn news(old: &View, new: &View, me: u16) -> Vec<Sfx> {
+    let mut out = Vec::new();
+    let was = |p: fn(&Phase) -> bool| p(&old.phase);
+    if matches!(new.phase, Phase::Confirmed(_)) && !was(|p| matches!(p, Phase::Confirmed(_))) {
+        out.push(Sfx::KwStart);
+    }
+    if !matches!(new.phase, Phase::Playing(_)) || !was(|p| matches!(p, Phase::Playing(_))) {
+        return out;
+    }
+    let mine = |v: &View| v.pods.contains(&PodView::Carried(me));
+    let inside = |v: &View| {
+        v.stations
+            .iter()
+            .any(|s| s.inside.is_some_and(|i| i.0 == me))
+    };
+    if mine(new) && !mine(old) {
+        out.push(Sfx::Prize);
+    }
+    if inside(new) && !inside(old) {
+        out.push(Sfx::Hum);
+    }
+    let full = |v: &View| v.filled.iter().flatten().filter(|f| **f).count();
+    if full(new) > full(old) {
+        out.push(Sfx::Flag);
+    }
+    if old
+        .stations
+        .iter()
+        .zip(&new.stations)
+        .any(|(a, b)| a.owner != b.owner)
+    {
+        out.push(Sfx::MultiOn);
+    }
+    if let (Some(a), Some(b)) = (&old.freighter, &new.freighter) {
+        for t in 0..2 {
+            if a.dock[t].is_none() && b.dock[t].is_some() {
+                out.push(Sfx::Catch);
+            }
+            // The coil starts to glow.
+            if a.heat[t] == 0 && b.heat[t] > 0 {
+                out.push(Sfx::Alarm);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing() -> View {
+        View {
+            phase: Phase::Playing(1),
+            filled: [vec![false; 12], vec![false; 12]],
+            ..View::default()
+        }
+    }
+
+    #[test]
+    fn the_guitar_plays_once_when_the_roster_is_complete() {
+        let at = |phase| View {
+            phase,
+            ..View::default()
+        };
+        let (a, b, c) = (
+            at(Phase::Choosing(5)),
+            at(Phase::Confirmed(350)),
+            at(Phase::Confirmed(349)),
+        );
+        assert_eq!(news(&a, &b, 0), [Sfx::KwStart]);
+        assert!(news(&b, &c, 0).is_empty());
+    }
+
+    #[test]
+    fn what_happens_is_heard() {
+        let a = playing();
+        let mut b = playing();
+        b.pods.push(PodView::Carried(3));
+        b.filled[1][4] = true;
+        assert_eq!(news(&a, &b, 3), [Sfx::Prize, Sfx::Flag]);
+        // Somebody else's pod isn't.
+        assert_eq!(news(&a, &b, 2), [Sfx::Flag]);
+        assert!(news(&b, &b.clone(), 3).is_empty());
+        // A new round clears the map without a sound.
+        let mut idle = b.clone();
+        idle.phase = Phase::Countdown(500, false);
+        assert!(news(&idle, &a, 3).is_empty());
+    }
+}

@@ -482,6 +482,9 @@ impl Wasp {
             "queen" | "worker" => {
                 let queen = *word == "queen";
                 self.set_free(world, me);
+                if let Some(d) = world.duty_mut(me) {
+                    d.shield = 0;
+                }
                 if queen {
                     if let Some(old) = self.queen[f as usize].filter(|&q| q != me) {
                         self.roles[old as usize] = Role::Worker;
@@ -556,6 +559,7 @@ impl Wasp {
     fn set_free(&mut self, world: &mut World, id: u16) {
         if let Some(d) = world.duty_mut(id) {
             (d.hold, d.strike) = (None, None);
+            (d.ready_in, d.open) = (0, 0);
         }
     }
 
@@ -910,7 +914,11 @@ impl Wasp {
                 let left = self.cargo.filled[f].iter().filter(|b| !**b).count();
                 if (1..=3).contains(&left) {
                     out.push(call(
-                        format!("{} has {left} empty bays left!", TEAMS[f]),
+                        format!(
+                            "{} has {left} empty bay{} left!",
+                            TEAMS[f],
+                            if left == 1 { "" } else { "s" }
+                        ),
                         SOUND_INCONCEIVABLE,
                     ));
                 }
