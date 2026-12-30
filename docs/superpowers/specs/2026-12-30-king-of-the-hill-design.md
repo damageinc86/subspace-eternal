@@ -1,7 +1,7 @@
 # King of the Hill (crowns): design
 
 *Owner: damageinc86, 2026-12-30. Branch: `legacy-mode-king-of-the-hill`, from `main`.
-Waiting for his approval; nothing is built.*
+Approved 2026-12-30 ("looks great, proceed").*
 
 Marks: **[owner]** he decided it. **[original]** a fact from the original, with its
 source in section 9. **[call]** Claude's choice, open to change.
@@ -83,15 +83,15 @@ left; "No crowns in this arena." where they are off.
 ## 3. What the player sees [original, Continuum]
 
 - **Crown after the name.** `king.bm2` (10 pictures in one second) stands behind a pilot's
-  name tag, 4 pixels after the text and 6 pixels higher; not on the ship, and not
-  on your own ship. An attached rider has it behind his own name line.
+  name tag, 4 pixels after the text and 6 pixels higher; not on the ship. Your own name
+  has it too. An attached rider has it behind his own name line.
 - **Your time** at the top right, 32 pixels under the flag timer: `kingex.bm2`, centred on
   y 149, yellow, with tenths ("287.4"). Only while you have a crown.
 - **Radar:** an enemy with a crown is a purple dot (`colors.bm2` row 32). A flag carrier's red
   goes first, then the crown, then the `?target` blue. Teammates keep their colour. An
   enemy's decoy looks like his ship.
-- Whether the roster (F2) also shows crowns is to be traced in the Continuum program while
-  building. If it can't be shown to be so, it is left out and asked.
+- **Roster (F2):** a crown mark before the name (`spectate.bm2`: picture = ticked + 2 x (3 x crown
+  + 2 x attached to you + spectator) - 1; a spectator never counts as attached).
 
 ## 4. Where crowns run
 
@@ -213,7 +213,8 @@ of the name crown, timer and radar.
 - `Original_Subspace_Disc_Contents\KING`: `SERVER.CFG` (24 Oct 1997), `_nivag.lvl`.
 - `Original_Subspace_Disc_Contents\Help\SSOS.html`: "The last player in the zone with a crown is
   'king of the hill' and wins the game"; what each `[King]` setting means.
-- `Continuum40.exe`, read for facts: the crown after the name (`0x4146a0`), the timers' order,
+- `Continuum40.exe`, read for facts: the crown after the name (`0x4146a0`, `0x437370`), the
+  roster's marks (`0x4147e0`), the timers' order,
   places and colours (`0x441d00`), the radar colours (`0x42ce28`), added time never above
   the full time (`0x43e3d0`), double speed in a safe zone (`0x44edd0`).
 - ASSS `src/core/koth.c`: messages, 3 players, every 5 seconds, winning crowns back.
