@@ -2374,3 +2374,12 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   called by the PC, had all 4 pilots within a minute and stood in the line again. "release Altec" worked: his friend has his name back.
 - He updated into a fresh folder twice (then `start.sh` asks its questions). Idea: `start.sh` could look for an older folder's `data`.
 - Still to be tested: a pilot made while genesis is off (fixed, build of run 52660820721); Zone Host going over to the PC (needs port 7700 let through).
+
+## 2026-12-29, 20:21 — Merged into main (#31)
+
+- The owner merged `internet-multiplayer` into `main` (squash, da45015). The branch goes on, with `main` in it.
+- Next: his test with his friend (is 76.27.236.55:7700 reached from outside while genesis is off?), then whatever he wants: tests go on, features come and go.
+
+## 2026-12-29, night — Hand-off for more game modes
+
+- The owner wants to talk about more game modes in a new chat. `docs/HANDOFF.md` is new, for that; the old one is `docs/HANDOFF-internet.md`.
