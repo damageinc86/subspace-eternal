@@ -243,7 +243,7 @@ def go():
         dive = -14 * np.clip((s - 0.6) / 1.3, 0, 1) ** 1.4 if last else np.zeros(n)
         shake = 0.2 * np.sin(2 * np.pi * 5.6 * s) * np.clip((s - 0.35) / 0.4, 0, 1)
         p = np.cumsum(root * 2 ** ((dive + shake) / 12)) / RATE
-        ends = np.minimum(1, s / 0.004) * np.minimum(1, (long - s) / (1.0 if last else 0.025))
+        ends = np.minimum(1, s / 0.004) * np.minimum(1, (long - s) / (1.0 if last else 0.09 if at == 0 else 0.025))
         bite = rng.normal(size=n) * np.exp(-s * 130)
         i = int(at * RATE)
         # A power chord on two guitars.
@@ -263,6 +263,12 @@ def go():
     for k in range(6):
         tail = low(np.concatenate([np.zeros(int(0.27 * RATE)), tail])[:total], 2600) * 0.55
         out += 0.5 * tail
+    # And a slight one of the first note's end, so that it doesn't stop dead.
+    at = np.arange(total) / RATE
+    tail = g * np.clip((at - 1.3) / 0.1, 0, 1) * (at < 1.6)
+    for k in range(4):
+        tail = low(np.concatenate([np.zeros(int(0.15 * RATE)), tail])[:total], 2400) * 0.55
+        out += 0.55 * tail * np.clip((at - 1.5) / 0.08, 0, 1)
     out += 0.38 * drums / np.abs(drums).max()
     c = crash(2.6)
     out[: len(c)] += 0.5 * c
