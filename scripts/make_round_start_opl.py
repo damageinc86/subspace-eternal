@@ -175,30 +175,28 @@ def main(path):
     c.save(path)
 
 
-# The match's bell: the original's (a B at 1989 Hz, a second one a little above
-# that shimmers against it, partials about 650 Hz to each side, a short ping).
-BELL = ((0x01, 0x25, 0xF2, 0xF4, 0), (0x03, 0x00, 0xF2, 0xF4, 0), 0x02)
-PING = ((0x05, 0x1C, 0xF6, 0x06, 0), (0x07, 0x08, 0xF6, 0x06, 0), 0x00)
+# The match's bell: the original's own tones, each on a voice of the chip. (With
+# fewer voices that bend each other its overtones came out up to a third of a
+# half-tone off, and the two together sounded sour.) Hz, softness, instrument.
+BELL = ((0x01, 0x24, 0xF4, 0xF4, 0), (0x01, 0x00, 0xF2, 0xF4, 0), 0x04)
+PING = ((0x01, 0x20, 0xF6, 0xF6, 0), (0x01, 0x00, 0xF5, 0xF6, 0), 0x04)
+TONES = ((1988, 0, BELL), (2143, 9, BELL), (1354, 11, BELL), (2685, 9, BELL), (3451, 11, BELL), (6276, 9, PING))
 
 
 def bell(path):
     """The ding of a match's end and its echo, nothing else (owner): 0.32
     seconds apart, each a little over half as loud."""
     c = Card()
-    done = 0
-    parts = ((BELL, 1989 / 3, 0), (BELL, 2143 / 3, 10), (PING, 6277 / 7, 8))
-    for k in range(int(4.6 / TICK)):
-        t = k * TICK
-        for n in range(8):
-            if n * 0.32 <= t + 1e-9 < n * 0.32 + TICK:
-                # The first rings out on its own voices; the echoes take turns.
-                first = 0 if n == 0 else 3 if n % 2 else 6
-                for v, (instrument, hz, quiet) in enumerate(parts, first):
-                    c.off(v)
-                    c.load(v, instrument, quiet + 7 * n)
-                    c.pitch(v, hz)
-        c.run(int((k + 1) * TICK * RATE) - done)
-        done = int((k + 1) * TICK * RATE)
+    for v, (hz, quiet, instrument) in enumerate(TONES):
+        c.load(v, instrument, quiet)
+        c.pitch(v, hz)
+    c.run(int(4.6 * RATE))
+    ding = np.frombuffer(bytes(c.out), "<i2").astype(float)
+    out = np.zeros(len(ding))
+    for n in range(8):
+        late = int(n * 0.32 * RATE)
+        out[late:] += ding[: len(ding) - late] * 0.55**n
+    c.out = bytearray((out * 15000 / np.abs(out).max()).astype("<i2").tobytes())
     c.save(path)
 
 
