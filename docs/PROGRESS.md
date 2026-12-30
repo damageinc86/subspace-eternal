@@ -2438,4 +2438,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Speed upgrade +2.5%, a real mace with a slower swing (picture only), our own sound when a round begins (metal guitar on the note of the original shout, a dive at the end).
 - Round start sound: **chosen**, the AdLib one like Raptor's time (`scripts/make_round_start_opl.py`).
 - Match-end bell **chosen**: his mix (`kwbell.wav`); kept with the DOS one alone in `docs/sound-ideas/`. The other Killer Wasp sounds are being redone in the DOS style for him to hear.
-- The nine other sounds in the DOS style: `scripts/make_wasp_opl_sounds.py`, sent 2026-12-30; **waiting for which he takes** (the old ones are still in the game).
+- The nine other sounds in the DOS style are **in the game** (he took all).

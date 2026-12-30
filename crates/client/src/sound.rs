@@ -520,8 +520,8 @@ mod tests {
                 | Sfx::Bong7
                 | Sfx::Bong8
                 | Sfx::Bong24 => 11_025,
-                // Ours, from a chip that sounds as bright as it does.
-                Sfx::KwGo | Sfx::KwBell => 44_100,
+                // Killer Wasp's, from a chip that sounds as bright as it does.
+                _ if sfx.stem().starts_with("kw") => 44_100,
                 _ => 22_050,
             };
             assert_eq!((pcm.rate, pcm.channels), (rate, 1), "{sfx:?}");

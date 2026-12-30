@@ -17,7 +17,8 @@ portal), `warppnt` (portal placed); toggles `multion`, `multioff`,
 `goal`, `ballbnc`, `catch`, `throw`; chat sounds `bong1-26`; `victory`,
 `victoryl` (music); `hum` (not used by either reference); `arena-enter`.
 
-Our own, made by `scripts/make_wasp_sounds.py` for Killer Wasp (placeholders):
+Our own, for Killer Wasp, played by an emulated AdLib chip as in a DOS game of 1994
+(`scripts/make_wasp_opl_sounds.py`, `scripts/make_round_start_opl.py`):
 `kwstart` (heavy guitar, then a sword clang), `kwsword`, `kwmace`,
 `kwdash` (the queen's dash), `kwlaser`, `kwround` (a round is won),
 `kwgo` (a round begins), `kwbell` (a match ends),

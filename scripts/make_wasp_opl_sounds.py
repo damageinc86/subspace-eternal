@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Killer Wasp's other sounds as a DOS game of 1994 would play them (owner,
-2026-12-30): each keeps the length and the meaning of the one made by
-`make_wasp_sounds.py`. The chip is `make_round_start_opl.Card`.
+2026-12-30, who took all nine): kwstart (the roles are picked: a gallop in E,
+then two blades), kwround (a round is won), kwsword, kwmace, kwdash (the queen's
+dash), kwlaser, kwgate (a station shuts and works), kwpick (left or right) and
+kwforge (the upgrade is done). The chip is `make_round_start_opl.Card`; that
+script makes the other two, a round's start and a match's end.
 
-    python3 scripts/make_wasp_opl_sounds.py <folder>
+    python3 scripts/make_wasp_opl_sounds.py [folder]
+
+Without a folder it makes the game's own, in `assets/sounds`.
 """
 import math
 import os
@@ -212,5 +217,5 @@ ALL = {"kwstart": start, "kwround": won, "kwsword": sword, "kwmace": mace, "kwda
 if __name__ == "__main__":
     for name, make in ALL.items():
         x, peak = make()
-        save(os.path.join(sys.argv[1], name + ".wav"), x, peak)
+        save(os.path.join(sys.argv[1] if len(sys.argv) > 1 else "assets/sounds", name + ".wav"), x, peak)
         print(name, round(len(x) / RATE, 2))

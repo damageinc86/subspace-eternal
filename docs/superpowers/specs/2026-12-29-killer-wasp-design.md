@@ -375,3 +375,4 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
   echoes away. He chose it out of eight ("ohhhhh that one is NICE!", 2026-12-30): the taste to aim for with other sounds of our own. Ask before replacing any.
 - The match's end is `kwbell.wav`, his own mix: a bell from the emulated chip on the original bell's tones, with echo, and the original bell under it at 25%.
   That and the chip's bell alone are kept in `docs/sound-ideas/`.
+- The nine other sounds are played by the same chip (he heard them and took all); each has the length and meaning of the one before it.
