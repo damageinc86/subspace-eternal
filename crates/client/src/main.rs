@@ -135,7 +135,7 @@ const SPECTATE_INFO_Y: f32 = 72.0;
 
 /// A new local game (the local test zone) in this ship.
 /// The zone crates for the zone list: file name and the crate, or why it
-/// can't be entered. The SVS and Trench Wars crates first.
+/// can't be entered. The SVS, Trench Wars and King of the Hill crates first.
 fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCrate, String>)> {
     // Old text crates and zones of several arenas (Add Zone) together.
     let mut files: Vec<(&String, bool)> = lib
@@ -151,7 +151,7 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
         // "Remove Zone" took these off the list (their files stay).
         .filter(|(f, _)| {
             !lib.removed.contains(*f)
-                && (matches!(f.as_str(), "svs" | "trench")
+                && (matches!(f.as_str(), "svs" | "trench" | "king")
                     || lib
                         .deployed
                         .as_ref()
@@ -161,7 +161,8 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
     let rank = |f: &str| match f {
         "svs" => 0,
         "trench" => 1,
-        _ => 2,
+        "king" => 2,
+        _ => 3,
     };
     files.sort_by_key(|(f, _)| (rank(f), f.to_string()));
     files
@@ -1106,6 +1107,14 @@ async fn main() {
                 // Arena settings edit the arena's team spawns.
                 zone_admin.spawns = game.world.arena.spawns;
                 zone_admin.file_spawns = game.file_spawns();
+                zone_admin.crowns = game.crowns_on();
+                zone_admin.crowns_fixed = if game.king_mode() {
+                    Some("King of the Hill always has crowns.")
+                } else if ship_editor.is_some() {
+                    Some("Use the Crowns switch at the top of the arena builder.")
+                } else {
+                    None
+                };
                 zone_admin_keys(&mut zone_admin, &keyboard, &mut game, &mut bot_library);
                 zone_admin_mouse(
                     &mut zone_admin,
@@ -1113,6 +1122,9 @@ async fn main() {
                     &mut game,
                     &mut bot_library,
                 );
+                if zone_admin.crowns != game.crowns_on() {
+                    game.set_crowns(zone_admin.crowns);
+                }
                 if zone_admin.spawns != game.world.arena.spawns {
                     game.set_spawns(zone_admin.spawns);
                 }
@@ -4434,12 +4446,7 @@ fn draw_ship(
     let crown = draw_crown(game, art, effects, p.id, &label, tx, ty);
     if let Some(tex) = banner {
         let end = cx + half - 4.0 + label.chars().count() as f32 * ui::BitmapFont::W;
-        draw_texture(
-            tex,
-            (end + 2.0 + crown).round(),
-            (cy + half).round(),
-            WHITE,
-        );
+        draw_texture(tex, (end + 2.0 + crown).round(), (cy + half).round(), WHITE);
     }
     draw_turret_names(
         game,
@@ -4902,11 +4909,12 @@ mod tests {
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone, Sniper 1996"
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, King of the Hill, Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
-        assert_eq!(find_zone(&zones, "sniper"), Some(2));
+        assert_eq!(find_zone(&zones, "king"), Some(2));
+        assert_eq!(find_zone(&zones, "sniper"), Some(3));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -4938,7 +4946,7 @@ mod tests {
         let zones = zone_crates(&lib);
         assert_eq!(welcome_for(&zones, 0), Some(WELCOME));
         assert_eq!(welcome_for(&zones, 1), Some(WELCOME));
-        assert_eq!(welcome_for(&zones, 2), None, "a zone the player made");
+        assert_eq!(welcome_for(&zones, 3), None, "a zone the player made");
         assert_eq!(welcome_for(&zones, 9), None);
         assert_eq!(
             WELCOME,
@@ -4951,11 +4959,11 @@ mod tests {
         let mut lib = zone_lib();
         lib.removed.insert("aaa".into());
         let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
-        assert_eq!(names, ["svs", "trench", "sniper-1996"]);
+        assert_eq!(names, ["svs", "trench", "king", "sniper-1996"]);
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, true, true],
+            [false, false, false, true, true],
             "the original built-in zones always stay; Sniper is removable"
         );
     }
@@ -4965,10 +4973,10 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
-        assert_eq!(names, ["svs", "trench", "aaa", "sniper-1996"]);
-        let c = zones[2].1.as_ref().unwrap();
+        assert_eq!(names, ["svs", "trench", "king", "aaa", "sniper-1996"]);
+        let c = zones[3].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
-        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 1, &lib, ShipKind::Warbird, None);
         assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
     }
 
@@ -4982,23 +4990,23 @@ mod tests {
         assert_eq!(bar.open, Some(ui::Menu::Zones));
         assert!(bar.zones_open);
         assert_eq!(
-            bar.zone_line, 3,
-            "the group line, SVS, Trench Wars, then it"
+            bar.zone_line, 4,
+            "the group line, SVS, Trench Wars, King of the Hill, then it"
         );
-        assert!(bar.visible_zone_rows().contains(&3));
+        assert!(bar.visible_zone_rows().contains(&4));
     }
 
     #[test]
     fn the_zone_we_are_in_is_found_again_after_a_reload() {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
-        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 1, &lib, ShipKind::Warbird, None);
         let mut lib2 = zone_lib();
         lib2.zone_files
             .insert("aa0".into(), lib2.zone_files["aaa"].clone());
         let reloaded = zone_crates(&lib2);
-        assert_eq!(reloaded[2].0, "aa0", "a new zone sorts in before ours");
-        assert_eq!(zone_index_of(&reloaded, &g, 2), 3);
+        assert_eq!(reloaded[3].0, "aa0", "a new zone sorts in before ours");
+        assert_eq!(zone_index_of(&reloaded, &g, 3), 4);
         let plain = new_game(&zones, 1, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(zone_index_of(&reloaded, &plain, 0), 1, "Trench Wars");
     }
@@ -5008,7 +5016,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let entries = zone_entries(&zones);
-        let g = new_game(&zones, 2, 0, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 0, &lib, ShipKind::Warbird, None);
         let n = g.world.players.len();
         assert_eq!(arena_list_text(&g), format!("Arenas: svs ({n}), mine (0)"));
         assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
@@ -5024,7 +5032,7 @@ mod tests {
         let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(
             go_target(&plain, &entries, "mine"),
-            Some(GoTo::Zone(2)),
+            Some(GoTo::Zone(3)),
             "no arenas here: the zone \"All mine\""
         );
     }

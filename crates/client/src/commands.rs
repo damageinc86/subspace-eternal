@@ -604,11 +604,7 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             game.recycle();
             say(chat, "Arena restarted.");
         }
-        "?resetkoth" => {
-            if !game.restart_king() {
-                say(chat, "No crowns in this arena.");
-            }
-        }
+        "?resetkoth" if !game.restart_king() => say(chat, "No crowns in this arena."),
         _ => {}
     }
     Effect::None

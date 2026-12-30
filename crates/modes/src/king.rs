@@ -515,7 +515,10 @@ mod tests {
         for _ in 0..CHECK * 3 {
             g.tick(&[]);
         }
-        assert!(!g.k.playing() && g.out.is_empty(), "two are too few, silently");
+        assert!(
+            !g.k.playing() && g.out.is_empty(),
+            "two are too few, silently"
+        );
         g.w.add_player(ShipKind::Warbird, 0);
         let watching = g.w.add_player(ShipKind::Warbird, 0);
         g.w.players[watching as usize].spectating = true;
@@ -580,7 +583,11 @@ mod tests {
             g.tick(&[]);
         }
         g.tick(&[(1, 0, 0)]);
-        assert_eq!(g.time(0), 30000 - 1, "a crown: full time, whatever his bounty");
+        assert_eq!(
+            g.time(0),
+            30000 - 1,
+            "a crown: full time, whatever his bounty"
+        );
     }
 
     #[test]

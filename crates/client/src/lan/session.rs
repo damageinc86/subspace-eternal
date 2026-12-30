@@ -3332,6 +3332,110 @@ mod tests {
         trench(8, 5, 4);
     }
 
+    /// The original's King of the Hill zone: everybody sees the same crowns
+    /// and his own time, wins one back, wins the round; one comes late.
+    fn king(delay: u32, loss: u32, jitter: u32) {
+        let mut l = Lan::zone("king", delay, loss, jitter);
+        l.join_as_host("Dave");
+        for (i, name) in ["Ann", "Bob"].iter().enumerate() {
+            l.join(name, 10 * i as u32);
+        }
+        let slow = 4 * delay + 4 * jitter + 60;
+        l.run(600 + slow, &[]);
+        l.pilots[0].game.bots.lineup.bots.clear();
+        l.run(slow, &[]);
+        // Without bots: a round of three.
+        l.host.0.borrow_mut().game.restart_king();
+        l.run(slow, &[]);
+        let crowns = |l: &Lan, i: usize| {
+            let p = &l.pilots[i];
+            let k = p.game.mode.king().unwrap();
+            let mut all: Vec<u16> = (k.crowns().into_iter())
+                .map(|c| p.session.server_id(c, &p.game).unwrap())
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        let same = |l: &Lan| {
+            let host = l.host.0.borrow();
+            let real = host.game.mode.king().unwrap();
+            for (i, p) in l.pilots.iter().enumerate() {
+                assert_eq!(crowns(l, i), real.crowns(), "pilot {i}");
+                let mine = p.game.mode.king().unwrap().time_left(p.game.me);
+                let told = real.time_left(l.id(i));
+                assert_eq!(mine.is_some(), told.is_some());
+                if let (Some(a), Some(b)) = (mine, told) {
+                    assert!(a.abs_diff(b) <= slow, "{a} {b}");
+                }
+            }
+        };
+        assert_eq!(crowns(&l, 1).len(), 3);
+        same(&l);
+        // Bob dies twice: his crown is gone.
+        for _ in 0..2 {
+            die(&mut l, 0, 2);
+            l.run(700, &[]);
+        }
+        let (dave, ann, bob) = (l.id(0), l.id(1), l.id(2));
+        assert!(!crowns(&l, 1).contains(&bob));
+        same(&l);
+        // He comes back with two crowned kills, and only he is told.
+        let heard = |l: &Lan, i: usize, t: &str| {
+            let all = &l.pilots[i].chat.messages;
+            all.iter().filter(|m| m.text == t).count()
+        };
+        die(&mut l, 2, 0);
+        l.run(700, &[]);
+        assert_eq!(heard(&l, 2, "1 kill left to earn back a crown."), 1);
+        assert_eq!(
+            l.pilots[2].game.crown_line(l.pilots[2].game.me),
+            "1 kill left to earn back a crown."
+        );
+        die(&mut l, 2, 1);
+        l.run(700, &[]);
+        assert_eq!(heard(&l, 2, "You earned back a crown."), 1);
+        assert_eq!(heard(&l, 1, "You earned back a crown."), 0);
+        assert_eq!(crowns(&l, 0), [dave, ann, bob]);
+        // Somebody new sees them, and has none.
+        l.join("Cy", 5);
+        l.run(slow, &[]);
+        assert_eq!(crowns(&l, 3).len(), 3);
+        same(&l);
+        // Only the host may begin anew.
+        for i in [1, 0] {
+            assert!(l.pilots[i].game.restart_king());
+            l.run(slow, &[]);
+            assert_eq!(crowns(&l, 1).len(), if i == 0 { 4 } else { 3 });
+        }
+        assert_eq!(
+            heard(&l, 1, "Only the host of this zone can use ?resetkoth."),
+            1
+        );
+        // The others lose theirs: Ann is king.
+        for who in [0, 2, 3] {
+            for _ in 0..2 {
+                assert!(crowns(&l, 1).len() > 1);
+                die(&mut l, 1, who);
+                l.run(700, &[]);
+            }
+        }
+        for p in &l.pilots {
+            assert!(p.game.mode_out.iter().any(|o| matches!(o,
+                modes::Out::Message { text, .. }
+                    if text == "King of the Hill: Ann awarded 16 points")));
+        }
+    }
+
+    #[test]
+    fn king_of_the_hill() {
+        king(0, 0, 0);
+    }
+
+    #[test]
+    fn king_of_the_hill_over_a_bad_connection() {
+        king(8, 5, 4);
+    }
+
     /// Two on two in a zone of the host's own: rounds won by tagging and by
     /// wiping the others out, everybody told the same.
     fn base_duel(delay: u32, loss: u32, jitter: u32) {

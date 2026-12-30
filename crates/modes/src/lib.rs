@@ -399,11 +399,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                     "turf" => "turf",
                     "base duel" => "base duel",
                     "king" => "king",
-                    _ => {
-                        return Err(err(
-                            "kind must be none, carry, warzone, turf flags, turf, base duel or king",
-                        ))
-                    }
+                    _ => return Err(err(
+                        "kind must be none, carry, warzone, turf flags, turf, base duel or king",
+                    )),
                 })
             }
             "map" => bd_map = Some(value.to_owned()),
@@ -614,7 +612,10 @@ mod tests {
         );
         assert_eq!(
             parse("kind = racing\n"),
-            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel or king".into())
+            Err(
+                "line 1: kind must be none, carry, warzone, turf flags, turf, base duel or king"
+                    .into()
+            )
         );
         assert!(
             !parse("kind = turf flags\n").unwrap().needs_flags(),

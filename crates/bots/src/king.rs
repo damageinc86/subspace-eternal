@@ -64,9 +64,7 @@ fn needs_crown(c: &Ctx) -> bool {
 /// Under a quarter of the time left.
 fn short_of_time(c: &Ctx) -> bool {
     let full = c.cache.king.as_ref().map_or(0, |k| k.full);
-    mine(c)
-        .and_then(|p| p.time)
-        .is_some_and(|t| t < full / 4)
+    mine(c).and_then(|p| p.time).is_some_and(|t| t < full / 4)
 }
 
 fn last_life(c: &Ctx) -> bool {
@@ -93,7 +91,7 @@ pub fn pick_enemy(c: &mut Ctx) -> Status {
         return pick_nearest_enemy(c);
     }
     let kept = keep_target(c);
-    let look = c.world.tick.wrapping_add(u32::from(c.me) * 13) % 100 == 0;
+    let look = (c.world.tick.wrapping_add(u32::from(c.me) * 13)).is_multiple_of(100);
     if kept && !look {
         return Success;
     }
@@ -103,7 +101,10 @@ pub fn pick_enemy(c: &mut Ctx) -> Status {
         .into_iter()
         .filter(|&e| connected(c, here, pos(&c.world.players[e as usize])))
         .collect();
-    let beside = seen.first().copied().filter(|&e| far(c, e) <= tiles(BESIDE));
+    let beside = seen
+        .first()
+        .copied()
+        .filter(|&e| far(c, e) <= tiles(BESIDE));
     let worth = |c: &Ctx, id: u16| {
         let p = pull(c, id);
         far(c, id) / (p * p)
@@ -303,7 +304,11 @@ mod tests {
             time: Some(7000),
             ..Default::default()
         };
-        assert_eq!(run(&w, Some(k.clone()), hunt).0, Failure, "1 is worth too little");
+        assert_eq!(
+            run(&w, Some(k.clone()), hunt).0,
+            Failure,
+            "1 is worth too little"
+        );
         w.players[1].ship.bounty = 75;
         assert_ne!(run(&w, Some(k.clone()), hunt).0, Failure);
         assert_eq!(run(&w, Some(k), greens).0, Failure, "no time for greens");

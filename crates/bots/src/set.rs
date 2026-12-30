@@ -277,7 +277,9 @@ pub const WARZONE_SET: &str = "Warzone Flagging (16)";
 pub const KING_SET: &str = "King of the Hill";
 
 pub fn builtin_sets() -> Vec<BotSet> {
-    use Behaviour::{BaseShark, BaseSpider, BaseTerrier, Duelist, KingDuelist, KingFighter, PubFighter, Turret};
+    use Behaviour::{
+        BaseShark, BaseSpider, BaseTerrier, Duelist, KingDuelist, KingFighter, PubFighter, Turret,
+    };
     use Freq::{Auto, Fixed};
     use ShipKind::*;
     use Skill::{Easy, Hard, Normal};

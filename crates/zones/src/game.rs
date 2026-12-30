@@ -764,7 +764,11 @@ impl Game {
             let line = match o {
                 Out::CrownsGiven { pilots } => format!("round starts, {} crowns", pilots.len()),
                 Out::Crown { player, on, cause } => {
-                    let word = if *on { "gets a crown" } else { "loses his crown" };
+                    let word = if *on {
+                        "gets a crown"
+                    } else {
+                        "loses his crown"
+                    };
                     let (name, left) = (self.player_name(*player), cause.text());
                     let there = self.mode.king().map_or(0, |k| k.crowns().len());
                     format!("{name} {word} ({left}), {there} left")
