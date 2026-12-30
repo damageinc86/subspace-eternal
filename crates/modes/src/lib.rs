@@ -14,6 +14,7 @@ pub mod pack;
 pub mod runner;
 pub mod stats;
 pub mod turf;
+pub mod wasp;
 
 pub use runner::Runner;
 pub use turf::{Out, TurfRules};

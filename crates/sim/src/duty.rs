@@ -1,0 +1,870 @@
+//! Ships a game mode takes in hand (Killer Wasp, owner 2026-12-29): hold one
+//! in a dock, change it on the spot, protect it, bring it back home, and
+//! close-range strikes that kill what they touch, with a shield against them.
+//!
+//! All of it is opt-in: with [`World::duties`] empty, as in every other
+//! mode, nothing here does anything.
+
+use crate::player::Player;
+use crate::settings::ShipKind;
+use crate::ship::Input;
+use crate::trig::{scale_to, scaled, scaled_angle, ANGLE_PER_DEGREE};
+use crate::world::{Event, World};
+use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
+
+/// Where a ship is held, and which of the 40 directions it faces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub x: i64,
+    pub y: i64,
+    pub direction: u8,
+}
+
+/// An attack that kills what it touches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrikeKind {
+    /// The ship itself shoots forward.
+    Dash,
+    /// A ring around the ship.
+    Mace,
+    /// A blade from the ship's middle, which swoops left, then right.
+    Sword,
+}
+
+impl StrikeKind {
+    /// Ticks it lasts.
+    pub fn ticks(self) -> u32 {
+        match self {
+            StrikeKind::Dash => 25,
+            StrikeKind::Mace => 20,
+            StrikeKind::Sword => 40,
+        }
+    }
+}
+
+/// The dash: 6 tiles in 25 ticks (units per tick, which is also the speed).
+pub const DASH_SPEED: i64 = 6 * UNITS_PER_TILE / 25;
+/// The mace: 2.5 tiles beyond the hull, in pixels.
+pub const MACE_REACH: i64 = 40;
+/// The blade from the ship's middle, in pixels: 3 tiles past the nose.
+pub const BLADE: i64 = 68;
+/// Degrees to each side of the nose: the blade's swing, the shield, and what
+/// counts as nose to nose.
+pub const FRONT: i64 = 60;
+/// Speed with which two ships are pushed apart (pixels per 10 seconds).
+const PUSH: i64 = 2000;
+/// How long the shield is down after a shot.
+const SHOT_OPEN: u32 = 20;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Strike {
+    pub kind: StrikeKind,
+    pub age: u32,
+    /// The dash's direction, and the speed the ship had before it.
+    pub direction: u8,
+    before: (i64, i64),
+    /// Whom it has hit already.
+    hit: Vec<u16>,
+}
+
+/// What a game mode decided for one ship.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Duty {
+    pub hold: Option<Hold>,
+    /// Nothing hurts it.
+    pub protected: bool,
+    /// The tile it comes back on after a death or a fall into a wormhole,
+    /// protected.
+    pub home: Option<(i64, i64)>,
+    /// Hits the shield in front still takes.
+    pub shield: u8,
+    /// Fire the guns on the next tick, whatever the keys.
+    pub fire: bool,
+    pub strike: Option<Strike>,
+    /// Ticks until the next attack.
+    pub ready_in: u32,
+    /// Ticks the shield is down.
+    pub open: u32,
+    /// The fire key was down on the last tick.
+    down: bool,
+}
+
+/// Where the blade is `age` ticks into a swing: its length in thousandths, and
+/// degrees from the nose (left negative).
+pub fn blade(age: u32) -> (i64, i64) {
+    // Slow, fast, slow, over 0..=1000.
+    let ease = |t: i64| t * t * (3000 - 2 * t) / 1_000_000;
+    let part = |from: u32, long: u32| i64::from(age - from) * 1000 / i64::from(long);
+    match age {
+        0..=7 => (part(0, 7), 0),
+        8..=14 => (1000, -FRONT * ease(part(7, 7)) / 1000),
+        15..=32 => (1000, 2 * FRONT * ease(part(14, 18)) / 1000 - FRONT),
+        33..=40 => {
+            let left = 1000 - part(32, 8);
+            (left, FRONT * left / 1000)
+        }
+        _ => (0, 0),
+    }
+}
+
+/// Whether (`dx`, `dy`) is within [`FRONT`] degrees of `direction`.
+pub fn in_front(direction: u32, dx: i64, dy: i64) -> bool {
+    let (hx, hy) = scaled(direction, 10_000);
+    let (dx, dy) = (dx / 100, dy / 100);
+    let dot = i128::from(hx * dx + hy * dy);
+    // cos 60 = 1/2
+    dot > 0 && 4 * dot * dot >= i128::from(hx * hx + hy * hy) * i128::from(dx * dx + dy * dy)
+}
+
+impl World {
+    /// Take player `id` in hand, or let him go for good.
+    pub fn on_duty(&mut self, id: u16, on: bool) {
+        let i = id as usize;
+        if on {
+            if self.duties.len() <= i {
+                self.duties.resize(i + 1, None);
+            }
+            if let Some(d @ None) = self.duties.get_mut(i) {
+                *d = Some(Duty::default());
+            }
+        } else if let Some(d) = self.duties.get_mut(i) {
+            *d = None;
+            if self.duties.iter().all(Option::is_none) {
+                self.duties.clear();
+            }
+        }
+    }
+
+    pub fn duty(&self, id: u16) -> Option<&Duty> {
+        self.duties.get(id as usize)?.as_ref()
+    }
+
+    pub fn duty_mut(&mut self, id: u16) -> Option<&mut Duty> {
+        self.duties.get_mut(id as usize)?.as_mut()
+    }
+
+    /// He left, died, or took another ship: nothing holds on to him.
+    pub(crate) fn duty_over(&mut self, id: u16) {
+        if let Some(d) = self.duty_mut(id) {
+            *d = Duty {
+                home: d.home,
+                down: d.down,
+                ..Duty::default()
+            };
+        }
+    }
+
+    /// Change player `id`'s ship where it is: place, speed and direction stay,
+    /// the rest is as new.
+    pub fn refit(&mut self, id: u16, kind: ShipKind) {
+        let s = self.ships[kind.index()];
+        let p = &mut self.players[id as usize];
+        p.kind = kind;
+        // Other computers notice a new ship.
+        p.entries = p.entries.wrapping_add(1);
+        p.ship.reset(&s);
+        p.ship.energy = p.ship.max_energy;
+    }
+
+    /// Player `id` attacks; `ready_in` ticks until he can again. False if he
+    /// can't now.
+    pub fn strike(&mut self, id: u16, kind: StrikeKind, ready_in: u32) -> bool {
+        let Some(p) = self.players.get(id as usize) else {
+            return false;
+        };
+        let (direction, before) = (p.ship.direction() as u8, (p.ship.vx, p.ship.vy));
+        let fit = p.in_game && !p.is_dead();
+        let Some(d) = self.duty_mut(id) else {
+            return false;
+        };
+        if !fit || d.ready_in > 0 || d.strike.is_some() || d.hold.is_some() {
+            return false;
+        }
+        d.ready_in = ready_in;
+        d.open = kind.ticks();
+        d.strike = Some(Strike {
+            kind,
+            age: 0,
+            direction,
+            before,
+            hit: Vec::new(),
+        });
+        true
+    }
+
+    /// Player `id` fires his guns once; `ready_in` ticks until he can again.
+    pub fn shoot(&mut self, id: u16, ready_in: u32) -> bool {
+        match self.duty_mut(id) {
+            Some(d) if d.ready_in == 0 && d.hold.is_none() => {
+                d.ready_in = ready_in;
+                d.open = SHOT_OPEN;
+                d.fire = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Before the ships move: time passes, a dash drives its ship.
+    pub(crate) fn duties_begin(&mut self) {
+        for i in 0..self.duties.len() {
+            let Some(d) = &mut self.duties[i] else {
+                continue;
+            };
+            d.ready_in = d.ready_in.saturating_sub(1);
+            d.open = d.open.saturating_sub(1);
+            let p = &mut self.players[i];
+            if !p.in_game || p.is_dead() || p.left {
+                (d.strike, d.fire) = (None, false);
+                continue;
+            }
+            if let Some(s) = &mut d.strike {
+                s.age += 1;
+                let dash = s.kind == StrikeKind::Dash;
+                if s.age > s.kind.ticks() {
+                    if dash {
+                        (p.ship.vx, p.ship.vy) = s.before;
+                    }
+                    d.strike = None;
+                } else if dash {
+                    (p.ship.vx, p.ship.vy) = scaled(u32::from(s.direction), DASH_SPEED);
+                }
+            }
+        }
+    }
+
+    /// Held ships are where they are held.
+    pub(crate) fn duties_hold(&mut self) {
+        for (d, p) in self.duties.iter().zip(&mut self.players) {
+            let Some(h) = d.as_ref().and_then(|d| d.hold) else {
+                continue;
+            };
+            if p.in_game && !p.is_dead() && p.remote.is_none() {
+                (p.ship.x, p.ship.y) = (h.x, h.y);
+                (p.ship.vx, p.ship.vy) = (0, 0);
+                p.ship.rotation = i64::from(h.direction) * 1000;
+            }
+        }
+    }
+
+    /// The keys of a ship on duty: fire goes to the mode, items to nobody.
+    pub(crate) fn duty_input(&mut self, i: usize, input: Input) -> Input {
+        let flying = self.players[i].in_game && !self.players[i].is_dead();
+        let Some(d) = self.duties.get_mut(i).and_then(Option::as_mut) else {
+            return input;
+        };
+        let (pressed, fire) = (input.bullet && !d.down, d.fire);
+        d.down = input.bullet;
+        d.fire = false;
+        let held = d.hold.is_some();
+        let dashing = matches!(&d.strike, Some(s) if s.kind == StrikeKind::Dash);
+        if input.bullet && flying {
+            self.events.push(Event::Trigger {
+                player: i as u16,
+                pressed,
+            });
+        }
+        Input {
+            forward: input.forward && !held && !dashing,
+            backward: input.backward && !held && !dashing,
+            left: input.left && !held,
+            right: input.right && !held,
+            afterburner: input.afterburner && !held && !dashing,
+            bullet: fire,
+            ..Input::NONE
+        }
+    }
+
+    /// A ship on duty that just came back goes home, protected.
+    pub(crate) fn duty_home(&mut self, i: usize) {
+        let Some(d) = self.duties.get_mut(i).and_then(Option::as_mut) else {
+            return;
+        };
+        let Some((tx, ty)) = d.home else { return };
+        d.protected = true;
+        let ship = &mut self.players[i].ship;
+        ship.x = tx * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+        ship.y = ty * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+        (ship.vx, ship.vy) = (0, 0);
+    }
+
+    /// Whether `a`'s strike touches `b` now.
+    fn strike_touches(&self, a: usize, b: usize) -> bool {
+        let Some(s) = self.duties[a].as_ref().and_then(|d| d.strike.as_ref()) else {
+            return false;
+        };
+        let (p, q) = (&self.players[a], &self.players[b]);
+        let radius = |p: &Player| self.ships[p.kind.index()].radius_pixels() * UNITS_PER_PIXEL;
+        let (dx, dy) = (q.ship.x - p.ship.x, q.ship.y - p.ship.y);
+        let reach = match s.kind {
+            StrikeKind::Dash => radius(p) + radius(q),
+            StrikeKind::Mace => radius(p) + radius(q) + MACE_REACH * UNITS_PER_PIXEL,
+            StrikeKind::Sword => {
+                let (long, degrees) = blade(s.age);
+                let angle = (i64::from(p.ship.direction()) * 9 + degrees) * ANGLE_PER_DEGREE;
+                let (bx, by) = scaled_angle(angle, BLADE * UNITS_PER_PIXEL * long / 1000);
+                // The point of the blade nearest the other ship.
+                let sq = i128::from(bx) * i128::from(bx) + i128::from(by) * i128::from(by);
+                let dot = i128::from(bx) * i128::from(dx) + i128::from(by) * i128::from(dy);
+                let t = if sq == 0 {
+                    0
+                } else {
+                    (dot * 1000 / sq).clamp(0, 1000) as i64
+                };
+                let (ex, ey) = (dx - bx * t / 1000, dy - by * t / 1000);
+                let r = radius(q);
+                return sq > 0 && ex * ex + ey * ey < r * r && self.open_between(a, b);
+            }
+        };
+        dx * dx + dy * dy < reach * reach && self.open_between(a, b)
+    }
+
+    /// No wall on the straight line between two ships.
+    fn open_between(&self, a: usize, b: usize) -> bool {
+        let (p, q) = (&self.players[a].ship, &self.players[b].ship);
+        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        let steps = dx.abs().max(dy.abs()) / (4 * UNITS_PER_PIXEL) + 1;
+        (1..steps).all(|k| {
+            !self.map.is_wall_pixel(
+                (p.x + dx * k / steps).div_euclid(UNITS_PER_PIXEL),
+                (p.y + dy * k / steps).div_euclid(UNITS_PER_PIXEL),
+                p.frequency,
+            )
+        })
+    }
+
+    /// Whether `b`'s shield stops something that comes from (`x`, `y`), and
+    /// if so, what that does: one hit less, and a push.
+    pub(crate) fn shield_stops(&mut self, b: usize, by: u16, x: i64, y: i64) -> bool {
+        let ship = &self.players[b].ship;
+        let (dx, dy, direction) = (x - ship.x, y - ship.y, ship.direction());
+        let Some(d) = self.duties.get_mut(b).and_then(Option::as_mut) else {
+            return false;
+        };
+        if d.shield == 0 || d.open > 0 || !in_front(direction, dx, dy) {
+            return false;
+        }
+        d.shield -= 1;
+        let left = d.shield;
+        self.events.push(Event::ShieldHit {
+            player: b as u16,
+            by,
+            left,
+        });
+        self.push_from(b, x, y);
+        true
+    }
+
+    /// Push ship `i` away from a point.
+    fn push_from(&mut self, i: usize, x: i64, y: i64) {
+        if self.duties[i].as_ref().is_some_and(|d| d.hold.is_some()) {
+            return;
+        }
+        let ship = &mut self.players[i].ship;
+        let (dx, dy) = (ship.x - x, ship.y - y);
+        let sq = (dx * dx + dy * dy) as u128;
+        ship.vx += scale_to(dx, sq, PUSH);
+        ship.vy += scale_to(dy, sq, PUSH);
+    }
+
+    fn end_strike(&mut self, i: usize) {
+        if let Some(d) = self.duties[i].as_mut() {
+            if let Some(s) = d.strike.take() {
+                if s.kind == StrikeKind::Dash {
+                    let ship = &mut self.players[i].ship;
+                    (ship.vx, ship.vy) = s.before;
+                }
+            }
+        }
+    }
+
+    /// Everything the strikes touch this tick. Strikes nose to nose are found
+    /// first: they push both ships back and kill nobody.
+    pub(crate) fn duties_strike(&mut self) {
+        let striking =
+            |w: &World, i: usize| matches!(w.duties.get(i), Some(Some(d)) if d.strike.is_some());
+        let n = self.duties.len();
+        if !(0..n).any(|i| striking(self, i)) {
+            return;
+        }
+        // A wall ends a dash.
+        for i in 0..n {
+            let ship = &self.players[i].ship;
+            if ship.bounced
+                && self.duties[i]
+                    .as_ref()
+                    .is_some_and(|d| matches!(&d.strike, Some(s) if s.kind == StrikeKind::Dash))
+            {
+                self.end_strike(i);
+                let ship = &mut self.players[i].ship;
+                (ship.vx, ship.vy) = (0, 0);
+            }
+        }
+        let mut hits = Vec::new();
+        for a in 0..n {
+            for b in 0..self.players.len() {
+                let (p, q) = (&self.players[a], &self.players[b]);
+                if a != b
+                    && p.frequency != q.frequency
+                    && q.in_game
+                    && !q.is_dead()
+                    && !q.left
+                    && !q.ship.safe
+                    && q.remote.is_none()
+                    && !self.duty(b as u16).is_some_and(|d| d.protected)
+                    && striking(self, a)
+                    && self.strike_touches(a, b)
+                {
+                    hits.push((a, b));
+                }
+            }
+        }
+        for &(a, b) in &hits {
+            let (p, q) = (self.players[a].ship, self.players[b].ship);
+            if striking(self, a)
+                && striking(self, b)
+                && in_front(p.direction(), q.x - p.x, q.y - p.y)
+                && in_front(q.direction(), p.x - q.x, p.y - q.y)
+            {
+                self.end_strike(a);
+                self.end_strike(b);
+                self.push_from(a, q.x, q.y);
+                self.push_from(b, p.x, p.y);
+                self.events.push(Event::Clash {
+                    a: a as u16,
+                    b: b as u16,
+                });
+            }
+        }
+        for (a, b) in hits {
+            let Some(s) = self.duties[a].as_mut().and_then(|d| d.strike.as_mut()) else {
+                continue;
+            };
+            if s.hit.contains(&(b as u16)) || self.players[b].is_dead() {
+                continue;
+            }
+            s.hit.push(b as u16);
+            let kind = s.kind;
+            let from = self.players[a].ship;
+            if self.shield_stops(b, a as u16, from.x, from.y) {
+                if kind == StrikeKind::Dash {
+                    self.end_strike(a);
+                }
+                let at = self.players[b].ship;
+                self.push_from(a, at.x, at.y);
+                continue;
+            }
+            self.events.push(Event::Struck {
+                player: b as u16,
+                by: a as u16,
+                kind,
+            });
+            self.kill(b, a as u16);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::TileMap;
+
+    const T: i64 = UNITS_PER_TILE;
+
+    /// Two teams on an empty map (or `map`), all on duty: Warbirds, facing
+    /// up at the given tiles.
+    fn world_on(map: TileMap, at: &[(u16, i64, i64)]) -> World {
+        let mut w = World::new(map);
+        for &(f, ..) in at {
+            let id = w.add_player(ShipKind::Warbird, f);
+            w.on_duty(id, true);
+        }
+        w.step(&[]);
+        w.step(&[]);
+        for (i, &(_, x, y)) in at.iter().enumerate() {
+            place(&mut w, i, x * T, y * T);
+        }
+        w
+    }
+    fn world(at: &[(u16, i64, i64)]) -> World {
+        world_on(TileMap::empty(), at)
+    }
+    fn place(w: &mut World, i: usize, x: i64, y: i64) {
+        let s = &mut w.players[i].ship;
+        (s.x, s.y, s.vx, s.vy) = (x, y, 0, 0);
+    }
+    fn face(w: &mut World, i: usize, d: i64) {
+        w.players[i].ship.rotation = d * 1000;
+    }
+    fn dead(w: &World, i: usize) -> bool {
+        w.players[i].is_dead()
+    }
+    fn run(w: &mut World, n: u32) -> Vec<Event> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            w.step(&[]);
+            out.append(&mut w.events.clone());
+        }
+        out
+    }
+    const FIRE: Input = Input {
+        bullet: true,
+        ..Input::NONE
+    };
+
+    #[test]
+    fn a_world_without_duties_is_the_same_as_ever() {
+        let play = |touch: bool| {
+            let map = TileMap::from_lvl(include_bytes!("../../../testdata/svs/svs.lvl")).unwrap();
+            let mut w = World::new(map);
+            for f in 0..4 {
+                let id = w.add_player(ShipKind::Warbird, f % 2);
+                if touch {
+                    w.on_duty(id, true);
+                    w.on_duty(id, false);
+                }
+            }
+            assert!(w.duties.is_empty());
+            for t in 0..2000u32 {
+                let keys: Vec<Input> = (0..4)
+                    .map(|i| Input {
+                        forward: (t / 50 + i) % 3 != 0,
+                        left: (t / 30 + i) % 4 == 0,
+                        bullet: (t + i) % 5 == 0,
+                        bomb: (t + i) % 90 == 0,
+                        ..Input::NONE
+                    })
+                    .collect();
+                w.step(&keys);
+            }
+            (w.players, w.weapons.list)
+        };
+        assert_eq!(play(false), play(true));
+    }
+
+    #[test]
+    fn a_held_ship_stays_and_turns_as_told() {
+        let mut w = world(&[(0, 512, 512)]);
+        w.duty_mut(0).unwrap().hold = Some(Hold {
+            x: 500 * T,
+            y: 400 * T,
+            direction: 10,
+        });
+        let push = Input {
+            forward: true,
+            left: true,
+            ..Input::NONE
+        };
+        for _ in 0..200 {
+            w.step(&[push]);
+        }
+        let s = &w.players[0].ship;
+        assert_eq!((s.x, s.y, s.vx, s.vy), (500 * T, 400 * T, 0, 0));
+        assert_eq!(s.direction(), 10);
+    }
+
+    #[test]
+    fn refit_keeps_place_speed_and_direction() {
+        let mut w = world(&[(0, 512, 512)]);
+        let s = &mut w.players[0].ship;
+        (s.vx, s.vy, s.rotation, s.energy) = (900, -300, 7_500, 5);
+        let (before, entries) = (w.players[0].ship, w.players[0].entries);
+        w.refit(0, ShipKind::Lancaster);
+        let p = &w.players[0];
+        let s = &p.ship;
+        assert_eq!(p.kind, ShipKind::Lancaster);
+        assert_eq!(
+            (s.x, s.y, s.vx, s.vy, s.rotation),
+            (before.x, before.y, before.vx, before.vy, before.rotation)
+        );
+        assert_eq!(s.energy, s.max_energy);
+        assert!(p.in_game && p.entries != entries);
+        // An ordinary ship change is as ever: out, and back at a start.
+        w.change_ship(0, ShipKind::Spider);
+        assert!(!w.players[0].in_game);
+    }
+
+    #[test]
+    fn nothing_hurts_a_protected_ship() {
+        let mut w = world(&[(0, 512, 512), (1, 512, 508)]);
+        w.duty_mut(1).unwrap().protected = true;
+        for _ in 0..5 {
+            w.shoot(0, 0);
+            run(&mut w, 40);
+        }
+        let s = &w.players[1].ship;
+        assert_eq!(s.energy, s.max_energy);
+        w.strike(0, StrikeKind::Sword, 0);
+        run(&mut w, 45);
+        assert!(!dead(&w, 1));
+    }
+
+    #[test]
+    fn the_fire_key_is_reported_not_fired() {
+        let mut w = world(&[(0, 512, 512)]);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            w.step(&[FIRE]);
+            seen.extend(w.events.iter().filter_map(|e| match e {
+                Event::Trigger { pressed, .. } => Some(*pressed),
+                _ => None,
+            }));
+        }
+        assert_eq!(seen, vec![true, false, false]);
+        assert!(w.weapons.list.is_empty());
+        // Told to, it fires once.
+        assert!(w.shoot(0, 100));
+        assert!(!w.shoot(0, 100));
+        let fired = run(&mut w, 50)
+            .iter()
+            .filter(|e| matches!(e, Event::Fired { .. }))
+            .count();
+        assert_eq!(fired, 1);
+    }
+
+    #[test]
+    fn items_and_bombs_do_nothing() {
+        let mut w = world(&[(0, 512, 512)]);
+        w.players[0].ship.repels = 3;
+        for _ in 0..10 {
+            w.step(&[Input {
+                bomb: true,
+                mine: true,
+                repel: true,
+                warp: true,
+                ..Input::NONE
+            }]);
+        }
+        assert!(w.weapons.list.is_empty());
+        assert_eq!(w.players[0].ship.repels, 3);
+    }
+
+    #[test]
+    fn he_comes_back_at_home_protected() {
+        let mut w = world(&[(0, 512, 512)]);
+        w.duty_mut(0).unwrap().home = Some((100, 200));
+        w.kill(0, 0);
+        let wait = w.arena.enter_delay as u32 + 80;
+        run(&mut w, wait);
+        assert!(!dead(&w, 0) && w.players[0].in_game);
+        let s = &w.players[0].ship;
+        assert_eq!((s.x / T, s.y / T), (100, 200));
+        assert!(w.duty(0).unwrap().protected);
+    }
+
+    #[test]
+    fn a_wormhole_takes_him_home_too() {
+        let mut map = TileMap::empty();
+        map.set(300, 300, crate::map::TILE_WORMHOLE);
+        let mut w = world_on(map, &[(0, 512, 512)]);
+        w.duty_mut(0).unwrap().home = Some((100, 200));
+        place(&mut w, 0, 300 * T + 8000, 300 * T + 8000);
+        w.step(&[]);
+        assert_eq!(w.players[0].ship.x / T, 100);
+        assert!(w.events.contains(&Event::Warped { player: 0 }));
+        assert!(w.duty(0).unwrap().protected);
+    }
+
+    #[test]
+    fn the_blade_goes_out_left_right_and_back() {
+        assert_eq!(blade(0), (0, 0));
+        assert_eq!(blade(7), (1000, 0));
+        assert_eq!(blade(14), (1000, -60));
+        assert_eq!(blade(23), (1000, 0));
+        assert_eq!(blade(32), (1000, 60));
+        assert_eq!(blade(40), (0, 0));
+        assert_eq!(blade(41), (0, 0));
+    }
+
+    #[test]
+    fn the_dash_goes_six_tiles_and_kills_what_it_touches() {
+        let mut w = world(&[(0, 512, 512), (1, 512, 508), (0, 512, 510)]);
+        w.players[0].ship.vx = 40;
+        assert!(w.strike(0, StrikeKind::Dash, 30));
+        let y = w.players[0].ship.y;
+        let e = run(&mut w, 26);
+        let gone = y - w.players[0].ship.y;
+        assert!((95_000..=97_000).contains(&gone), "{gone}");
+        assert!(dead(&w, 1) && !dead(&w, 2));
+        assert!(e.contains(&Event::Struck {
+            player: 1,
+            by: 0,
+            kind: StrikeKind::Dash
+        }));
+        assert_eq!((w.players[0].ship.vx, w.players[0].ship.vy), (40, 0));
+        // Ready again after 30.
+        assert!(!w.strike(0, StrikeKind::Dash, 30));
+        run(&mut w, 4);
+        assert!(w.strike(0, StrikeKind::Dash, 30));
+    }
+
+    #[test]
+    fn the_dash_stops_at_a_wall() {
+        let mut map = TileMap::empty();
+        for x in 500..525 {
+            map.set(x, 509, 1);
+        }
+        let mut w = world_on(map, &[(0, 512, 512), (1, 512, 507)]);
+        w.strike(0, StrikeKind::Dash, 30);
+        run(&mut w, 26);
+        assert!(w.players[0].ship.y > 510 * T);
+        assert!(!dead(&w, 1));
+        assert_eq!(w.players[0].ship.vy, 0);
+    }
+
+    #[test]
+    fn the_mace_hits_all_round_not_beyond() {
+        // Warbirds have a radius of 14 pixels: 40 + 28 from middle to middle.
+        for (d, hit) in [(67, true), (69, false)] {
+            let mut w = world(&[(0, 512, 512), (1, 100, 100)]);
+            let y = w.players[0].ship.y;
+            place(&mut w, 1, 512 * T, y + d * 1000);
+            w.strike(0, StrikeKind::Mace, 60);
+            run(&mut w, 21);
+            assert_eq!(dead(&w, 1), hit, "{d}");
+        }
+    }
+
+    #[test]
+    fn the_sword_kills_where_the_blade_is() {
+        // 45 degrees to the left, 60 pixels away.
+        let mut w = world(&[(0, 512, 512), (1, 100, 100), (1, 100, 100)]);
+        let (x, y) = (512 * T, 512 * T);
+        place(&mut w, 1, x - 42_000, y - 42_000);
+        place(&mut w, 2, x, y + 40_000);
+        w.strike(0, StrikeKind::Sword, 40);
+        run(&mut w, 5);
+        assert!(!dead(&w, 1));
+        run(&mut w, 9);
+        assert!(dead(&w, 1));
+        run(&mut w, 30);
+        assert!(!dead(&w, 2));
+    }
+
+    #[test]
+    fn walls_and_team_mates_stop_strikes() {
+        let mut map = TileMap::empty();
+        for x in 500..525 {
+            map.set(x, 510, 1);
+        }
+        let mut w = world_on(map, &[(0, 512, 512), (1, 512, 508), (0, 514, 512)]);
+        w.strike(0, StrikeKind::Mace, 60);
+        run(&mut w, 25);
+        run(&mut w, 40);
+        w.strike(0, StrikeKind::Sword, 60);
+        run(&mut w, 45);
+        assert!(!dead(&w, 1) && !dead(&w, 2));
+    }
+
+    /// Player 0 below player 1, who faces direction `d`, with a shield.
+    fn shielded(d: i64) -> World {
+        let mut w = world(&[(0, 512, 512), (1, 512, 509)]);
+        face(&mut w, 1, d);
+        w.duty_mut(1).unwrap().shield = 4;
+        w
+    }
+
+    #[test]
+    fn a_shield_stops_four_from_the_front() {
+        let mut w = shielded(20);
+        let mut left = Vec::new();
+        for _ in 0..5 {
+            place(&mut w, 0, 512 * T, 512 * T);
+            if !dead(&w, 1) {
+                place(&mut w, 1, 512 * T, 509 * T);
+            }
+            face(&mut w, 0, 0);
+            w.strike(0, StrikeKind::Mace, 0);
+            for e in run(&mut w, 22) {
+                if let Event::ShieldHit { left: l, .. } = e {
+                    left.push(l);
+                }
+            }
+        }
+        // One less for each strike, not for each tick of it.
+        assert_eq!(left, vec![3, 2, 1, 0]);
+        assert!(dead(&w, 1));
+    }
+
+    #[test]
+    fn a_shield_does_nothing_from_the_side_or_while_striking() {
+        // 54 degrees off the nose holds, 63 doesn't.
+        for (d, hit) in [(14, false), (13, true), (0, true)] {
+            let mut w = shielded(d);
+            w.strike(0, StrikeKind::Mace, 0);
+            run(&mut w, 3);
+            assert_eq!(dead(&w, 1), hit, "{d}");
+        }
+        let mut w = shielded(20);
+        // His own sword is out (and still points past the other ship).
+        w.duty_mut(1).unwrap().open = 30;
+        w.strike(0, StrikeKind::Mace, 0);
+        run(&mut w, 3);
+        assert!(dead(&w, 1));
+    }
+
+    #[test]
+    fn a_shield_stops_a_bullet_too() {
+        let mut w = shielded(20);
+        w.arena.weapons.bullet_damage_level = 90_000_000;
+        w.arena.weapons.exact_damage = true;
+        w.shoot(0, 0);
+        let e = run(&mut w, 60);
+        assert!(!dead(&w, 1), "{:?}", w.duty(1));
+        assert!(e
+            .iter()
+            .any(|e| matches!(e, Event::ShieldHit { left: 3, .. })));
+        let mut w = shielded(0);
+        w.arena.weapons.bullet_damage_level = 90_000_000;
+        w.arena.weapons.exact_damage = true;
+        w.shoot(0, 0);
+        run(&mut w, 60);
+        assert!(dead(&w, 1));
+    }
+
+    #[test]
+    fn head_on_strikes_push_back_and_kill_nobody() {
+        let mut w = world(&[(0, 512, 512), (1, 512, 508)]);
+        face(&mut w, 1, 20);
+        w.strike(0, StrikeKind::Dash, 30);
+        w.strike(1, StrikeKind::Sword, 40);
+        let e = run(&mut w, 30);
+        assert!(!dead(&w, 0) && !dead(&w, 1));
+        assert_eq!(
+            e.iter()
+                .filter(|e| matches!(e, Event::Clash { .. }))
+                .count(),
+            1
+        );
+        assert!(w.players[0].ship.vy > 0 && w.players[1].ship.vy < 0);
+    }
+
+    #[test]
+    fn leaving_and_changing_ship_ends_what_was_held() {
+        let hold = Some(Hold {
+            x: 500 * T,
+            y: 500 * T,
+            direction: 0,
+        });
+        for what in 0..4 {
+            let mut w = world(&[(0, 512, 512)]);
+            let d = w.duty_mut(0).unwrap();
+            (d.hold, d.shield, d.home) = (hold, 4, Some((1, 2)));
+            match what {
+                0 => w.change_ship(0, ShipKind::Shark),
+                1 => w.change_frequency(0, 1),
+                2 => w.spectate(0, true),
+                _ => w.kill(0, 0),
+            }
+            let d = w.duty(0).unwrap();
+            assert_eq!(
+                (d.hold, d.shield, d.home),
+                (None, 0, Some((1, 2))),
+                "{what}"
+            );
+        }
+        let mut w = world(&[(0, 512, 512)]);
+        w.remove_player(0);
+        assert!(w.duties.is_empty());
+    }
+}

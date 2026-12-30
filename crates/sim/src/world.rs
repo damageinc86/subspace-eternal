@@ -164,6 +164,29 @@ pub enum Event {
         x: i16,
         y: i16,
     },
+    /// The fire key of a ship on duty (`crate::duty`) is down; `pressed`: since
+    /// this tick.
+    Trigger {
+        player: u16,
+        pressed: bool,
+    },
+    /// A strike of `by` killed `player`.
+    Struck {
+        player: u16,
+        by: u16,
+        kind: crate::duty::StrikeKind,
+    },
+    /// `player`'s shield stopped an attack; it takes `left` more.
+    ShieldHit {
+        player: u16,
+        by: u16,
+        left: u8,
+    },
+    /// Two strikes met nose to nose.
+    Clash {
+        a: u16,
+        b: u16,
+    },
     PrizeTaken {
         player: u16,
         prize: Prize,
@@ -203,6 +226,9 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// Ships a game mode has in hand, by player id (empty: none, as in
+    /// nearly every mode).
+    pub duties: Vec<Option<crate::duty::Duty>>,
     /// Who decides what here (LAN play).
     pub role: crate::remote::Role,
     /// What players of this computer did that the others must hear about,
@@ -243,6 +269,7 @@ impl World {
             regions: Vec::new(),
             flags_off: false,
             warp_off: false,
+            duties: Vec::new(),
             role: Default::default(),
             sent: Vec::new(),
             arrived: Vec::new(),
@@ -382,6 +409,7 @@ impl World {
         self.weapons.clear_owner(id);
         self.unlink(id);
         self.clear_regions(id);
+        self.on_duty(id, false);
         let p = &mut self.players[i];
         p.in_game = false;
         p.enter_delay = 0;
@@ -405,6 +433,7 @@ impl World {
         self.weapons.clear_owner(id);
         self.unlink(id);
         self.clear_regions(id);
+        self.duty_over(id);
         self.players[id as usize].change_ship(kind);
     }
 
@@ -421,6 +450,7 @@ impl World {
         self.weapons.clear_owner(id);
         self.unlink(id);
         self.clear_regions(id);
+        self.duty_over(id);
         let p = &mut self.players[i];
         p.frequency = frequency;
         let kind = p.kind;
@@ -523,6 +553,7 @@ impl World {
             self.weapons.clear_owner(id);
             self.unlink(id);
             self.clear_regions(id);
+            self.duty_over(id);
             let spec = self.arena.spectator_frequency;
             let p = &mut self.players[i];
             p.in_game = false;
@@ -588,6 +619,7 @@ impl World {
         self.tick = self.tick.wrapping_add(1);
         self.map.tick_bricks();
         self.update_doors();
+        self.duties_begin();
 
         // 1. Timers and movement. A ship whose centre lands on a wormhole's
         // centre goes through: to a start position with 20% of its energy
@@ -611,6 +643,7 @@ impl World {
                 p.ship.y = ty * UNITS_PER_TILE;
                 p.ship.wormhole_cost();
                 p.flash();
+                self.duty_home(i);
                 self.events.push(Event::Warped { player: i as u16 });
             }
         }
@@ -622,6 +655,8 @@ impl World {
 
         // Turrets sit on their carriers.
         self.place_turrets();
+        self.duties_hold();
+        self.duties_strike();
 
         // 2. Weapons, 3. Damage.
         let mut weapons = std::mem::take(&mut self.weapons);
@@ -632,6 +667,8 @@ impl World {
         let count = self.player_count();
         for i in 0..self.players.len() {
             let mut input = inputs.get(i).copied().unwrap_or_default();
+            input = self.duty_input(i, input);
+            let was_out = !self.players[i].in_game;
             if self.players[i].in_game && !self.players[i].is_dead() {
                 if input.detach_turrets {
                     self.drop_turrets(i as u16);
@@ -656,6 +693,9 @@ impl World {
             let controlled =
                 self.players[i].control_tick(input, &s, &self.arena, &self.map, self.tick, count);
             if !controlled {
+                if was_out && self.players[i].in_game {
+                    self.duty_home(i);
+                }
                 continue;
             }
             if self.arena.sniper_1996 {
@@ -736,6 +776,7 @@ impl World {
 
         // Turrets keep riding with their carriers' new velocity.
         self.place_turrets();
+        self.duties_hold();
 
         // 5. Greens: pickups, expiry, spawning.
         let collectors: Vec<Collector> = self
@@ -1346,6 +1387,7 @@ impl World {
         }
         self.unlink(i as u16);
         self.clear_regions(i as u16);
+        self.duty_over(i as u16);
         let p = &mut self.players[i];
         p.kill(&arena);
         let (x, y, moving) = (p.ship.x, p.ship.y, p.ship.vx != 0 || p.ship.vy != 0);
@@ -1356,7 +1398,8 @@ impl World {
             let mut rng = VieRng::new(VieRng::xorshift(tick ^ ((i as u32) << 16) ^ 0x5eed) as i32);
             generate_prize_id(&arena, &mut rng, false)
         };
-        if moving && !member {
+        // (A mode that has the ships in hand has no greens.)
+        if moving && !member && self.duties.is_empty() {
             if arena.sniper_1996 {
                 self.greens
                     .drop_sniper_death_green(x, y, prize, &arena, &self.map);
@@ -1737,10 +1780,18 @@ impl World {
         {
             return;
         }
-        let p = &mut self.players[i];
+        let p = &self.players[i];
         if p.remote.is_some() || !p.in_game || p.is_dead() || p.ship.energy == 0 {
             return;
         }
+        if let Some(d) = self.duty(i as u16) {
+            if d.protected
+                || (e.hit_player == Some(i as u16) && self.shield_stops(i, e.owner, e.x, e.y))
+            {
+                return;
+            }
+        }
+        let p = &mut self.players[i];
         let s = self.ships[p.kind.index()];
         let me = p.id;
         let hit_me = e.hit_player == Some(me);

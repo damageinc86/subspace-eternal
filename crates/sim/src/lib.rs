@@ -30,6 +30,7 @@ pub mod attach;
 pub mod bmp;
 pub mod cfg;
 pub mod doors;
+pub mod duty;
 pub mod elvl;
 pub mod flaggame;
 pub mod greens;
