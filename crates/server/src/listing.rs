@@ -4,7 +4,7 @@
 use net::control::Wish;
 use net::directory::{held, plain, Answer, Ask, Card, State, Token, MAX_ADDRESS, PORT};
 use net::link::{Link, LinkEvent};
-use net::quic::{connect_to, Reach, Target};
+use net::quic::{connect_to, is_outside, Reach, Target};
 
 /// Directories one zone is in at most.
 pub const MOST_DIRECTORIES: usize = 8;
@@ -15,6 +15,9 @@ const SOON: u32 = 500;
 /// Between two tries to reach one, at first and at most.
 const AGAIN: u32 = 500;
 const LONG: u32 = 6000;
+/// One that doesn't answer for so long gives its place to another one of its network, as
+/// among directories (owner, 2026-12-29).
+const STAY: u32 = 100 * accounts::network::STAY;
 
 /// Keeps what the owner changed.
 pub type Changed = Box<dyn FnMut(&[String], &str) -> Result<(), String> + Send>;
@@ -50,6 +53,10 @@ struct Announcer {
     /// Not named by the owner: where the pilots are, or would go on. (Where
     /// it may lead.)
     extra: Option<Reach>,
+    /// Since when it doesn't answer.
+    gone: Option<u32>,
+    /// It is one of the others, under another address.
+    same: bool,
     since: Option<u32>,
 }
 
@@ -64,6 +71,8 @@ impl Announcer {
             again: None,
             wait: AGAIN,
             extra: None,
+            gone: None,
+            same: false,
             since: None,
         }
     }
@@ -216,7 +225,8 @@ impl Listing {
         let mut known: Vec<_> = self.all.iter().filter_map(who).collect();
         for a in &mut self.more {
             let Some(w) = who(a) else { continue };
-            if known.contains(&w) {
+            a.same = known.contains(&w);
+            if a.same {
                 if let Some(mut l) = a.link.take() {
                     l.close("");
                 }
@@ -245,6 +255,13 @@ impl Listing {
     pub fn states(&self) -> Vec<(String, State)> {
         let all = self.all.iter();
         all.map(|a| (a.name.clone(), a.state.clone())).collect()
+    }
+
+    /// Those, and the other directories of the network it found by itself.
+    pub fn everywhere(&self) -> Vec<(String, State)> {
+        let more = self.more.iter().filter(|a| !a.same);
+        let more = more.map(|a| (a.name.clone(), a.state.clone()));
+        self.states().into_iter().chain(more).collect()
     }
 
     pub fn take_log(&mut self) -> Vec<String> {
@@ -281,6 +298,40 @@ impl Listing {
         }
         self.more = self.all.split_off(named);
         self.once();
+        self.replace(now);
+    }
+
+    /// One is gone for good: another one of its network, where the zone is listed already, has
+    /// its place from now on.
+    fn replace(&mut self, now: u32) {
+        let gone = |a: &Announcer| a.gone.is_some_and(|t| now.wrapping_sub(t) >= STAY);
+        let Some(i) = self.all.iter().position(gone) else {
+            return;
+        };
+        // (Its word can't lead into a home: only what is outside is kept as if typed.)
+        let good = |a: &&Announcer| {
+            let outside =
+                matches!(Target::read(&a.name, PORT), Ok(Target::At(t)) if is_outside(t.ip()));
+            !a.same && a.state.is_listed() && (outside || a.extra == Some(Reach::Anywhere))
+        };
+        let Some(new) = self.more.iter().find(good).map(|a| a.name.clone()) else {
+            return;
+        };
+        let mut all = self.names();
+        all[i] = new;
+        let address = self.address.clone();
+        let said = match self.change(&all, &address) {
+            Ok(()) => format!(
+                "directory {}: gone for 7 days, another one has its place",
+                i + 1
+            ),
+            Err(e) => format!("ERROR {e}"),
+        };
+        self.log.push(said);
+        // (Not every tick, if it can't be kept.)
+        if let Some(a) = self.all.get_mut(i).filter(|a| a.gone.is_some()) {
+            a.gone = Some(now);
+        }
     }
 
     fn one(&mut self, i: usize, now: u32) {
@@ -315,13 +366,18 @@ impl Listing {
         for _ in 0..20 {
             match l.poll() {
                 None => break,
-                Some(LinkEvent::Message(m)) => match Answer::decode(&m) {
-                    Some(Answer::Token(t)) => (a.token, a.wait) = (Some(t), AGAIN),
-                    Some(Answer::State(s)) => a.state = s,
-                    _ => {}
-                },
+                Some(LinkEvent::Message(m)) => {
+                    match Answer::decode(&m).inspect(|_| a.gone = None) {
+                        Some(Answer::Token(t)) => (a.token, a.wait) = (Some(t), AGAIN),
+                        Some(Answer::State(s)) => a.state = s,
+                        _ => {}
+                    }
+                }
                 Some(LinkEvent::Closed(why)) => {
                     let silent = why.is_empty() || why.starts_with("No answer");
+                    if silent {
+                        a.gone.get_or_insert(now);
+                    }
                     a.state = State::No(if silent {
                         "No answer from that directory. Trying again.".into()
                     } else {
@@ -383,6 +439,35 @@ mod tests {
         l.wish(&Wish::Address(String::new())).unwrap();
         l.tick(1001);
         assert!(l.all[0].link.is_some());
+    }
+
+    /// Away for a while it keeps its place; after a week another one has it.
+    #[test]
+    fn one_gone_for_a_week_is_replaced() {
+        let kept = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let k = kept.clone();
+        let listed = Listed {
+            directories: vec!["192.0.2.1".into(), "192.0.2.2".into()],
+            changed: Box::new(move |d, _| {
+                *k.lock().unwrap() = d.to_vec();
+                Ok(())
+            }),
+            ..Default::default()
+        };
+        let mut l = Listing::new((7650, [1; 32]), Card::default(), Box::new(|| 0), listed);
+        l.also(
+            vec!["8.8.8.8:7700".into(), "9.9.9.9:7700".into()],
+            Reach::Outside,
+        );
+        l.all[0].gone = Some(500);
+        l.replace(500 + STAY);
+        assert_eq!(l.names()[0], "192.0.2.1:7700", "no other one has the zone");
+        l.more[1].state = State::Listed;
+        l.replace(499 + STAY);
+        assert!(kept.lock().unwrap().is_empty());
+        l.replace(500 + STAY);
+        assert_eq!(l.names(), ["9.9.9.9:7700", "192.0.2.2:7700"]);
+        assert_eq!(*kept.lock().unwrap(), l.names());
     }
 
     #[test]

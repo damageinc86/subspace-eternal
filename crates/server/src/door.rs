@@ -141,7 +141,7 @@ impl Door {
                     }
                 }
                 l.tick(now);
-                d.listing(l.states());
+                d.listing(l.everywhere());
                 self.log.extend(l.take_log());
                 if let Some(c) = &mut self.clerk {
                     c.tick(now, &l.names());

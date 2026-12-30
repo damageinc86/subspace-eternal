@@ -2348,3 +2348,10 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Fixed: "Leads" was cut off at the edge (`Shown::who_leads` has two parts now).
 - Builds: only Windows and the Linux directory (CLAUDE.md).
 - His first test between two real machines: linked, 4 pilots at both, second in line within a minute.
+
+## 2026-12-29, night — Zone Host when a directory is gone (owner's sketch)
+
+- He saw "not listed" while genesis was off. Zones were in the lists of the other directories of the network already (`Listing::also`), but it wasn't
+  shown. Now: one line for each directory typed. If it doesn't answer, the one that has the zone takes its place on the screen, below it "in place of ...,
+  which is away"; meanwhile "cluster still healthy, re-directing to next in line...". Away for 7 days: replaced for good and kept (`Listing::replace`).
+- Only directories that another one could call back from outside are told to zones and games. A PC behind a router without port 7700 is a backup only.

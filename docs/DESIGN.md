@@ -3130,6 +3130,8 @@ Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In s
   comes back at the end. Nobody votes, and nobody can be asked for a favour (`accounts::network`, `desk::cluster`).
 - Who leads signs a short sum of all pilots every minute. Two that contradict each other are proof, and that directory is dropped by every
   other one for itself (`desk::watch`). Leaving things out for 10 minutes counts as being gone.
+- Zones and games learn all directories that can be reached from outside from the one they know; nobody types more than one address. One gone
+  for 7 days is replaced in the zone's settings (`server::listing`).
 - Dated copies in the folder `copies` (`directory::copies`). No message can make a directory delete pilots.
 - Every pilot gets a pilot code (`Account::get_code`).
 - No owner of a directory reads any chat. Channels are locked with their name by the game, and directories only know a mark of it

@@ -1597,9 +1597,16 @@ impl App {
         let (all, address) = self.listing();
         let told = self.remote.as_ref().map(|r| &r.listing);
         out.push(head("Directories (lists of zones that players see)"));
+        // Other directories of the network, found through ours: nobody typed them, and the
+        // zone is in their lists already. One is shown when it takes the place of ours.
+        let found = told.into_iter().flatten().filter(|s| !all.contains(&s.0));
+        let (up, rest): (Vec<_>, Vec<_>) = found.partition(|s| s.1.is_listed());
+        let mut up = up.into_iter();
+        let comes = |s: &State| matches!(s, State::Connecting | State::Checking);
+        let comes = rest.iter().any(|s| comes(&s.1));
         for (i, d) in all.iter().enumerate() {
             let state = told.and_then(|l| l.iter().find(|s| s.0 == *d));
-            let mut more = None;
+            let (mut more, mut then) = (None, None);
             let piece = match state.map(|s| &s.1) {
                 None if !self.on() => grey("listed there once it runs"),
                 None | Some(State::Connecting) => grey("connecting..."),
@@ -1612,6 +1619,28 @@ impl App {
                     ));
                     panel::bright("LISTED")
                 }
+                Some(State::No(why)) if why.starts_with("No answer") => {
+                    if let Some((now, _)) = up.next() {
+                        out.push(
+                            Line::from(text(format!("  {now:<40} ")))
+                                .and(panel::bright("LISTED"))
+                                .end(button("[Remove]", Hit::RemoveDirectory(i))),
+                        );
+                        out.push(Line::from(grey(format!(
+                            "    in place of {d}, which is away"
+                        ))));
+                        continue;
+                    }
+                    then = Some(match comes {
+                        true => text("      cluster still healthy, re-directing to next in line..."),
+                        false => grey(
+                            "      It knows no other directory that can be reached from outside. With one, \
+                             your zone goes there by itself.",
+                        ),
+                    });
+                    more = Some(panel::bad(format!("    {why}")));
+                    panel::bad("not listed")
+                }
                 Some(State::No(why)) => {
                     more = Some(panel::bad(format!("    {why}")));
                     panel::bad("not listed")
@@ -1622,7 +1651,7 @@ impl App {
                     .and(piece)
                     .end(button("[Remove]", Hit::RemoveDirectory(i))),
             );
-            out.extend(more.map(Line::from));
+            out.extend(more.into_iter().chain(then).map(Line::from));
         }
         let line = Line::from(text("  "));
         out.push(if matches!(self.typing, Some((Field::Directory, _))) {
@@ -2289,6 +2318,60 @@ mod tests {
             a.note().is_some_and(|n| n.contains("can't be saved"))
         });
         assert!(!a.remote.as_ref().unwrap().arenas[0].1.as_started);
+    }
+
+    /// Its owner typed one directory and never heard of the second one. The first is gone:
+    /// the zone is in the list of the second.
+    #[test]
+    fn a_zone_finds_the_other_directories_by_itself() {
+        let (mut a, base) = app("app-found");
+        a.load(&a.found[0].path.clone());
+        write(&mut a, Field::Port, "29070");
+        let set = |port: u16, to: &[u16]| directory::Settings {
+            port,
+            name: format!("D{port}"),
+            address: format!("127.0.0.1:{port}"),
+            pilots: directory::Pilots::Here,
+            links: to.iter().map(|p| format!("127.0.0.1:{p}")).collect(),
+            begin: to.is_empty(),
+            ..Default::default()
+        };
+        let one = directory::start(&base.join("one"), &set(29071, &[])).unwrap();
+        write(&mut a, Field::Directory, "127.0.0.1:29071");
+        a.start();
+        until(&mut a, |a| a.connected() && all_text(a).contains("LISTED"));
+        // It begins later, and only the first one is told of it.
+        let two = directory::start(&base.join("two"), &set(29072, &[29071])).unwrap();
+        // (In a home only an address its owner typed is called back.)
+        one.change(|s| s.links.push("127.0.0.1:29072".into()))
+            .unwrap();
+        until(&mut a, |a| {
+            let r = a.remote.as_ref().unwrap();
+            r.listing.len() == 2 && r.listing.iter().all(|l| l.1.is_listed())
+        });
+        assert_eq!(a.listing().0, ["127.0.0.1:29071"], "he typed one");
+        let t = all_text(&a);
+        assert!(!t.contains("127.0.0.1:29072"), "and sees one: {t}");
+        drop(one);
+        until(&mut a, |a| all_text(a).contains("127.0.0.1:29072"));
+        let t = all_text(&a);
+        assert!(t.contains("LISTED") && !t.contains("not listed"), "{t}");
+        assert!(t.contains("in place of 127.0.0.1:29071"), "{t}");
+        // What is said meanwhile, or if there is no other.
+        let away = State::No("No answer from that directory. Trying again.".into());
+        let ours = ("127.0.0.1:29071".to_owned(), away.clone());
+        let say = |a: &mut App, other: State| {
+            let l = &mut a.remote.as_mut().unwrap().listing;
+            *l = vec![ours.clone(), ("192.0.2.1:7700".to_owned(), other)];
+            all_text(a)
+        };
+        assert!(say(&mut a, State::Connecting).contains("cluster still healthy"));
+        let t = say(&mut a, away);
+        assert!(
+            !t.contains("healthy") && t.contains("no other directory"),
+            "{t}"
+        );
+        until(&mut a, |_| !two.shown().zones.is_empty());
     }
 
     /// Into a directory while it runs, and out again; what was typed wrong
