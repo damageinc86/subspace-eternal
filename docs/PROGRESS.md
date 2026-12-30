@@ -2420,3 +2420,8 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - He wants all sorts of maps to be possible. Bays, finish lines, molasses, cargo fields and rails are now laid from pieces that fit any painted shape;
   nuggets are new, too. Checked on a second map with odd shapes. The scan warns of stations of the wrong size or with a wall in them.
 - He is on his phone: previews sent as GIFs. Next: his test at the computer, then bots (step 2).
+
+## 2026-12-30, noon (2) — Killer Wasp: nugget like the powerball, stations from one rectangle
+
+- Nugget: size, place on the ship, pace, dim flight and sparks are the original ball's. Stations: `station 1 laser & mace`, 8 x 4 or 4 x 8 tiles.
+- Asked him: should a thrown nugget also roll out and be caught like the original's ball? (leftovers)

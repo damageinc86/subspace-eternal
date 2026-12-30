@@ -3267,6 +3267,8 @@ kill the queen three times, fill 12 cargo bays, or bring the freighter over your
 - **Any map** (owner, 2026-12-30: "we want to allow all sorts of maps to be created"): every picture of the mode is put where the map's regions are, at their
   size and shape, never at fixed places or for one map only. Areas (molasses, finish lines, cargo fields) are made of pieces for middle, edge and corner;
   a cargo bay fits its region; freighter and stations have one size, and the scan says where a map has no room for them.
+- The nugget is treated like the original's powerball (owner, 2026-12-30): its size, place under the ship's nose, pace, dim flight and sparks. A station is one
+  rectangle, `station 1 laser & mace`, 8 x 4 tiles lying or 4 x 8 standing (his idea). Section 15 of the design.
 - The style notes come to `main` with this branch's own merge, not before (owner, 2026-12-30).
 - Not yet: bots that know it, LAN and internet, arena packs, stats (steps 2 and 3). The Arena builder says so if such a mode is chosen.
 - Developer option `SSR_SCRIPT=<file>`: types mode commands, places the ship, holds keys and saves pictures at given ticks (`dev_script.rs`).

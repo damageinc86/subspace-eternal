@@ -146,6 +146,10 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
+- **Q47. A thrown nugget that behaves like the original's ball** (asked 2026-12-30). In the original a thrown ball rolls and slows down by the ship's
+  `SoccerBallFriction`, its speed is `SoccerBallSpeed`, it bounces off walls, and after `PassDelay` anyone can catch it while it still rolls.
+  Ours flies 1.5 seconds at an even speed, stops, and can only be picked up then. Take over the original's way?
+
 ## C. Continuum behaviour to look up, then ask
 
 Look these up in the reference folder first, then ask in the exact wording

@@ -73,14 +73,19 @@ for n, area in enumerate((fields[0], turned(fields[0]), fields[1], turned(fields
     regions.append((f"cargo field {n}", area, (235, 205, 90)))
 
 
+def whole(n, a, one, two):
+    regions.append((f"station {n} {one} & {two}", rect(*a), (170, 190, 200)))
+
+
 def station(n, a, b, one, two):
     regions.append((f"station {n} {one}", rect(*a), (170, 190, 200)))
     regions.append((f"station {n} {two}", rect(*b), (170, 190, 200)))
 
 
-station(1, (35, 28, 37, 31), (35, 32, 37, 35), "laser", "mace")
+# Two as one rectangle each, standing and lying; two in halves.
+whole(1, (35, 28, 38, 35), "laser", "mace")
 station(2, (62, 48, 64, 51), (62, 44, 64, 47), "laser", "mace")
-station(3, (80, 8, 83, 10), (84, 8, 87, 10), "sword", "shield")
+whole(3, (80, 8, 87, 11), "sword", "shield")
 station(4, (16, 69, 19, 71), (12, 69, 15, 71), "sword", "shield")
 
 regions = [(n, sorted((x + OX, y + OY) for x, y in a), c) for n, a, c in regions]

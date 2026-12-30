@@ -119,8 +119,7 @@ for r in ((56, 52, 65, 60), (26, 40, 35, 48)):
 
 
 def station(n, x, y, left, right):
-    region(f"station {n} {left}", rect(x - 4, y - 1, x - 1, y + 1), GREY)
-    region(f"station {n} {right}", rect(x, y - 1, x + 3, y + 1), GREY)
+    region(f"station {n} {left} & {right}", rect(x - 4, y - 2, x + 3, y + 1), GREY)
 
 
 station(1, 52, 12, "speed", "shield")

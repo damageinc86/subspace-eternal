@@ -132,6 +132,28 @@ fn tiles_of(r: &Region) -> Tiles {
         .collect()
 }
 
+/// A station painted as one area, cut across its longer side: left and right,
+/// or, when it is higher than wide, upper and lower. None for a single tile.
+fn halves(tiles: &[(i64, i64)]) -> Option<[Tiles; 2]> {
+    let ends = |of: fn(&(i64, i64)) -> i64| {
+        let (a, b) = (tiles.iter().map(of).min()?, tiles.iter().map(of).max()?);
+        Some((a, b - a + 1))
+    };
+    let ((x, w), (y, h)) = (ends(|t| t.0)?, ends(|t| t.1)?);
+    if w.max(h) < 2 {
+        return None;
+    }
+    let first = |t: &(i64, i64)| {
+        if w >= h {
+            (t.0 - x) * 2 + 1 < w
+        } else {
+            (t.1 - y) * 2 + 1 < h
+        }
+    };
+    let (one, two) = tiles.iter().copied().partition(first);
+    Some([one, two])
+}
+
 /// The tile nearest an area's middle (as Base Duel's warp-in tile); of the
 /// free ones, if there are any.
 pub fn middle_tile(map: &TileMap, tiles: &[(i64, i64)]) -> Option<(i64, i64)> {
@@ -211,12 +233,42 @@ pub fn scan(map: &TileMap) -> Scan {
             }
             // (Any number, and any spelling that starts right.)
             [w, ..] if w.starts_with("molas") => molasses.extend(tiles),
-            ["station", n, what] => match (n.parse(), Upgrade::from_name(what)) {
-                (Ok(n), Some(u)) => stations.entry(n).or_default().push((u, tiles.clone())),
-                _ => out.warnings.push(format!(
-                    "Station {n}: \"{what}\" is no upgrade (laser, mace, sword, speed, shield)."
-                )),
-            },
+            // `station 1 laser & mace` is a whole station, `station 1 laser`
+            // one half of it.
+            ["station", n, ref names @ ..] => {
+                let Ok(n) = n.parse::<u32>() else { continue };
+                let mut ups = Vec::new();
+                let mut odd = false;
+                for what in names.iter().filter(|w| !matches!(**w, "and" | "or")) {
+                    match Upgrade::from_name(what) {
+                        Some(u) => ups.push(u),
+                        None => {
+                            odd = true;
+                            out.warnings.push(format!(
+                                "Station {n}: \"{what}\" is no upgrade (laser, mace, sword, speed, shield)."
+                            ));
+                        }
+                    }
+                }
+                let sides = stations.entry(n).or_default();
+                match ups[..] {
+                    [u] => sides.push((u, tiles.clone())),
+                    [a, b] => match halves(tiles) {
+                        Some([one, two]) => sides.extend([(a, one), (b, two)]),
+                        None => out.warnings.push(format!(
+                            "Station {n} is only one tile: paint a rectangle of 8 x 4 or 4 x 8 tiles."
+                        )),
+                    },
+                    // (A wrong name is said already.)
+                    _ if odd => {}
+                    _ => out.warnings.push(format!(
+                        "Station {n} needs the names of two upgrades, like \"station {n} laser & mace\"."
+                    )),
+                }
+                if sides.is_empty() {
+                    stations.remove(&n);
+                }
+            }
             _ => {}
         }
     }
@@ -360,8 +412,8 @@ fn station_fits(map: &TileMap, s: &Station) -> Option<String> {
     let (long, wide) = if s.across() == 10 { (w, h) } else { (h, w) };
     if !(6..=11).contains(&long) || !(2..=6).contains(&wide) {
         return Some(format!(
-            "Station {} is {w} x {h} tiles, but stations are drawn 8 x 4 tiles large: paint its two \
-             halves about 4 x 3 tiles each, side by side.",
+            "Station {} is {w} x {h} tiles, but stations are drawn 8 x 4 (or 4 x 8) tiles large: \
+             paint it as one rectangle of that size.",
             s.number
         ));
     }
@@ -705,6 +757,50 @@ pub(crate) mod tests {
         let mut m = map_of(regions());
         m.set(59, 22, 1);
         assert_eq!(scan(&m).warnings, ["A wall stands in station 1."]);
+    }
+
+    #[test]
+    fn one_rectangle_makes_a_whole_station() {
+        let with = |name: &str, x1, y1| {
+            let mut r = without("station 1 laser");
+            r.retain(|r| r.name != "station 1 mace");
+            r.push(Region::rect(name, 57, 20, x1, y1));
+            scan(&map_of(r))
+        };
+        // Lying: the first name is on the left, however it is spelled.
+        for name in [
+            "station 1 laser & mace",
+            "Station_01 Laser and Mace",
+            "station 1 laser/mace",
+        ] {
+            let s = with(name, 64, 23);
+            assert_eq!(s.warnings, Vec::<String>::new());
+            let l = s.layout.unwrap();
+            let [(a, left), (b, right)] = &l.stations[0].sides;
+            assert_eq!((*a, *b), (Upgrade::Laser, Upgrade::Mace));
+            assert_eq!((left.len(), right.len()), (16, 16));
+            assert!(left.iter().all(|t| t.0 < 61) && right.iter().all(|t| t.0 >= 61));
+            assert_eq!(l.stations[0].across(), 10);
+            let middle = super::super::station::station_centre(&l.stations[0]);
+            assert_eq!(middle, (61 * TILE, 22 * TILE));
+        }
+        // Standing: the first name is above.
+        let l = with("station 1 mace & laser", 60, 27).layout.unwrap();
+        let [(a, up), (b, down)] = &l.stations[0].sides;
+        assert_eq!((*a, *b), (Upgrade::Mace, Upgrade::Laser));
+        assert!(up.iter().all(|t| t.1 < 24) && down.iter().all(|t| t.1 >= 24));
+        assert_ne!(l.stations[0].across(), 10);
+        // What can't be right is said.
+        for (name, x1, y1, says) in [
+            ("station 1 laser & mace", 76, 23, "20 x 4 tiles"),
+            ("station 1 laser & mace", 57, 20, "only one tile"),
+            ("station 1", 64, 23, "two upgrades"),
+            ("station 1 laser & mice", 64, 23, "\"mice\" is no upgrade"),
+        ] {
+            let s = with(name, x1, y1);
+            let all = [s.warnings, s.problems].concat();
+            assert!(all.iter().any(|w| w.contains(says)), "{name}: {all:?}");
+        }
     }
 
     #[test]

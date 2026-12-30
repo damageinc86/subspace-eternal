@@ -9,7 +9,7 @@ use crate::art::{ship_rect, Art, Rgba};
 use crate::game::Game;
 use crate::ui::{BitmapFont, TextColour};
 use macroquad::prelude::*;
-use modes::wasp::cargo::NOSE;
+use modes::wasp::cargo::nose;
 use modes::wasp::freighter::HALF_LONG;
 use modes::wasp::game::{FreighterView, PodView, Role, View};
 use modes::wasp::scan::{Layout, Upgrade};
@@ -213,6 +213,20 @@ pub struct WaspArt {
     ground: super::ground::Ground,
 }
 
+/// What a thrown nugget leaves behind, in map pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spark {
+    pub x: f32,
+    pub y: f32,
+    pub since: u64,
+}
+
+impl Spark {
+    /// How long one is seen, and how often one is left (both the original's).
+    pub const TICKS: u64 = 30;
+    pub const EVERY: u64 = 5;
+}
+
 /// (`along`, `across`) from a point, seen in direction `d` (of 40).
 pub fn turned(d: f32, along: f32, across: f32) -> Vec2 {
     let a = (d * 9.0).to_radians();
@@ -362,6 +376,7 @@ impl WaspArt {
         font: &BitmapFont,
         cam: (f32, f32),
         game: &Game,
+        sparks: &[Spark],
     ) {
         let tick = game.tick;
         let to = |x: f32, y: f32| crate::to_screen(cam, x, y);
@@ -425,7 +440,7 @@ impl WaspArt {
                 }
                 if let Some(m) = heart(bay).filter(|_| full && !tiles.is_empty()) {
                     let (x, y) = to(m.x, m.y);
-                    self.nugget(x, y, tick, i);
+                    self.ball(x, y, (tick + i as u64 * 37) / 10 % 10, 0);
                 }
             }
         }
@@ -441,50 +456,46 @@ impl WaspArt {
                 self.freighter(f, vec2(x, y), tick);
             }
         }
+        for s in sparks {
+            let (x, y) = to(s.x, s.y);
+            let age = tick.saturating_sub(s.since);
+            if near(x, y) && age < Spark::TICKS {
+                self.ball(x, y, age * 10 / Spark::TICKS, 2);
+            }
+        }
         for (i, p) in v.pods.iter().enumerate() {
-            if let PodView::Lying(x, y) | PodView::Flying(x, y) = *p {
-                let (x, y) = to(x as f32 / 1000.0, y as f32 / 1000.0);
-                if near(x, y) {
-                    self.nugget(x, y, tick, i);
-                }
+            let (x, y, row) = match *p {
+                PodView::Lying(x, y) => (x, y, 0),
+                // Nobody can catch it yet: dim, like the original's ball.
+                PodView::Flying(x, y) => (x, y, 1),
+                PodView::Carried(_) => continue,
+            };
+            let (x, y) = to(x as f32 / 1000.0, y as f32 / 1000.0);
+            if near(x, y) {
+                self.ball(x, y, (tick + i as u64 * 37) / 10 % 10, row);
             }
         }
     }
 
-    /// A nugget: it turns and glitters; `n` makes each start differently.
-    fn nugget(&self, x: f32, y: f32, tick: u64, n: usize) {
-        let size = self.nugget.height();
-        let frame = (tick / 9 + n as u64 * 7) % 24;
-        for (r, a) in [(17.0, 0.05), (13.0, 0.08), (10.0, 0.12)] {
-            draw_circle(x, y, r, faded(AMBER, a));
-        }
+    /// A nugget, in size and speed the original's powerball: 16 x 16 pixels,
+    /// 10 pictures a second. Rows as in `powerb.bm2`: as ever, just thrown,
+    /// and the sparks it leaves.
+    fn ball(&self, x: f32, y: f32, frame: u64, row: u8) {
         draw_texture_ex(
             &self.nugget,
-            (x - size / 2.0).round(),
-            (y - size / 2.0).round(),
+            (x - 8.0).round(),
+            (y - 8.0).round(),
             WHITE,
             DrawTextureParams {
-                source: Some(Rect::new(frame as f32 * size, 0.0, size, size)),
+                source: Some(Rect::new(
+                    frame as f32 * 16.0,
+                    f32::from(row) * 16.0,
+                    16.0,
+                    16.0,
+                )),
                 ..Default::default()
             },
         );
-        // Now and then a glint.
-        let glint = (tick + n as u64 * 53) % 260;
-        if glint < 24 {
-            let a = 1.0 - (glint as f32 / 12.0 - 1.0).abs();
-            for d in [0.0, 10.0] {
-                let far = turned(d, 7.0 * a, 0.0);
-                let p = vec2(x - 3.0, y - 4.0);
-                draw_line(
-                    p.x - far.x,
-                    p.y - far.y,
-                    p.x + far.x,
-                    p.y + far.y,
-                    1.0,
-                    faded(WHITE, a),
-                );
-            }
-        }
     }
 
     /// The freighter's rails, along any way.
@@ -748,12 +759,13 @@ impl WaspArt {
                 }
             }
         }
-        self.draw_picture(team, role, p.kind.index(), heading, (x, y), 1.0, 1.0);
-        // His pod, held in front of the nose like a ball.
+        // His pod, where the original has the ball: under the ship's nose.
         if v.pods.contains(&PodView::Carried(id)) {
-            let p = at + turned(d, NOSE as f32, 0.0);
-            self.nugget(p.x, p.y, game.tick, id as usize);
+            let far = nose(game.world.ships[p.kind.index()].radius_pixels());
+            let p = at + turned(d, far as f32, 0.0);
+            self.ball(p.x, p.y, game.tick / 10 % 10, 0);
         }
+        self.draw_picture(team, role, p.kind.index(), heading, (x, y), 1.0, 1.0);
         if heat > 0.0 {
             self.draw_picture(2, role, p.kind.index(), heading, (x, y), 1.0, heat.sqrt());
         }

@@ -214,7 +214,7 @@ a number make no difference: `freq0_cb_01`, `Freq0 CB 1` and `freq0 cb 1` are th
 | `freq0_cb_01` ... `freq0_cb_12`, `freq1_cb_01` ... `freq1_cb_12` | One cargo bay each [owner]. Both teams need the same number; 4 to 20 work |
 | `freq0 base`, `freq1 base` | The area where a team comes back, and can't be hurt until it leaves [call] |
 | `cargo field 1`, `cargo field 2` ... | Areas where the mode spawns the cargo. It chooses the spots itself and spreads them evenly [owner: the mode spawns it] |
-| `station 1 laser` + `station 1 mace` | The two halves of station 1. The upgrade's name says what that side gives: `laser`, `mace`, `sword`, `speed`, `shield` |
+| `station 1 laser & mace` | A whole station: one rectangle, 8 x 4 tiles (lying: left side, right side) or 4 x 8 (standing: upper, lower) [owner, 2026-12-30]. Upgrades: `laser`, `mace`, `sword`, `speed`, `shield`. `station 1 laser` + `station 1 mace` as two halves work too |
 
 - **The track has no direction of its own.** The mode takes the way along the painted tiles from one finish line to
   the other. A gap, a side branch or a finish line it doesn't reach is reported by the scan.
@@ -318,3 +318,12 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - A station has one size (8 x 4 tiles). The scan says so when a painted one is much larger or smaller, or a wall stands in it.
 - Tried on a second map where nothing has its usual shape (`scripts/make_wasp_test_map.py`; not in the game).
 - Nuggets are turning lumps of gold. Previews: `docs/mockups/killer-wasp-hive.gif`, `-molasses.gif`, `-any-map.gif` (the second map).
+
+## 15. The nugget is a powerball; a station is one rectangle (owner, 2026-12-30)
+
+- "Treat the nugget like a legacy subspace powerball." From `powerb.bm2` and `Soccer.cpp` of nullspace and zero (they agree): 16 x 16 pixels, 10 pictures,
+  one round a second; carried with its middle at the ship's radius less 4 pixels (10 for a Spider) and drawn **under** the ship; dim while nobody can catch it;
+  sparks every 5 ticks that last 30. `assets/wasp/nugget.png` has the same three rows as `powerb.bm2`. No halo, no glint. (Not confirmed in Continuum's own program.)
+- Not taken over: how a thrown ball rolls and is caught (leftovers, Q47).
+- One region makes a station, see section 5's table; `scan::halves` cuts it across its longer side. The first map uses it.
+- Preview: `docs/mockups/killer-wasp-nugget.gif`.

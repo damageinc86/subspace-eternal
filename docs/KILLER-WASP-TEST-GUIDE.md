@@ -48,9 +48,10 @@ down and pushes. (When nobody flies for 10 seconds, the match ends by itself; F1
 
 Paint it in DCME, with these regions (capital letters, spaces and `_` don't matter): `freighter track` (a line of tiles, without gaps),
 `freq0 finish line`, `freq1 finish line`, `freq0 base`, `freq1 base`, `freq0_cb_01` ... , `freq1_cb_01` ... (4 to 20 each), `cargo field 1` ...,
-`station 1 laser` + `station 1 mace` and so on. Close the hive's openings with **door tiles** (162 to 169 in the tileset): the mode opens and closes them.
-Every area may have any size and shape; the game's pictures follow it. Only a station has one size: paint each half about 4 x 3 tiles, side by side or one
-above the other. Around the track leave room for the freighter, 5 tiles wide and 20 long with its docks.
+`station 1 laser & mace`, `station 2 mace & sword` ... Close the hive's openings with **door tiles** (162 to 169 in the tileset): the mode opens and closes them.
+Every area may have any size and shape; the game's pictures follow it. Only a station has one size: one rectangle,
+8 wide and 4 high (lying; the first name is the left side) or 4 wide and 8 high (standing; the first name is the upper side). Names: `laser`, `mace`, `sword`,
+`speed`, `shield`. Give every station its own number and region. Two halves (`station 1 laser` + `station 1 mace`) still work. Around the track leave room for the freighter, 5 tiles wide and 20 long with its docks.
 An angled track is tiles placed corner to corner: one across and one up (or down) each time gives 45 degrees. Other slopes mix straight and corner steps.
 Put the map in a folder inside `maps`, choose it in the Game mode builder: what is missing is listed in red.
 

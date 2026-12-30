@@ -421,27 +421,42 @@ def bubbles():
 
 
 def nugget():
-    """A lump of gold with flat faces, turning: 24 pictures of 22 x 22."""
+    """A lump of gold with flat faces, turning. The size and the rows are the
+    original powerball's (`powerb.bm2`): 10 pictures of 16 x 16; then dimmer,
+    for one just thrown; then the sparks that it leaves behind."""
     g = np.random.default_rng(21)
     faces = []
-    for ring, slope, far in ((5, 0.55, 5.2), (7, 1.35, 7.4), (8, 3.6, 8.6)):
+    for ring, slope, far in ((5, 0.55, 4.0), (7, 1.35, 5.8), (8, 3.6, 6.8)):
         for k in range(ring):
             a = (k + g.uniform(-0.28, 0.28)) * 2 * np.pi / ring + slope
             faces.append((a, slope * g.uniform(0.85, 1.15), far * g.uniform(0.93, 1.05)))
-    out = Image.new("RGBA", (24 * 22, 22))
-    for i in range(24):
-        n = Relief(22, 22)
-        yy, xx = np.mgrid[0 : 22 * S, 0 : 22 * S] / S - 11
-        high = np.full(xx.shape, 5.6)
+    out = Image.new("RGBA", (160, 48))
+    for i in range(10):
+        n = Relief(16, 16)
+        yy, xx = np.mgrid[0 : 16 * S, 0 : 16 * S] / S - 8
+        high = np.full(xx.shape, 4.4)
         for a, slope, far in faces:
-            t = a + i * np.pi / 12
-            high = np.minimum(high, (far - xx * np.cos(t) - yy * np.sin(t)) * slope + (0 if slope > 1 else 2.6))
+            t = a + i * np.pi / 5
+            high = np.minimum(high, (far - xx * np.cos(t) - yy * np.sin(t)) * slope + (0 if slope > 1 else 2.0))
         m = high > 0
         n.high = np.where(m, high, 0)
         n.colour[m] = (240, 172, 44)
         n.gloss = np.where(m, 1.6, 0)
         n.solid = m
-        out.paste(n.picture(), (i * 22, 0))
+        im = n.picture()
+        out.paste(im, (i * 16, 0))
+        dim = np.asarray(im).astype(float)
+        dim[..., :3] *= (0.66, 0.55, 0.5)
+        out.paste(Image.fromarray(dim.astype(np.uint8)), (i * 16, 16))
+    # Sparks: they drift apart and go out one by one.
+    for _ in range(34):
+        a, r, life = g.uniform(0, 2 * np.pi), abs(g.normal(0, 3.2)), g.uniform(2, 10)
+        for i in range(10):
+            left = 1 - i / life
+            if left > 0:
+                far = min(r + i * 0.22, 7.4)
+                x, y = int(8 + far * np.cos(a)), int(8 + far * np.sin(a))
+                out.putpixel((i * 16 + x, 32 + y), (255, int(110 + 110 * left), int(30 + 60 * left), int(60 + 170 * left)))
     return out
 
 

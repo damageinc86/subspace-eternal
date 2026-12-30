@@ -31,6 +31,25 @@ fn faded(c: Color, a: f32) -> Color {
     Color { a: c.a * a, ..c }
 }
 
+/// Flying nuggets leave a spark every few ticks; old ones go.
+fn leave_sparks(sparks: &mut Vec<art::Spark>, v: &View, now: u64) {
+    use art::Spark;
+    // (The clock starts anew in a new arena.)
+    sparks.retain(|s| s.since <= now && now - s.since < Spark::TICKS);
+    let since = now - now % Spark::EVERY;
+    if sparks.last().is_some_and(|s| s.since == since) {
+        return;
+    }
+    sparks.extend(v.pods.iter().filter_map(|p| match *p {
+        PodView::Flying(x, y) => Some(Spark {
+            x: x as f32 / 1000.0,
+            y: y as f32 / 1000.0,
+            since,
+        }),
+        _ => None,
+    }));
+}
+
 /// What the screen keeps of a Killer Wasp arena.
 #[derive(Default)]
 pub struct Screen {
@@ -39,6 +58,8 @@ pub struct Screen {
     view: Option<View>,
     /// The strikes seen on the last frame, by player.
     striking: Vec<bool>,
+    /// Behind thrown nuggets.
+    sparks: Vec<art::Spark>,
 }
 
 impl Screen {
@@ -52,6 +73,7 @@ impl Screen {
         let Some(w) = game.mode.wasp().filter(|w| w.layout().is_some()) else {
             self.view = None;
             self.striking.clear();
+            self.sparks.clear();
             return;
         };
         if self.art.is_none() {
@@ -68,6 +90,7 @@ impl Screen {
                 }
             }
         }
+        leave_sparks(&mut self.sparks, &new, game.tick);
         self.view = Some(new);
         let mut striking = vec![false; game.world.players.len()];
         for (i, on) in striking.iter_mut().enumerate() {
@@ -97,7 +120,7 @@ impl Screen {
             &self.art,
             game.mode.wasp().and_then(|w| w.layout()),
         ) {
-            a.draw_under(v, l, font, cam, game);
+            a.draw_under(v, l, font, cam, game, &self.sparks);
             a.draw_beams(game, cam);
         }
     }

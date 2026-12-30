@@ -10,8 +10,11 @@ use sim::world::{Event, World};
 
 /// A thrown pod is this much faster than its thrower (pixels per 10 s).
 const THROW: i64 = 3000;
-/// Where a pod is held: this far in front of the ship's middle, in pixels.
-pub const NOSE: i64 = 16;
+/// Where a pod is held: this far in front of the middle of a ship with this
+/// radius, in pixels. The original's powerball: the radius less 4.
+pub fn nose(radius: i64) -> i64 {
+    (radius - 4).max(0)
+}
 /// Ticks it flies at most, and between two throws.
 const FLIGHT: u32 = 150;
 pub const THROW_DELAY: u32 = 100;
@@ -73,16 +76,18 @@ pub struct Cargo {
 
 /// Where player `id` holds his pod; his middle if a wall is there.
 fn open_nose(world: &World, id: u16) -> (i64, i64) {
-    let s = &world.players[id as usize].ship;
+    let p = &world.players[id as usize];
+    let s = &p.ship;
     let (dx, dy) = scaled(s.direction(), PIXEL);
+    let nose = nose(world.ships[p.kind.index()].radius_pixels());
     let free = |far: i64| {
         let (x, y) = (s.x + dx * far, s.y + dy * far);
         !world
             .map
             .is_wall_pixel(x.div_euclid(PIXEL), y.div_euclid(PIXEL), 9999)
     };
-    if (1..=NOSE).all(free) {
-        (s.x + dx * NOSE, s.y + dy * NOSE)
+    if (1..=nose).all(free) {
+        (s.x + dx * nose, s.y + dy * nose)
     } else {
         (s.x, s.y)
     }
