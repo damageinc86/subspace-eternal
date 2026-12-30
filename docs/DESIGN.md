@@ -528,6 +528,26 @@ re-upload what it needs. Index of what the owner has (zip names as sent):
   files: never commit those.
 - `Images.zip` (6 MB): large ship artwork per ship, logos, backgrounds.
 
+## The style of our own graphics (owner, 2026-12-30)
+
+He saw Killer Wasp's upgrade station and freighter: "absolutely perfect ... exactly the style and theme that I will be looking to incorporate throughout
+subspace eternal, on a broad scale". So new pictures are made like these, in every mode and menu, unless he asks for something else there. It is no order
+to replace the original game's graphics by itself: ask him before an existing picture changes.
+
+The models: `docs/mockups/killer-wasp-upgrade-station.gif`, `docs/mockups/killer-wasp-freighter.gif`; made by `scripts/make_wasp_art.py`, moved by
+`crates/client/src/wasp/station.rs` and `art.rs`. What makes the style:
+
+- **Lit metal, as if pre-rendered in the nineties.** Seen from straight above, with real relief: raised plates with bevelled edges, sunk floors, seams,
+  rivets, ribs, pipes. Light from the top left, bright edges there, short shadows to the lower right, darker corners, a little dirt and grain.
+- **Built from working parts.** Cradles, domes, collars, hatches, warning stripes, containers: one sees what it is for and how it moves.
+- **Quiet colours for the body, neon for what is alive.** Cool grey steel (about 128,136,152), dark plates (74,80,94), nearly black floors (34,38,48);
+  muted rust, ochre, teal and green for cargo. What glows is a separate picture, white, which the game tints: team colour, grey when nobody owns it, red
+  for danger.
+- **Light tells what happens.** At rest it breathes or runs slowly round a rim; in use it streams, pulses, counts down as a ring; at the end a flash, a
+  ring that spreads and sparks. Movements begin and end gently.
+- **Small and sharp.** Made 6 times as large, shrunk to the game's own pixels, never blurred.
+- **Our own designs**, never copies of another game's pictures.
+
 ## Look and menus (owner's mockups, 2026-11-28)
 
 Mockups in `docs/mockups/` (made by the owner in Photoshop):

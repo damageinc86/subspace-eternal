@@ -39,6 +39,11 @@ owner (damageinc86). Keep it up to date when decisions change.
 - Whatever takes longer than a few seconds shows a progress bar (owner,
   2026-12-27), the one of the Base Duel map scan: `look::widgets::progress_bar`,
   or `panel::bar` / `Pages::progress` in a window of pages.
+- New graphics follow the style of Killer Wasp's upgrade station and freighter
+  (owner, 2026-12-30: "exactly the style and theme" he wants throughout the
+  game): lit, pre-rendered-looking metal with neon light in the team's colour.
+  See "The style of our own graphics" in `docs/DESIGN.md`. Ask him before an
+  existing picture is replaced.
 - Leftovers (owner, 2026-12-22): every question he hasn't answered, and
   every fix or idea put off, goes in `docs/leftovers-to-be-considered.md`
   in the same session. When he says "work on leftovers", read that file,
