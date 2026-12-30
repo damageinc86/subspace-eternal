@@ -227,11 +227,36 @@ def crash(seconds):
     return hiss / np.abs(hiss).max() + 0.09 * wash
 
 
-def go():
+def fm(p, s, bright, held, back, ratio=1.0):
+    """A voice of the kind the consoles of 1990 had: a sine that bends itself
+    (`back`) bends a second one (`ratio` times as high), and that one bends the
+    third, which is heard. `bright` falls to `held` as the string rings."""
+    depth = held + (bright - held) * np.exp(-s * 7)
+    own, a, b = np.empty(len(p)), 0.0, 0.0
+    turn = 2 * np.pi * p
+    for i in range(len(p)):
+        a, b = np.sin(turn[i] + back * (a + b) / 2), a
+        own[i] = a
+    middle = np.sin(turn * ratio + 0.75 * depth * own)
+    return np.sin(turn + depth * middle)
+
+
+def snare(seconds=0.2):
+    t = np.arange(int(RATE * seconds)) / RATE
+    body = np.sin(2 * np.pi * (185 * t + 3 * (1 - np.exp(-t * 40)))) * np.exp(-t * 26)
+    x = body + 0.8 * high(rng.normal(size=len(t)), 900) * np.exp(-t * 19)
+    # A sample of few steps at a low rate.
+    x = np.repeat(x[::3], 3)[: len(t)]
+    return np.round(x / np.abs(x).max() * 20) / 20
+
+
+def go(kind="guitar", name="kwgo.wav"):
     """A round begins: GOOO GO GO GO GOOOOO on a metal guitar, with the note (G
     sharp) and the rhythm of the original's shout. It holds its note; only the
     last one dives on the whammy bar, and its echo fades out. A crash cymbal on
-    the first beat (owner, 2026-12-30)."""
+    the first beat (owner, 2026-12-30). `kind`: "guitar"; "card", the same on
+    square waves and rougher; "speaker", one voice that is only on or off;
+    "console", the FM voices, slap bass and sampled drums of a 16-bit console."""
     total = int(RATE * 5.2)
     rhythm, lead, drums = np.zeros(total), np.zeros(total), np.zeros(total)
     saw = lambda p: 2 * (p % 1) - 1
@@ -245,6 +270,7 @@ def go():
         p = np.cumsum(root * 2 ** ((dive + shake) / 12)) / RATE
         ends = np.minimum(1, s / 0.004) * np.minimum(1, (long - s) / (1.0 if last else 0.09 if at == 0 else 0.025))
         bite = rng.normal(size=n) * np.exp(-s * 130)
+        beep = lambda q, wide=0.5: np.where(q % 1 < wide, 1.0, -1.0)
         i = int(at * RATE)
         # A power chord on two guitars.
         x = sum(g * saw(p * r * d + d * 7) for r, g in ((1, 1), (1.4983, 0.7), (2, 0.6)) for d in (0.9975, 1.0025))
@@ -253,9 +279,32 @@ def go():
         # And the note that the voice holds, on a third one.
         y = saw(p * 4) + 0.8 * saw(p * 4.012 + 0.4) + 0.4 * saw(p * 2)
         lead[i : i + n] += np.tanh(y * (1.6 + 1.2 * np.exp(-s * 5))) * ends
+        if kind == "card":
+            rhythm[i : i + n] = (0.5 * beep(p) + 0.4 * beep(p * 1.4983) + 0.5 * beep(p * 2.004, 0.3) + 0.3 * bite) * ends
+            lead[i : i + n] = (beep(p * 4) + 0.5 * beep(p * 4.01 + 0.3, 0.25)) * ends
+        elif kind == "console":
+            x = fm(p * 2, s, 4.2, 2.3, 1.1) + 0.8 * fm(p * 2.9966, s, 3.6, 1.9, 1.0) + 0.7 * fm(p * 2.006, s, 3.4, 2.0, 1.2, 3)
+            bass = fm(p, s, 6.0, 1.3, 0.8) * (0.55 + 0.45 * np.exp(-s * 9))
+            rhythm[i : i + n] = (0.42 * x + 1.0 * bass) * ends
+            lead[i : i + n] = (fm(p * 4, s, 3.0, 1.7, 1.2) + 0.7 * fm(p * 4.014, s, 2.6, 1.5, 1.1, 2)) * ends
+            if 0 < at < 2.4:
+                d = snare()
+                drums[i : i + len(d)] += 0.9 * d
+        elif kind == "speaker":
+            # One voice can't play a chord: it runs through its notes instead.
+            step = (s * 60).astype(int) % 4
+            run = np.array([4, 2, 4, 2.9966])[step]
+            q = np.cumsum(root * run * 2 ** ((dive + shake) / 12)) / RATE
+            lead[i : i + n] = beep(q) * ends
+            rhythm[i : i + n] = 0
         d = drum()
         drums[i : i + len(d)] += d * (1 if at == 0 or last else 0.6)
-    g = 0.55 * low(high(rhythm, 80), 3200) + 0.5 * low(high(lead, 300), 3400)
+    if kind == "guitar":
+        g = 0.55 * low(high(rhythm, 80), 3200) + 0.5 * low(high(lead, 300), 3400)
+    else:
+        g = low(0.55 * rhythm + 0.5 * lead, 5200)
+        if kind == "console":
+            g = high(g, 40)
     g /= np.abs(g).max()
     # The echo of the last note comes back every 0.27 seconds.
     tail = np.where(np.arange(total) > 2.48 * RATE, g, 0)
@@ -273,7 +322,12 @@ def go():
     c = crash(2.6)
     out[: len(c)] += 0.5 * c
     out *= np.clip((5.2 - np.arange(total) / RATE) / 0.8, 0, 1)
-    save("kwgo.wav", out)
+    if kind != "guitar":
+        # Few steps and a low rate, as those cards had.
+        out = np.repeat(out[::2], 2)[:total]
+        steps = {"card": 24, "speaker": 10, "console": 110}[kind]
+        out = low(np.round(out / np.abs(out).max() * steps) / steps, 6500)
+    save(name, out)
 
 
 if __name__ == "__main__":
