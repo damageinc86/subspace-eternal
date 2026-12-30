@@ -180,7 +180,7 @@ assert_eq!(blade(40), (0, 0));
 
 ```rust
 assert_eq!(parse(&mode_text("KW", &r)).unwrap().kind, ModeKind::KillerWasp(r));   // and `push time = x` reads as broken, with its line number
-#[test] fn pods_are_shared_out_by_size_and_never_in_walls()  // fields of 100 and 50 tiles, 48 pods: 32 and 16; equal fields get equal numbers
+#[test] fn every_field_gets_the_same_and_no_pod_is_in_a_wall()  // 8 fields, 48 pods: 6 each, 2 tiles apart at least; `x9` gives nine, the others share the rest
 #[test] fn a_worker_picks_up_one_and_only_one()
 #[test] fn warriors_and_queens_pick_up_nothing()
 #[test] fn an_empty_own_bay_takes_the_pod()                  // full bay, or the enemy's: keeps it
@@ -192,7 +192,7 @@ assert_eq!(parse(&mode_text("KW", &r)).unwrap().kind, ModeKind::KillerWasp(r)); 
 ```
 
 - [ ] **Step 2: Run** `cargo test -p modes wasp` — expected: FAIL.
-- [ ] **Step 3: Implement.** Shares: largest remainder. Spots: the field's free tiles in order, every n-th. Pick up within ship radius + 8 pixels. Throw: ship's speed + 300 pixels per second along the nose, walls bounce it as a bouncing bullet. The four `match`es on `ModeKind` (`graphic_slots`, `label`, `no_flags_no_warp`, `compat::requirements`) treat Killer Wasp as Base Duel; `graphic_slots` without `WarpIn`, `TeamWipe`, `BaseTag`.
+- [ ] **Step 3: Implement.** Shares: equal; `xN` in the name first; the rest in turn. Spots: the farthest from all others and twice the edge, then settled 12 times (each to the middle of what is nearest to it). Pick up within ship radius + 8 pixels. Throw: ship's speed + 300 pixels per second along the nose, walls bounce it as a bouncing bullet. The four `match`es on `ModeKind` (`graphic_slots`, `label`, `no_flags_no_warp`, `compat::requirements`) treat Killer Wasp as Base Duel; `graphic_slots` without `WarpIn`, `TeamWipe`, `BaseTag`.
 - [ ] **Step 4: Run** `cargo test -p modes` — expected: PASS.
 - [ ] **Step 5: Commit** `Killer Wasp 4: mode file, cargo and bays`
 
@@ -305,9 +305,9 @@ assert_eq!(parse(&mode_text("KW", &r)).unwrap().kind, ModeKind::KillerWasp(r)); 
 
 **Interfaces:** Produces a map that `scan` accepts without problems or warnings.
 
-- [ ] **Step 1: Tests** in `crates/modes/src/wasp/scan.rs`: the map has no problems and no warnings, 12 bays a side, 5 stations, all five upgrades; mirrored left to right it is the same map; a Spider (`Radius` 12) fits through every service tunnel, a Lancaster (`Radius` 18) through none; from each base every bay, field, station and dock can be reached by a worker (flood fill with `spawn::can_fit`).
+- [ ] **Step 1: Tests** in `crates/modes/src/wasp/scan.rs`: the map has no problems and no warnings, 12 bays a side, 5 stations, all five upgrades; mirrored left to right it is the same map; from each base every field, station and dock can be reached by every ship, every bay by a worker (flood fill).
 - [ ] **Step 2: Run** — expected: FAIL, no file.
-- [ ] **Step 3: Implement.** 160 x 90 tiles around the middle (432..592, 467..557). Bases in the upper left and right corners, freighter track straight across the middle, 4 stations as in the approved sketch plus `station 5 shield`/`speed` below the middle, 2 cargo fields, 2 service tunnels a side. Tileset: the one of `svs.lvl`. The script writes eLVL regions with the spec's names. Settings: `svs.conf` changed only in `Radius`, `InitialSpeed`/`MaximumSpeed` (Spider 1800/2400, warriors 2600/3200, Nightwasp 3200), afterburner off for the Spider, laser bullet 5500 fast, bullets kill in one hit, `EnterDelay` 320, prizes 0.
+- [ ] **Step 3: Implement.** 160 x 90 tiles around the middle (432..592, 467..557). As `docs/mockups/killer-wasp-first-map.png`: shelves, half walls, combs, 4 gravity pits, 8 cargo fields, 5 stations. No tunnels (owner, 2026-12-29). Tileset: the one of `svs.lvl`. The script writes eLVL regions with the spec's names. Settings: `svs.conf` changed only in `Radius`, `Gravity` (Spider 1500, all others 0), `InitialSpeed`/`MaximumSpeed` (Spider 1800/2400, warriors 2600/3200, Nightwasp 3200), afterburner off for the Spider, laser bullet 5500 fast, bullets kill in one hit, `EnterDelay` 320, prizes 0.
 - [ ] **Step 4: Run** `cargo test -p modes wasp` — expected: PASS.
 - [ ] **Step 5: Commit** `Killer Wasp 8: the first map and its settings`
 

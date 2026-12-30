@@ -74,8 +74,8 @@ other item are off.
 | Stations | Uses them | No | Claims them |
 | **Ctrl** | Lets go of the dock, or throws the pod; otherwise nothing | Weapon | Deadly dash |
 
-Speed and size take the place of KQB's height. Workers are small enough for **service
-tunnels** that warriors and the queen don't fit into (normal `Radius` settings).
+Speed, gravity and winding ways take the place of KQB's height. **Workers are always in the open and fair game for
+everybody; queens and warriors can go and fight anywhere** [owner]: no tunnel or door keeps anyone out.
 
 **The queen's dash [owner]:** Ctrl throws her about 6 tiles forward in 0.25 seconds.
 Any enemy she touches dies. She can dash again after 0.3 seconds [KQB]. She has no guns.
@@ -183,11 +183,18 @@ stays where it is.
 
 ## 9. The map
 
-First map: made by Claude, mirrored left and right, about 160 x 90 tiles. A 1920 x 1080
-window shows 120 x 67 tiles, so you see much of it at once.
+First map: made by Claude, mirrored left and right, about 160 x 90 tiles
+(`docs/mockups/killer-wasp-first-map.png`). A 1920 x 1080 window shows 120 x 67 tiles, so you see much of it at once.
+What stands in for jumping from platform to platform:
 
-It has four stations: two near the middle (laser and mace) and one near each base
-(sword and speed). A fifth in the bottom middle has shield and speed. So every upgrade can be had.
+- **Shelves:** long walls across the map whose gaps never line up, and half walls that break up straight runs. Every gap is wide enough for every ship.
+- **Gravity pits:** wormholes. `Gravity` is a setting of each ship in the original: here it pulls workers, and not warriors or
+  queens. That is KQB's "workers jump, the others fly", with unchanged physics. Whoever touches the middle is back in his hive;
+  a worker's pod stays where he fell in.
+- **The comb:** each cargo bay is a pocket open to one side.
+- **A shaft in the middle**, the quick way between the levels.
+
+Five stations: two near the hives (speed and shield), two at the sides (laser and mace), one below the middle (sword and laser).
 
 Any DCME map can be used. The **Game mode builder** scans it for the regions below, as for
 Base Duel, and lists in plain words what is missing. Capital letters, spaces, `_` and zeros in front of
@@ -206,7 +213,10 @@ a number make no difference: `freq0_cb_01`, `Freq0 CB 1` and `freq0 cb 1` are th
   the other. A gap, a side branch or a finish line it doesn't reach is reported by the scan.
 - **Stations:** the mode knows who flies into which half. A queen claims the whole station by touching either half; a worker
   gets the upgrade of the half he entered [owner: the mode knows and awards it].
-- **Cargo:** how many pods there are is a number in the mode's file (48), shared out by the size of the fields.
+- **Cargo:** how many pods there are is a number in the mode's file (48). Every field gets
+  the same number whatever its size; what is left over goes to the fields two by two, so that no team gains. `cargo field 3 x9`
+  gives that field nine. In a field the pods lie as far from each other, the edge and walls as possible, in the same spots every round.
+- **Fair?** The scan measures the way from each hive to the cargo and warns when one team's is over a tenth longer.
 - Regions are invisible. The mode draws freighter, docks, bays, finish lines, stations and pods itself.
 
 A saved mode belongs to its map.
