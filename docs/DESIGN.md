@@ -3226,3 +3226,16 @@ Spec: `docs/superpowers/specs/2026-12-28-tileset-angle-collision-design.md`.
   *.lvl` checks maps for leaks; `--picture` draws one.
 - Network version 12 on `main`, because all games in a beacon must share these rules; 20
   since it met `internet-multiplayer` (2026-12-28). Directories don't care about it.
+
+## King of the Hill and crowns in any arena (owner, 2026-12-30; branch `legacy-mode-king-of-the-hill`)
+
+Design: `docs/superpowers/specs/2026-12-30-king-of-the-hill-design.md`. Decided by the owner:
+
+- The original King of the Hill, matched exactly, with the map and settings of the
+  original disc's KING folder. One crown left: the round is over.
+- Its own game mode, and a "Crowns" switch **in each arena** (arena builder, saved in
+  the pack), not a second copy of every mode.
+- Bots know about crowns, in a new set "King of the Hill", a copy of the SVS set. The
+  SVS set and its bots stay as they are.
+- **Statistics of every mode and add-on are always recorded and saved**, in LAN and internet
+  games: the default for the whole game.
