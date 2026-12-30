@@ -2367,3 +2367,10 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - His friend was "Altec~2": the old Altec, deleted from his computer, kept the name in every new test network. In a test network an owner writes
   "release Altec" to `directories.txt`: the pilot who has the name first doesn't count for it any more (`What::Release`, `People::released`); directories
   have it from their line, zones are told (`Down::Released`). A real network has no such thing.
+
+## 2026-12-29, 19:08 — Tested by the owner between two real machines
+
+- Power cut, gone for good and catastrophe: as expected. Then a real one: he deleted genesis' `data` folder; set up anew with the PC's address, it was
+  called by the PC, had all 4 pilots within a minute and stood in the line again. "release Altec" worked: his friend has his name back.
+- He updated into a fresh folder twice (then `start.sh` asks its questions). Idea: `start.sh` could look for an older folder's `data`.
+- Still to be tested: a pilot made while genesis is off (fixed, build of run 52660820721); Zone Host going over to the PC (needs port 7700 let through).
