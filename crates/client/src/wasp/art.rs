@@ -207,12 +207,42 @@ pub struct WaspArt {
     /// Metal, and what glows on it.
     freighter: [Texture2D; 2],
     dock: [Texture2D; 2],
+    mace: [Texture2D; 2],
+    link: Texture2D,
     station: super::station::Pictures,
     nugget: Texture2D,
     /// The original's exhaust pictures, and the size of one.
     exhaust: (Texture2D, (f32, f32)),
     rail: [Texture2D; 2],
     ground: super::ground::Ground,
+}
+
+/// Ticks the mace is seen swinging; the blow itself takes 20.
+pub const SWING: u64 = 34;
+
+/// Electric pixels round the mace's head on this tick: where, and how bright.
+fn sparks(tick: u64) -> Vec<(f32, f32, f32)> {
+    let mut out = Vec::new();
+    // Every few ticks other ones.
+    for k in 0..5u64 {
+        let (life, own) = ((tick + k * 2) % 6, (tick + k * 2) / 6);
+        let mut h = own.wrapping_mul(0x9E37_79B9).wrapping_add(k * 0x85EB_CA6B) | 1;
+        let mut any = || {
+            h ^= h << 13;
+            h ^= h >> 7;
+            h ^= h << 17;
+            (h % 1000) as f32 / 1000.0
+        };
+        let mut way = any() * 40.0;
+        let mut p = turned(way, 8.0 + 4.0 * any(), 0.0);
+        let bright = 1.0 - life as f32 / 6.0;
+        for i in 0..6 {
+            out.push((p.x, p.y, bright * (1.0 - i as f32 * 0.12)));
+            way += (any() - 0.5) * 14.0;
+            p += turned(way, 1.3, 0.0);
+        }
+    }
+    out
 }
 
 /// How much the freighter's engines burn and smoke, 0 to 1: they take their
@@ -346,6 +376,11 @@ impl WaspArt {
                 built_in(include_bytes!("../../../../assets/wasp/dock.png")),
                 built_in(include_bytes!("../../../../assets/wasp/dock-lights.png")),
             ],
+            mace: [
+                built_in(include_bytes!("../../../../assets/wasp/mace.png")),
+                built_in(include_bytes!("../../../../assets/wasp/mace-lights.png")),
+            ],
+            link: built_in(include_bytes!("../../../../assets/wasp/link.png")),
             station: super::station::Pictures::new(),
             exhaust: {
                 let sheet = art.effect(Effect::Exhaust);
@@ -756,7 +791,14 @@ impl WaspArt {
     }
 
     /// See [`super::Screen::draw_ship`].
-    pub fn draw_ship(&self, v: &View, game: &Game, id: u16, x: f32, y: f32) -> bool {
+    pub fn draw_ship(
+        &self,
+        v: &View,
+        game: &Game,
+        id: u16,
+        (x, y): (f32, f32),
+        swing: Option<u64>,
+    ) -> bool {
         let p = &game.world.players[id as usize];
         let team = p.frequency as usize;
         if team > 1 {
@@ -796,15 +838,10 @@ impl WaspArt {
                     }
                 }
                 StrikeKind::Mace => {
+                    // Where it kills, while it does. (The swing: `swing`.)
                     let done = s.age as f32 / s.long.max(1) as f32;
                     let r = game.world.ships[p.kind.index()].radius as f32 + MACE_REACH as f32;
                     draw_circle(x, y, r, faded(TEAM[team], 0.10 * (1.0 - done)));
-                    let a = done * 540.0;
-                    ring(at, r - 4.0, 5.0, a - 130.0, a, faded(TEAM[team], 0.5));
-                    let ball = at + turned(a / 9.0, r - 5.0, 0.0);
-                    draw_line(x, y, ball.x, ball.y, 2.0, GRAY);
-                    draw_circle(ball.x, ball.y, 7.0, ACCENT[team]);
-                    draw_poly(ball.x, ball.y, 5, 8.0, a, faded(TEAM[team], 0.8));
                 }
                 StrikeKind::Laser => {
                     // (The beam itself: `draw_beams`.)
@@ -841,7 +878,12 @@ impl WaspArt {
             self.draw_picture(2, role, p.kind.index(), heading, (x, y), 1.0, heat.sqrt());
         }
         if let Role::Warrior(u) = role {
-            self.mount(u, team, at, d, strike);
+            let swing = swing.filter(|&s| u == Upgrade::Mace && s < SWING);
+            self.mount(u, team, at, d, strike, swing.is_some());
+            if let Some(age) = swing {
+                let r = game.world.ships[p.kind.index()].radius as f32 + MACE_REACH as f32;
+                self.swing(at, r, d, age, team, game.tick);
+            }
         }
         // Inside a station: its lid is above him.
         if let Some((s, i)) = v
@@ -888,7 +930,61 @@ impl WaspArt {
     }
 
     /// The weapon on top of a warrior's hull, always to be seen.
-    fn mount(&self, u: Upgrade, team: usize, at: Vec2, d: f32, strike: Option<&sim::duty::Strike>) {
+    /// The mace goes round on its chain, `age` ticks into the swing. It takes
+    /// longer than the blow itself, so that it can be seen (owner,
+    /// 2026-12-30); what it hits is the rules' alone.
+    fn swing(&self, at: Vec2, r: f32, d: f32, age: u64, team: usize, tick: u64) {
+        let t = age as f32 / SWING as f32;
+        // One and a half times round, from the nose; out at first, and in
+        // again at the end.
+        let turn = |t: f32| d + 60.0 * t;
+        let out = |t: f32| (t * 7.0).min((1.0 - t) * 6.0).clamp(0.0, 1.0);
+        let far = (r - 12.0) * out(t);
+        // What it leaves in the air.
+        for i in 0..9 {
+            let (a, b) = (t - i as f32 * 0.02, t - (i + 1) as f32 * 0.02);
+            if b > 0.0 {
+                let (p, q) = (
+                    at + turned(turn(a), (r - 12.0) * out(a), 0.0),
+                    at + turned(turn(b), (r - 12.0) * out(b), 0.0),
+                );
+                let k = 1.0 - i as f32 / 9.0;
+                draw_line(p.x, p.y, q.x, q.y, 9.0 * k, faded(TEAM[team], 0.22 * k));
+            }
+        }
+        let way = turn(t);
+        let mut along = 8.0;
+        while along < far - 10.0 {
+            sprite(&self.link, at + turned(way, along, 0.0), way, false, WHITE);
+            along += 5.5;
+        }
+        let head = at + turned(way, far, 0.0);
+        let [metal, lights] = &self.mace;
+        draw_circle(head.x, head.y, 15.0, faded(TEAM[team], 0.12));
+        sprite(metal, head, way, false, WHITE);
+        sprite(lights, head, way, false, TEAM[team]);
+        // Tiny sparks: little crooked rows of single pixels that jump off it.
+        for (x, y, a) in sparks(tick) {
+            let c = if a > 0.75 { WHITE } else { ACCENT[0] };
+            let c = if team == 1 && a <= 0.75 {
+                Color::new(0.55, 0.85, 1.0, 1.0)
+            } else {
+                c
+            };
+            let (x, y) = ((head.x + x).floor(), (head.y + y).floor());
+            draw_rectangle(x, y, 1.0, 1.0, faded(c, a));
+        }
+    }
+
+    fn mount(
+        &self,
+        u: Upgrade,
+        team: usize,
+        at: Vec2,
+        d: f32,
+        strike: Option<&sim::duty::Strike>,
+        swinging: bool,
+    ) {
         let (c, dark) = (TEAM[team], Color::new(0.06, 0.07, 0.1, 1.0));
         match u {
             Upgrade::Laser => {
@@ -901,6 +997,23 @@ impl WaspArt {
                 slab(at, d, (-5.5, -5.5), (5.5, 5.5), dark);
                 slab(at, d, (-4.0, -4.0), (4.0, 4.0), c);
                 slab(at, d, (-1.5, -1.5), (1.5, 1.5), WHITE);
+                // At rest the head lies on it.
+                if !swinging {
+                    let size = 17.0;
+                    for (t, c) in [(&self.mace[0], WHITE), (&self.mace[1], TEAM[team])] {
+                        draw_texture_ex(
+                            t,
+                            at.x - size / 2.0,
+                            at.y - size / 2.0,
+                            c,
+                            DrawTextureParams {
+                                dest_size: Some(Vec2::splat(size)),
+                                rotation: ((d - 10.0) * 9.0).to_radians(),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
             }
             _ => {
                 if let Some(s) = strike.filter(|s| s.kind == StrikeKind::Sword) {

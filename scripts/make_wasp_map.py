@@ -144,6 +144,7 @@ def change(name, **keys):
 
 
 sections["Nightwasp"] = sections["Spider"]
+# (MaximumSpeed is what the speed upgrade gives; 2.5% more since 2026-12-30.)
 SHIPS = ["Warbird", "Javelin", "Spider", "Leviathan", "Terrier", "Weasel", "Lancaster", "Shark", "Nightwasp"]
 for s in SHIPS:
     change(s, Gravity=0, GravityTopSpeed=0, BulletFireEnergy=0, BulletFireDelay=1, InitialEnergy=1000,
@@ -151,10 +152,10 @@ for s in SHIPS:
            InitialBombs=0, MaxBombs=0, MaxMines=0, InitialBounty=0, TurretLimit=0, AttachBounty=0,
            CloakStatus=0, StealthStatus=0, XRadarStatus=0, AntiWarpStatus=0, DamageFactor=0,
            InitialRotation=280, MaximumRotation=280, InitialThrust=18, MaximumThrust=22,
-           InitialSpeed=2600, MaximumSpeed=3300, AfterburnerEnergy=9000, Radius=18)
+           InitialSpeed=2600, MaximumSpeed=3383, AfterburnerEnergy=9000, Radius=18)
 # The worker: small and slow; his afterburner only turns him tighter (owner,
 # 2026-12-30), so its thrust is high.
-change("Spider", InitialThrust=15, MaximumThrust=26, InitialSpeed=1800, MaximumSpeed=2500, Radius=12)
+change("Spider", InitialThrust=15, MaximumThrust=26, InitialSpeed=1800, MaximumSpeed=2563, Radius=12)
 change("Nightwasp", InitialThrust=22, MaximumThrust=26, InitialSpeed=3100, MaximumSpeed=3900,
        InitialRotation=320, MaximumRotation=320, Radius=14)
 change("Bullet", BulletDamageLevel=5000, BulletDamageUpgrade=0, BulletAliveTime=250, ExactDamage=1)

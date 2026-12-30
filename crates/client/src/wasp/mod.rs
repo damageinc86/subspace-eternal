@@ -77,6 +77,8 @@ pub struct Screen {
     view: Option<View>,
     /// The strikes seen on the last frame, by player.
     striking: Vec<bool>,
+    /// Since when each player's mace swings.
+    swings: Vec<Option<u64>>,
     /// The freighter's, by the team that pushes; and when they were last seen to.
     engines: [art::Engines; 2],
     seen: u64,
@@ -129,9 +131,13 @@ impl Screen {
         leave_sparks(&mut self.sparks, &new, game.tick);
         self.view = Some(new);
         let mut striking = vec![false; game.world.players.len()];
+        self.swings.resize(striking.len(), None);
         for (i, on) in striking.iter_mut().enumerate() {
             let strike = game.world.duty(i as u16).and_then(|d| d.strike.as_ref());
             *on = strike.is_some();
+            if let Some(s) = strike.filter(|s| s.kind == StrikeKind::Mace) {
+                self.swings[i] = Some(game.tick.saturating_sub(s.age.into()));
+            }
             if let (Some(s), false) = (strike, self.striking.get(i).copied().unwrap_or(false)) {
                 let sfx = match s.kind {
                     StrikeKind::Dash => Sfx::KwDash,
@@ -165,7 +171,11 @@ impl Screen {
     /// to it. False in other modes: draw it as ever.
     pub fn draw_ship(&self, game: &Game, id: u16, x: f32, y: f32) -> bool {
         match (&self.view, &self.art) {
-            (Some(v), Some(a)) => a.draw_ship(v, game, id, x, y),
+            (Some(v), Some(a)) => {
+                let swing = self.swings.get(id as usize).copied().flatten();
+                let age = swing.map(|since| game.tick.saturating_sub(since));
+                a.draw_ship(v, game, id, (x, y), age)
+            }
             _ => false,
         }
     }
@@ -261,6 +271,9 @@ fn news(old: &View, new: &View, me: u16) -> Vec<Sfx> {
     let was = |p: fn(&Phase) -> bool| p(&old.phase);
     if matches!(new.phase, Phase::Confirmed(_)) && !was(|p| matches!(p, Phase::Confirmed(_))) {
         out.push(Sfx::KwStart);
+    }
+    if matches!(new.phase, Phase::Playing(_)) && was(|p| matches!(p, Phase::Countdown(..))) {
+        out.push(Sfx::KwGo);
     }
     // (The last round has the match's own sound.)
     let rounds = |v: &View| v.rounds[0] + v.rounds[1];
@@ -370,9 +383,9 @@ mod tests {
         // Somebody else's pod isn't.
         assert_eq!(news(&a, &b, 2), [Sfx::Flag]);
         assert!(news(&b, &b.clone(), 3).is_empty());
-        // A new round clears the map without a sound.
+        // A new round clears the map with no sound but its own.
         let mut idle = b.clone();
         idle.phase = Phase::Countdown(500, false);
-        assert!(news(&idle, &a, 3).is_empty());
+        assert_eq!(news(&idle, &a, 3), [Sfx::KwGo]);
     }
 }

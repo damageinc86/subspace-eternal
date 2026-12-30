@@ -7,7 +7,7 @@ use super::scan::{self, Layout, Upgrade};
 use super::station::{station_centre, upgrade, Gear, Inside, StationNews, Stations};
 use super::{alive, has, place, team, tile_of, warrior, PIXEL, QUEEN, WORKER};
 use crate::baseduel::GraphicSlot;
-use crate::turf::{Out, SOUND_GOAL, SOUND_INCONCEIVABLE, SOUND_OHHHH, SOUND_VICTORY_BELL};
+use crate::turf::{Out, SOUND_INCONCEIVABLE, SOUND_OHHHH, SOUND_VICTORY_BELL};
 use sim::duty::StrikeKind;
 use sim::map::TileMap;
 use sim::remote::Role as Computer;
@@ -892,7 +892,8 @@ impl Wasp {
             self.cargo.pods.len()
         ));
         out.push(Out::RoundStarted);
-        out.push(call(format!("Round {round}: go!"), SOUND_GOAL));
+        // (With its own sound, played by the client.)
+        out.push(say(format!("Round {round}: go!")));
     }
 
     /// On a map whose doors don't close the hives, ships are held at home

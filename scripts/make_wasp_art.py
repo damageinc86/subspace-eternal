@@ -449,12 +449,40 @@ def rail():
     return {"rail": cut(t.picture()), "rail-lights": cut(t.lights())}
 
 
+def mace():
+    """The mace's head, 28 x 28, its chain to the left; and a link of it."""
+    m = Relief(28, 28)
+    c = 14
+    yy, xx = np.mgrid[0 : 28 * S, 0 : 28 * S] / S
+    # Eight spikes, every other one longer, and the socket of the chain.
+    for i in range(8):
+        a = np.radians(i * 45 + 22.5)
+        far = 12.8 if i % 2 else 11.6
+        ux, uy = np.cos(a), np.sin(a)
+        spike = m.poly([(c + ux * 4 - uy * 3.9, c + uy * 4 + ux * 3.9), (c + ux * far, c + uy * far),
+                        (c + ux * 4 + uy * 3.9, c + uy * 4 - ux * 3.9)])
+        m.raise_(spike, 4.5, (176, 184, 200), 1.6, 0.9)
+    m.raise_(m.rect(1.5, c - 2, 8, c + 2, 1), 4, DARK, 1.2, 0.5)
+    m.dome(c, c, 7.4, 8, (118, 126, 146), gloss=0.9)
+    # A glowing seam round it, and a stud in the middle.
+    r = np.hypot(xx - c, yy - c)
+    m.high = np.where(np.abs(r - 4.9) < 0.7, m.high - 1.2, m.high)
+    m.light(np.abs(r - 4.9) < 0.6)
+    m.dome(c, c, 2.2, 1.8, (196, 202, 214), gloss=1.2)
+    k = Relief(8, 6)
+    ky, kx = np.mgrid[0 : 6 * S, 0 : 8 * S] / S
+    o = ((kx - 4) / 3.7) ** 2 + ((ky - 3) / 2.6) ** 2
+    k.raise_((o < 1) & (o > 0.24), 2.4, (150, 158, 174), 0.8, 0.8)
+    return {"mace": m.picture(), "mace-lights": m.lights(), "link": k.picture()}
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     made = {**freighter(), **dock(), **station(), **shell(), **rail()}
     made |= {"puffs": puffs(), "nugget": nugget()}
     for name, make in (("bay", bay), ("finish", finish), ("field", field)):
         made |= {name + k: im for k, im in pieces(make).items()}
+    made |= mace()  # (Last: the pictures before it stay as they are.)
     del made["field"]
     for name, im in made.items():
         im.save(os.path.join(OUT, name + ".png"), optimize=True)

@@ -364,3 +364,10 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - **Walls** (owner): running into one ends the dash and she bounces off as from her ordinary top speed without afterburner, with the map's own bounce factor.
   Brushing along one, up to 27 degrees [call], she doesn't bounce: the dash slides on along it.
 - A shield or a clash ends it too, and pushes her away.
+
+## 19. Speed, mace and the round's start (owner, 2026-12-30)
+
+- The speed upgrade is 2.5% faster: worker 2563 (was 2500), warriors 3383 (was 3300; also their afterburner's top speed).
+- The mace has a spiked steel head on a chain, with tiny electric pixels; at rest it lies on the hull. Its swing is seen for 0.34 seconds instead of 0.2.
+  **Only the picture is slower:** the blow kills in the same 0.2 seconds and the same circle, shown by the faint disc.
+- A round begins with `kwgo.wav`, made by us: a guitar with wah pedal and whammy bar "says" GOOO GO GO GO GOOOOO, as rough as an old sound card.
