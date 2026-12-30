@@ -89,12 +89,13 @@ def clang(seconds):
 
 
 def save(name, x, peak=0.9):
+    """`x`: one row of samples, or two for left and right."""
     x = np.clip(x / np.abs(x).max() * peak, -1, 1)
     with wave.open(os.path.join(OUT, name), "wb") as w:
-        w.setnchannels(1)
+        w.setnchannels(x.ndim)
         w.setsampwidth(2)
         w.setframerate(RATE)
-        w.writeframes((x * 32767).astype("<i2").tobytes())
+        w.writeframes((x.T * 32767).astype("<i2").tobytes())
 
 
 def start():
@@ -266,13 +267,68 @@ def opl_cymbal(seconds):
     return high(x, 2600) * np.exp(-t * 2.6)
 
 
-def snare(seconds=0.2):
+def snare(seconds=0.2, clean=False):
     t = np.arange(int(RATE * seconds)) / RATE
     body = np.sin(2 * np.pi * (185 * t + 3 * (1 - np.exp(-t * 40)))) * np.exp(-t * 26)
     x = body + 0.8 * high(rng.normal(size=len(t)), 900) * np.exp(-t * 19)
+    if clean:
+        return x / np.abs(x).max()
     # A sample of few steps at a low rate.
     x = np.repeat(x[::3], 3)[: len(t)]
     return np.round(x / np.abs(x).max() * 20) / 20
+
+
+def opl3(p, s, bright, held, back, ratio=1.0):
+    """A voice of the later chip (Sound Blaster 16): four waves, as two pairs
+    that sound together, the second one softer in the attack."""
+    pair = opl(p * 1.0015, s, held * 0.8, held, back * 0.8, 1, "half")
+    return fm(p, s, bright, held, back, ratio) + 0.6 * pair * np.minimum(1, s / 0.05)
+
+
+def go16(name):
+    """The round's start as a Sound Blaster 16 plays it: fuller voices, the two
+    guitars left and right, clean 16-bit drums and a stereo echo."""
+    total = int(RATE * 5.2)
+    side, drums = np.zeros((2, total)), np.zeros((2, total))
+    root, t = 415.3 / 4, np.arange(total) / RATE
+    for at, long in ((0.0, 1.58), (1.68, 0.23), (1.96, 0.23), (2.22, 0.2), (2.48, 1.9)):
+        n = int(long * RATE)
+        s = np.arange(n) / RATE
+        last = at > 2.4
+        dive = -14 * np.clip((s - 0.6) / 1.3, 0, 1) ** 1.4 if last else np.zeros(n)
+        shake = 0.2 * np.sin(2 * np.pi * 5.6 * s) * np.clip((s - 0.35) / 0.4, 0, 1)
+        p = np.cumsum(root * 2 ** ((dive + shake) / 12)) / RATE
+        ends = np.minimum(1, s / 0.004) * np.minimum(1, (long - s) / (1.0 if last else 0.09 if at == 0 else 0.025))
+        i = int(at * RATE)
+        bass = opl3(p, s, 5.0, 1.5, 0.9)
+        lead = opl3(p * 4, s, 2.9, 1.6, 1.2)
+        for k, off in enumerate((0.9975, 1.0025)):
+            q = p * off + 0.31 * k
+            x = opl3(q * 2, s, 4.0, 2.4, 1.2) + 0.75 * opl3(q * 2.9966, s, 3.4, 1.9, 1.1) + 0.5 * opl3(q * 4, s, 3.0, 1.8, 1.2, 2)
+            side[k, i : i + n] += (0.5 * x + 0.45 * bass + 0.75 * lead) * ends
+        d = drum()
+        drums[:, i : i + len(d)] += d / np.abs(d).max() * (1 if at == 0 or last else 0.6)
+        if 0 < at < 2.4:
+            d = snare(0.24, clean=True)
+            drums[:, i : i + len(d)] += 0.7 * d
+    out = np.empty((2, total))
+    side = np.array([high(low(x, 6500), 40) for x in side])
+    side /= np.abs(side).max()
+    # The echoes change sides.
+    echo = side[::-1] * (t > 2.48) * 1.0
+    first = side[::-1] * np.clip((t - 1.3) / 0.1, 0, 1) * (t < 1.6)
+    out[:] = 0.62 * side
+    for k in range(6):
+        later = lambda x, by: np.array([low(np.concatenate([np.zeros(int(by * RATE)), y])[:total], 3400) for y in x])
+        echo, first = later(echo, 0.27)[::-1] * 0.55, later(first, 0.15)[::-1] * 0.55
+        out += 0.5 * echo + 0.45 * first * np.clip((t - 1.5) / 0.08, 0, 1)
+    out += 0.36 * drums
+    for k in range(2):
+        c = crash(2.8)
+        out[k, : len(c)] += 0.5 * c
+    # (As loud as the others: the peaks are rounded off.)
+    out = np.tanh(out / np.abs(out).max() * 2.0)
+    save(name, out * np.clip((5.2 - t) / 0.8, 0, 1))
 
 
 def go(kind="guitar", name="kwgo.wav"):
@@ -282,7 +338,9 @@ def go(kind="guitar", name="kwgo.wav"):
     the first beat (owner, 2026-12-30). `kind`: "guitar"; "card", the same on
     square waves and rougher; "speaker", one voice that is only on or off;
     "console", the FM voices, slap bass and sampled drums of a 16-bit console;
-    "adlib", the FM chip of DOS sound cards."""
+    "adlib", the FM chip of DOS sound cards; "sb16", its successor, in stereo."""
+    if kind == "sb16":
+        return go16(name)
     total = int(RATE * 5.2)
     rhythm, lead, drums = np.zeros(total), np.zeros(total), np.zeros(total)
     saw = lambda p: 2 * (p % 1) - 1
