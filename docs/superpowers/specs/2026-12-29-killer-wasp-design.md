@@ -361,4 +361,6 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - She used to get back the speed she had before the dash, whatever way that was. Now a dash always ends **forward**: she glides on at what she flew forward
   before it, at least half and at most all of her top speed. Drift aside or backwards is gone [call].
 - Nine tiles in 0.3 seconds as before; the last tenth of a second slows down evenly, so there is no jolt.
-- A wall, a shield or a clash ends it at once: she stands still there, and shield and clash push her away.
+- **Walls** (owner): running into one ends the dash and she bounces off as from her ordinary top speed without afterburner, with the map's own bounce factor.
+  Brushing along one, up to 27 degrees [call], she doesn't bounce: the dash slides on along it.
+- A shield or a clash ends it too, and pushes her away.

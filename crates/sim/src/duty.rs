@@ -497,6 +497,47 @@ impl World {
         ship.vy += scale_to(dy, sq, PUSH);
     }
 
+    /// Ship `i` touched a wall on this tick. If it was dashing: running into
+    /// the wall ends the dash and it bounces off as from its ordinary top
+    /// speed; brushing along the wall, up to 27 degrees, it slides on without
+    /// a bounce (owner, 2026-12-30).
+    fn dash_meets_wall(&mut self, i: usize) {
+        let Some(s) = self.duties[i].as_ref().and_then(|d| d.strike.as_ref()) else {
+            return;
+        };
+        if s.kind != StrikeKind::Dash {
+            return;
+        }
+        const ONE: i64 = 1000;
+        let (dx, dy) = scaled(u32::from(s.direction), ONE);
+        let speed = dash_speed(s.age.max(1), s.out);
+        let bounce = self.arena.effective_bounce_factor();
+        let ship = &mut self.players[i].ship;
+        // Which way the wall sent it: the dash's direction, mirrored.
+        let long = (ship.vx * ship.vx + ship.vy * ship.vy).isqrt();
+        if long == 0 {
+            self.end_strike(i);
+            return;
+        }
+        let (bx, by) = (ship.vx * ONE / long, ship.vy * ONE / long);
+        // It turns by twice the angle to the wall: 0.485 is the cosine of twice
+        // 30.5 degrees, halfway to the next of the 40 directions.
+        if dx * bx + dy * by >= 485 * ONE {
+            // Halfway between the two is along the wall, and as long as the
+            // angle's cosine: what is left of the speed.
+            let (ax, ay) = (dx + bx, dy + by);
+            ship.vx = speed * ax / (2 * ONE);
+            ship.vy = speed * ay / (2 * ONE);
+            ship.bounced = false;
+            return;
+        }
+        let back = i64::from(ship.speed) * 16 / bounce;
+        let v = (bx * back / ONE, by * back / ONE);
+        self.end_strike(i);
+        let ship = &mut self.players[i].ship;
+        (ship.vx, ship.vy) = v;
+    }
+
     /// Something stops a strike short. Whoever dashed stands still then.
     fn end_strike(&mut self, i: usize) {
         if let Some(d) = self.duties[i].as_mut() {
@@ -518,15 +559,9 @@ impl World {
         if !(0..n).any(|i| striking(self, i)) {
             return;
         }
-        // A wall ends a dash.
         for i in 0..n {
-            let ship = &self.players[i].ship;
-            if ship.bounced
-                && self.duties[i]
-                    .as_ref()
-                    .is_some_and(|d| matches!(&d.strike, Some(s) if s.kind == StrikeKind::Dash))
-            {
-                self.end_strike(i);
+            if self.players[i].ship.bounced {
+                self.dash_meets_wall(i);
             }
         }
         let mut hits = Vec::new();
@@ -960,7 +995,55 @@ mod tests {
         run(&mut w, 26);
         assert!(w.players[0].ship.y > 510 * T);
         assert!(!dead(&w, 1));
-        assert_eq!(w.players[0].ship.vy, 0);
+        assert!(w.duty(0).unwrap().strike.is_none());
+    }
+
+    /// Owner, 2026-12-30: running into a wall she bounces off as in ordinary
+    /// flight without afterburner; brushing along it she doesn't.
+    #[test]
+    fn a_dash_bounces_off_a_wall_but_slides_along_it() {
+        let dash = |d: i64| {
+            let mut map = TileMap::empty();
+            for x in 400..625 {
+                map.set(x, 509, 1);
+            }
+            let mut w = world_on(map, &[(0, 512, 512)]);
+            w.arena.bounce_factor = 32;
+            // Just under the wall.
+            w.players[0].ship.y = 510 * T + 15_000;
+            face(&mut w, 0, d);
+            let x = w.players[0].ship.x;
+            assert!(w.strike(0, StrikeKind::Dash, 30));
+            let mut loud = 0;
+            for _ in 0..31 {
+                w.step(&[]);
+                loud += u32::from(w.players[0].ship.bounced);
+            }
+            let s = w.players[0].ship;
+            (s.vx, s.vy, s.x - x, loud, i64::from(s.speed))
+        };
+        // Straight up into it: back down with half her ordinary speed.
+        let (vx, vy, far, loud, top) = dash(0);
+        assert!((top / 2 - 5..=top / 2 + 5).contains(&vy), "{vy} of {top}");
+        assert!(
+            vx.abs() < 5 && far.abs() < 1000 && loud == 1,
+            "{vx} {far} {loud}"
+        );
+        // At 45 degrees: off to the side, just as fast.
+        let (vx, vy, _, loud, _) = dash(5);
+        let fast = (vx * vx + vy * vy).isqrt();
+        assert!(vx > 0 && (vx - vy).abs() < 10 && loud == 1, "{vx} {vy}");
+        assert!(
+            (top / 2 - 9..=top / 2 + 9).contains(&fast),
+            "{fast} of {top}"
+        );
+        // At 9, 18 and 27 degrees: along it, nearly all nine tiles.
+        for d in [9, 8, 7] {
+            let (vx, vy, far, loud, _) = dash(d);
+            assert!(far > 7 * T + T / 2, "{d}: {far}");
+            assert!(vx > top / 3 && vy.abs() < 5, "{d}: {vx} {vy}");
+            assert_eq!(loud, 0, "{d}");
+        }
     }
 
     #[test]
