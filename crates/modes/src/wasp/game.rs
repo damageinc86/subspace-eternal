@@ -7,7 +7,7 @@ use super::scan::{self, Layout, Upgrade};
 use super::station::{station_centre, upgrade, Gear, Inside, StationNews, Stations};
 use super::{alive, has, place, team, tile_of, warrior, PIXEL, QUEEN, WORKER};
 use crate::baseduel::GraphicSlot;
-use crate::turf::{Out, SOUND_INCONCEIVABLE, SOUND_OHHHH, SOUND_VICTORY_BELL};
+use crate::turf::{Out, SOUND_INCONCEIVABLE, SOUND_OHHHH};
 use sim::duty::StrikeKind;
 use sim::map::TileMap;
 use sim::remote::Role as Computer;
@@ -1186,13 +1186,8 @@ impl Wasp {
         let over = self.rounds[f as usize] >= self.rules.rounds;
         out.push(Out::RoundWon { team: f });
         let text = format!("{t} {how} and wins the round. {a} - {b}");
-        // (A round that doesn't end the match has its own sound, played by the
-        // client: owner, 2026-12-30.)
-        out.push(if over {
-            call(text, SOUND_VICTORY_BELL)
-        } else {
-            say(text)
-        });
+        // (Rounds and matches have their own sounds, played by the client.)
+        out.push(say(text));
         if over {
             self.phase = Phase::Idle;
             self.seats = Default::default();

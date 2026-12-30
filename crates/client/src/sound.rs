@@ -81,6 +81,7 @@ pub enum Sfx {
     KwLaser,
     KwRound,
     KwGo,
+    KwBell,
     KwGate,
     KwPick,
     KwForge,
@@ -196,6 +197,7 @@ sounds! {
     KwLaser => "kwlaser.wav",
     KwRound => "kwround.wav",
     KwGo => "kwgo.wav",
+    KwBell => "kwbell.wav",
     KwGate => "kwgate.wav",
     KwPick => "kwpick.wav",
     KwForge => "kwforge.wav",
@@ -506,7 +508,7 @@ mod tests {
 
     #[test]
     fn every_original_sound_decodes() {
-        assert_eq!(Sfx::ALL.len(), 86);
+        assert_eq!(Sfx::ALL.len(), 87);
         for &sfx in Sfx::ALL {
             let pcm = decode_wav(sfx.built_in()).unwrap_or_else(|| panic!("{sfx:?}"));
             // All 22 050 Hz mono, except a few chat "bongs" at 11 025 Hz.
@@ -519,7 +521,7 @@ mod tests {
                 | Sfx::Bong8
                 | Sfx::Bong24 => 11_025,
                 // Ours, from a chip that sounds as bright as it does.
-                Sfx::KwGo => 44_100,
+                Sfx::KwGo | Sfx::KwBell => 44_100,
                 _ => 22_050,
             };
             assert_eq!((pcm.rate, pcm.channels), (rate, 1), "{sfx:?}");

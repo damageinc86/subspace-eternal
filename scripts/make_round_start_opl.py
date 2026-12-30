@@ -6,7 +6,7 @@ tune and our own instruments, played by an emulator of the chip itself.
     pip install pyopl      (a tool only: nothing of it is in the game)
     python3 scripts/make_round_start_opl.py [file.wav]
 
-Without a name it makes the game's `assets/sounds/kwgo.wav`.
+Without a name it makes the game's `assets/sounds/kwgo.wav` and `kwbell.wav`.
 
 Nine voices of two waves each, bent and faded 140 times a second, as the sound
 libraries of those games did; the echo is a second, softer voice that is late.
@@ -75,7 +75,6 @@ class Card:
             self.chip.getSamples(buf)
             self.out += buf
             samples -= n
-
 
     def save(self, path):
         x = np.frombuffer(bytes(self.out), "<i2").astype(float)
@@ -200,5 +199,35 @@ def bell(path):
     c.save(path)
 
 
+def bell_mix(path):
+    """`assets/sounds/kwbell.wav`, the end of a match: `bell` with the original's
+    own bell and its echo under it, a quarter as loud (owner's mix)."""
+    bell(path)
+    with wave.open(path) as w:
+        ours = np.frombuffer(w.readframes(1 << 30), "<i2") / 32768
+    with wave.open("assets/sounds/victory.wa2") as w:
+        x = (np.frombuffer(w.readframes(1 << 30), np.uint8).astype(float) - 128) / 128
+        rate = w.getframerate()
+    old = np.zeros(int(rate * 4.5))
+    for n in range(6):
+        late = int(n * 0.32 * rate)
+        part = x[: len(old) - late]
+        old[late : late + len(part)] += part * 0.55**n
+    old *= 0.9 / np.abs(old).max()
+    # To this file's rate, without anything new in between.
+    f = np.fft.rfft(old)
+    old = np.fft.irfft(np.concatenate([f, np.zeros(len(old) + 1 - len(f))]), 2 * len(old)) * 2
+    out = ours.copy()
+    out[: len(old)] += 0.25 * old
+    out *= min(1, 0.95 / np.abs(out).max())
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes((out * 32767).astype("<i2").tobytes())
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        bell_mix("assets/sounds/kwbell.wav")
     main(sys.argv[1] if len(sys.argv) > 1 else "assets/sounds/kwgo.wav")
