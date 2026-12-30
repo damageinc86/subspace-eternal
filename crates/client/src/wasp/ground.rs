@@ -1,8 +1,8 @@
 //! Areas a map maker painted, of any size and shape (owner, 2026-12-30: "we
 //! want to allow all sorts of maps to be created"): bays, finish lines, cargo
-//! fields and molasses. Every tile is laid from four quarters, and each quarter
+//! fields. Every tile is laid from four quarters, and each quarter
 //! is an outer corner, an edge, an inner corner or plain middle, whatever its
-//! neighbours make of it.
+//! neighbours make of it. Molasses is a cloud of puffs, some for every tile.
 
 use super::art::built_in;
 use super::faded;
@@ -70,14 +70,14 @@ pub struct Ground {
     pub bay: [Sheet; 2],
     pub finish: [Sheet; 2],
     pub field: Sheet,
-    molasses: Sheet,
-    sheen: Texture2D,
-    bubbles: Texture2D,
+    puffs: Texture2D,
 }
 
 impl Ground {
     pub fn new() -> Ground {
         let sheet = |png: &[u8]| Sheet(built_in(png));
+        let puffs = built_in(include_bytes!("../../../../assets/wasp/puffs.png"));
+        puffs.set_filter(FilterMode::Linear);
         Ground {
             bay: [
                 sheet(include_bytes!("../../../../assets/wasp/bay.png")),
@@ -88,87 +88,57 @@ impl Ground {
                 sheet(include_bytes!("../../../../assets/wasp/finish-lights.png")),
             ],
             field: sheet(include_bytes!("../../../../assets/wasp/field-lights.png")),
-            molasses: sheet(include_bytes!("../../../../assets/wasp/molasses.png")),
-            sheen: built_in(include_bytes!("../../../../assets/wasp/sheen.png")),
-            bubbles: built_in(include_bytes!("../../../../assets/wasp/bubbles.png")),
+            puffs,
         }
     }
 
-    /// Molasses: thick syrup with a swollen, slowly heaving rim, light that
-    /// crawls over it, and bubbles that swell and burst.
-    pub fn molasses(&self, area: &[(i64, i64)], seen: &[((i64, i64), Vec2)], tick: u64) {
+    /// Molasses: a field of heavy gas (owner, 2026-12-30: "gaseous cloudy",
+    /// no slime). Every tile has its own soft puffs that wander and turn round
+    /// their place, so it takes any shape and thins out at the edge: dark
+    /// smoke below, then brighter billows, then a few glowing wisps.
+    pub fn molasses(&self, seen: &[((i64, i64), Vec2)], tick: u64) {
         let time = tick as f32 / 100.0;
-        // Drops push out over the rim here and there, under it.
-        for &((tx, ty), p) in seen {
-            for (k, (dx, dy)) in [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().enumerate() {
-                if has(area, (tx + dx, ty + dy)) {
+        // How many tiles share a puff, its size, how far and fast it wanders,
+        // its colour.
+        let layers = [
+            (1, 46.0, 5.0, 0.23, Color::new(0.38, 0.21, 0.10, 0.30)),
+            (2, 50.0, 9.0, 0.31, Color::new(0.92, 0.55, 0.23, 0.30)),
+            (7, 40.0, 13.0, 0.43, Color::new(1.0, 0.78, 0.42, 0.36)),
+        ];
+        for (n, (share, size, far, pace, colour)) in layers.into_iter().enumerate() {
+            for &((tx, ty), p) in seen {
+                let odd = (tx * 7919 + ty * 104_729 + n as i64 * 1299) ^ (tx * ty * 31);
+                let odd = odd.rem_euclid(1009);
+                if odd % share != 0 {
                     continue;
                 }
-                let odd = (tx * 31 + ty * 57 + k as i64 * 13).rem_euclid(17) as f32;
-                let r = 6.0 + 2.2 * (time * 0.9 + odd * 1.7).sin();
-                let side = vec2(dx as f32, dy as f32);
-                let along = vec2(dy as f32, dx as f32) * (odd % 7.0 - 3.0);
-                let m = p + HALF + side * 5.0 + along;
-                draw_circle(m.x, m.y, r + 1.0, Color::new(0.20, 0.10, 0.035, 1.0));
-                draw_circle(
-                    m.x - 0.7,
-                    m.y - 0.7,
-                    r - 0.5,
-                    Color::new(0.42, 0.22, 0.075, 1.0),
+                let own = odd as f32;
+                let turn = time * pace;
+                let m = p
+                    + HALF
+                    + vec2(
+                        (turn + own).sin() + 0.5 * (turn * 0.61 + own * 2.3).cos(),
+                        (turn * 0.83 + own * 1.7).cos() + 0.5 * (turn * 1.3 + own).sin(),
+                    ) * far
+                        * 0.67;
+                // It swells and thins out, never all at once.
+                let breath = (time * pace * 1.4 + own * 3.1).sin();
+                let size = size * (1.0 + 0.10 * breath);
+                let way = if odd % 2 == 0 { 1.0 } else { -1.0 };
+                draw_texture_ex(
+                    &self.puffs,
+                    m.x - size / 2.0,
+                    m.y - size / 2.0,
+                    faded(colour, 0.85 + 0.15 * breath),
+                    DrawTextureParams {
+                        source: Some(Rect::new((odd % 4) as f32 * 64.0, 0.0, 64.0, 64.0)),
+                        dest_size: Some(Vec2::splat(size)),
+                        // (Only a little: its light comes from the top left.)
+                        rotation: 0.35 * (turn * 0.7 * way + own).sin(),
+                        ..Default::default()
+                    },
                 );
             }
-        }
-        for &(t, p) in seen {
-            self.molasses.lay(area, t, p, WHITE);
-        }
-        // Two layers of light that crawl over each other, not on the rim.
-        for &(t, p) in seen {
-            for (right, low) in [(false, false), (true, false), (false, true), (true, true)] {
-                if piece(area, t, right, low) < 3 {
-                    continue;
-                }
-                let off = vec2(if right { HALF } else { 0.0 }, if low { HALF } else { 0.0 });
-                let on = vec2(t.0 as f32, t.1 as f32) * TILE + off;
-                for (vx, vy, a) in [(4.0, 1.7, 0.34), (-2.6, 3.1, 0.22)] {
-                    let from = (on + vec2(vx, vy) * time).rem_euclid(Vec2::splat(64.0));
-                    draw_texture_ex(
-                        &self.sheen,
-                        p.x + off.x,
-                        p.y + off.y,
-                        Color::new(1.0, 0.66, 0.30, a),
-                        DrawTextureParams {
-                            source: Some(Rect::new(from.x, from.y, HALF, HALF)),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-        }
-        // A bubble on some tiles, each at its own pace.
-        for &((tx, ty), p) in seen {
-            let odd = (tx * 73 + ty * 151).rem_euclid(97);
-            if odd >= 24 {
-                continue;
-            }
-            let odd = odd as f32;
-            let age = (time * (0.20 + odd * 0.006) + odd * 0.37).fract();
-            let frame = ((age * 1.5 - 0.5) * 8.0).floor();
-            // (A third of the time there is none.)
-            if !(0.0..8.0).contains(&frame) {
-                continue;
-            }
-            let m = p + vec2(odd % 5.0 - 2.0, (odd * 3.0) % 5.0 - 2.0);
-            let a = if frame > 6.0 { 0.6 } else { 1.0 };
-            draw_texture_ex(
-                &self.bubbles,
-                m.x.round(),
-                m.y.round(),
-                faded(WHITE, a),
-                DrawTextureParams {
-                    source: Some(Rect::new(frame * TILE, 0.0, TILE, TILE)),
-                    ..Default::default()
-                },
-            );
         }
     }
 }

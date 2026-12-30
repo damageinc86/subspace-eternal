@@ -370,17 +370,6 @@ def finish(a, m):
     a.light((d > 1.0) & (d < 2.0))
 
 
-def molasses(a, m):
-    """Thick syrup: a swollen rim that shines, a dark even body."""
-    m = rounded(m, 7)
-    d = depth(m)
-    a.high = np.where(m, 5.5 * (1 - np.exp(-d / 2.2)), 0)
-    deep = np.clip(d / 7, 0, 1)[..., None]
-    a.colour = np.array((150, 84, 30)) * (1 - deep) + np.array((66, 32, 11)) * deep
-    a.gloss = np.where(m, 1.5 * np.clip(1 - d / 6.5, 0, 1), 0)
-    a.solid = m
-
-
 def field(a, m):
     """Only a broken line of light round it."""
     d = depth(m)
@@ -388,35 +377,28 @@ def field(a, m):
     a.light((d > 1.2) & (d < 2.3) & (((xx + yy) % 8) < 4.5))
 
 
-def sheen():
-    """Slow light on the syrup, 64 x 64, repeated twice each way."""
-    n = 64 * S
-    g = np.random.default_rng(8)
-    wave = sum(
-        nd.gaussian_filter(g.normal(size=(n, n)), (S * w, S * w * 2.4), mode="wrap") * w for w in (1.5, 2.8)
-    )
-    wave /= wave.std()
-    # Soft streaks along its crests.
-    ridge = np.clip((wave - 0.75) / 1.6, 0, 1) ** 1.3
-    a = ridge.reshape(64, S, 64, S).mean((1, 3))
-    a = np.tile(np.clip(a / a.max(), 0, 1), (2, 2))
-    white = np.full(a.shape + (3,), 255.0)
-    return Image.fromarray(np.dstack([white, a * 255]).astype("uint8"), "RGBA")
-
-
-def bubbles():
-    """A bubble that swells and bursts: 8 pictures of 16 x 16."""
-    out = Image.new("RGBA", (128, 16))
-    for i in range(8):
-        b = Relief(16, 16)
-        yy, xx = np.mgrid[0 : 16 * S, 0 : 16 * S] / S
-        r = np.hypot(xx - 8, yy - 8)
-        if i < 6:
-            b.dome(8, 8, 1.8 + 0.85 * i, 1.6 + 0.75 * i, (138, 76, 28), gloss=1.7)
-        else:
-            w = 6.4 + (i - 6) * 1.0
-            b.raise_((r < w) & (r > w - 2.2 + (i - 6) * 0.9), 2.2 - (i - 6), (150, 84, 30), 0.9, 1.4)
-        out.paste(b.picture(), (i * 16, 0))
+def puffs():
+    """Four puffs of gas, 64 x 64 each: billowing, lit from the top left, with
+    soft edges. White; the game colours them."""
+    g = np.random.default_rng(12)
+    out = Image.new("RGBA", (256, 64))
+    yy, xx = np.mgrid[0:64, 0:64] - 31.5
+    for i in range(4):
+        def cloud(sizes):
+            n = sum(nd.gaussian_filter(g.normal(size=(64, 64)), w, mode="wrap") * w * w ** 0.35 for w in sizes)
+            return n / n.std()
+        # The outline is pushed in and out, so that no puff is round.
+        r = np.hypot(xx, yy) + 3.6 * cloud((5, 9))
+        body = np.clip((27 - r) / 22, 0, 1)
+        body = body * body * (3 - 2 * body)
+        high = 7 * body + 1.5 * cloud((2.2, 4, 7)) * body
+        dy, dx = np.gradient(nd.gaussian_filter(high, 0.8))
+        light = np.clip(0.66 + 0.42 * (dx + dy), 0.25, 1)
+        thick = np.clip(body * (0.8 + 0.22 * cloud((3, 6))), 0, 1)
+        # Nothing at the picture's edge.
+        thick *= np.clip((31.5 - np.maximum(abs(xx), abs(yy))) / 5, 0, 1)
+        grey = (light * 255)[..., None].repeat(3, 2)
+        out.paste(Image.fromarray(np.dstack([grey, thick * 255]).astype("uint8"), "RGBA"), (i * 64, 0))
     return out
 
 
@@ -476,10 +458,10 @@ def rail():
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     made = {**freighter(), **dock(), **station(), **shell(), **rail()}
-    made |= {"sheen": sheen(), "bubbles": bubbles(), "nugget": nugget()}
-    for name, make in (("bay", bay), ("finish", finish), ("molasses", molasses), ("field", field)):
+    made |= {"puffs": puffs(), "nugget": nugget()}
+    for name, make in (("bay", bay), ("finish", finish), ("field", field)):
         made |= {name + k: im for k, im in pieces(make).items()}
-    del made["field"], made["molasses-lights"]
+    del made["field"]
     for name, im in made.items():
         im.save(os.path.join(OUT, name + ".png"), optimize=True)
         print(name, im.size)

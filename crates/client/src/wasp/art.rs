@@ -383,11 +383,15 @@ impl WaspArt {
         let (sw, sh) = (crate::view::world_w(), crate::view::world_h());
         let near = |x: f32, y: f32| x > -400.0 && y > -400.0 && x < sw + 400.0 && y < sh + 400.0;
         // The tiles of an area that are on the screen, with where they are.
+        // (Clouds reach over their tiles.)
+        let reach = 3.0 * TILE;
         let seen = |tiles: &[(i64, i64)]| -> Vec<((i64, i64), Vec2)> {
             tiles
                 .iter()
                 .map(|&t| (t, Vec2::from(to(t.0 as f32 * TILE, t.1 as f32 * TILE))))
-                .filter(|(_, p)| p.x > -TILE && p.y > -TILE && p.x < sw && p.y < sh)
+                .filter(|(_, p)| {
+                    p.x > -reach && p.y > -reach && p.x < sw + reach && p.y < sh + reach
+                })
                 .collect()
         };
         let time = tick as f32;
@@ -403,7 +407,7 @@ impl WaspArt {
                 ground.field.lay(&f.tiles, t, p, faded(AMBER, 0.5));
             }
         }
-        ground.molasses(&l.molasses, &seen(&l.molasses), tick);
+        ground.molasses(&seen(&l.molasses), tick);
         self.track(l, &to, (sw, sh), tick);
         for t in 0..2 {
             for (at, p) in seen(&l.finish[t]) {
