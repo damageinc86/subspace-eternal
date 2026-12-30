@@ -2436,4 +2436,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Fixed: the queen was thrown backwards or sideways after a dash (she got her old drift back). It ends forward now, easing out.
 - A dash into a wall bounces off softly, along a wall it slides (his wish).
 - Speed upgrade +2.5%, a real mace with a slower swing (picture only), our own sound when a round begins (metal guitar on the note of the original shout, a dive at the end).
-- Round start sound: he likes the metal guitar (in the game), A (sound card) and B (PC speaker); C (Genesis style), D (AdLib), E (Sound Blaster 16, stereo) and F (a DOS game of 1994, real chip emulator: `scripts/make_round_start_opl.py`) sent. **He picks one**; `go(kind)` makes each.
+- Round start sound: **chosen**, the AdLib one like Raptor's time (`scripts/make_round_start_opl.py`).

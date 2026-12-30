@@ -370,5 +370,6 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - The speed upgrade is 2.5% faster: worker 2563 (was 2500), warriors 3383 (was 3300; also their afterburner's top speed).
 - The mace has a spiked steel head on a chain, with tiny electric pixels; at rest it lies on the hull. Its swing is seen for 0.34 seconds instead of 0.2.
   **Only the picture is slower:** the blow kills in the same 0.2 seconds and the same circle, shown by the faint disc.
-- A round begins with `kwgo.wav`, made by us (owner's recipe): a crash cymbal and a metal guitar that holds the note of the original's GOOO GO GO GO (G sharp)
-  in its rhythm, a slight echo after the first; only the last GOOOOO dives on the whammy bar and echoes away. He calls it perfect but for that echo, added since. Tried before: a wah pedal ("honky"), notes that step down (too quick a descent).
+- A round begins with `kwgo.wav`: our own tune and instruments, played by an emulated AdLib chip as in a DOS game of 1994 (`scripts/make_round_start_opl.py`).
+  The guitar holds the note of the original's GOOO GO GO GO (G sharp) in its rhythm, over a chugging bass and synthetic drums; only the last GOOOOO dives and
+  echoes away. He chose it out of eight ("ohhhhh that one is NICE!", 2026-12-30): the taste to aim for with other sounds of our own. Ask before replacing any.

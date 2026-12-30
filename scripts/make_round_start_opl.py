@@ -4,7 +4,9 @@ Sound Blaster (owner, 2026-12-30: "like raptor call of the shadows"): our own
 tune and our own instruments, played by an emulator of the chip itself.
 
     pip install pyopl      (a tool only: nothing of it is in the game)
-    python3 scripts/make_round_start_opl.py <file.wav>
+    python3 scripts/make_round_start_opl.py [file.wav]
+
+Without a name it makes the game's `assets/sounds/kwgo.wav`.
 
 Nine voices of two waves each, bent and faded 140 times a second, as the sound
 libraries of those games did; the echo is a second, softer voice that is late.
@@ -170,4 +172,4 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1] if len(sys.argv) > 1 else "assets/sounds/kwgo.wav")

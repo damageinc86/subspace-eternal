@@ -518,6 +518,8 @@ mod tests {
                 | Sfx::Bong7
                 | Sfx::Bong8
                 | Sfx::Bong24 => 11_025,
+                // Ours, from a chip that sounds as bright as it does.
+                Sfx::KwGo => 44_100,
                 _ => 22_050,
             };
             assert_eq!((pcm.rate, pcm.channels), (rate, 1), "{sfx:?}");
