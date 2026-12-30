@@ -1604,6 +1604,7 @@ impl App {
         let mut up = up.into_iter();
         let comes = |s: &State| matches!(s, State::Connecting | State::Checking);
         let comes = rest.iter().any(|s| comes(&s.1));
+        let typed_up = (told.into_iter().flatten()).any(|s| all.contains(&s.0) && s.1.is_listed());
         for (i, d) in all.iter().enumerate() {
             let state = told.and_then(|l| l.iter().find(|s| s.0 == *d));
             let (mut more, mut then) = (None, None);
@@ -1629,6 +1630,18 @@ impl App {
                         out.push(Line::from(grey(format!(
                             "    in place of {d}, which is away"
                         ))));
+                        continue;
+                    }
+                    // (Another one he typed has it: nothing is missing.)
+                    if typed_up {
+                        out.push(
+                            Line::from(text(format!("  {d:<40} ")))
+                                .and(grey("away"))
+                                .end(button("[Remove]", Hit::RemoveDirectory(i))),
+                        );
+                        out.push(Line::from(grey(
+                            "    It doesn't answer now. Players find your zone in the other list here.",
+                        )));
                         continue;
                     }
                     then = Some(match comes {
@@ -2371,6 +2384,12 @@ mod tests {
             !t.contains("healthy") && t.contains("no other directory"),
             "{t}"
         );
+        // He typed two, and the second one has it.
+        write(&mut a, Field::Directory, "127.0.0.1:29072");
+        until(&mut a, |a| {
+            let t = all_text(a);
+            t.contains("LISTED") && t.contains("in the other list") && !t.contains("not listed")
+        });
         until(&mut a, |_| !two.shown().zones.is_empty());
     }
 
