@@ -116,7 +116,7 @@ pub const DETAILS: [&str; 10] = [
     "Three ways to win a round: kill the enemy's queen three times, fill all your cargo bays, or bring the freighter over your finish line.",
     "Queen: claims upgrade stations by touching them. Ctrl: a deadly dash, up to three in a row, then a short rest. She has 3 lives.",
     "Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it in. Careful: a pod that lands in the enemy's bay counts for them.",
-    "Upgrade stations: once your queen has claimed one, fly in with a pod. The side you fly in is the upgrade you get.",
+    "Upgrade stations: once your queen has claimed one, fly into its middle with a pod. It closes: tap left or right at once for the upgrade on that side.",
     "Laser (a beam as far as the next wall, slow to reload), mace and sword make you a warrior: you fight, but can't carry or dock. Speed and shield leave you a worker: fetch them before the weapon.",
     "Shield: stops 4 hits from the front. It is down while you attack.",
     "Freighter: fly a worker into your team's dock to push it to your finish line. Ctrl lets go.",

@@ -4,7 +4,7 @@ use super::cargo::{Cargo, CargoNews, Place};
 use super::freighter::{Freighter, FreighterNews, HALF_LONG};
 use super::rules::WaspRules;
 use super::scan::{self, Layout, Upgrade};
-use super::station::{station_centre, upgrade, Gear, StationNews, Stations, REFIT};
+use super::station::{station_centre, upgrade, Gear, Inside, StationNews, Stations};
 use super::{alive, has, place, team, tile_of, warrior, PIXEL, QUEEN, WORKER};
 use crate::baseduel::GraphicSlot;
 use crate::turf::{Out, SOUND_GOAL, SOUND_INCONCEIVABLE, SOUND_OHHHH, SOUND_VICTORY_BELL};
@@ -81,9 +81,12 @@ pub struct StationView {
     pub x: i64,
     pub y: i64,
     pub owner: Option<u16>,
+    /// Left and right (or upper and lower).
     pub sides: [Upgrade; 2],
-    /// Who is inside, and thousandths of his refit.
-    pub inside: Option<(u16, u32)>,
+    /// The direction (of 40) from the first side to the second.
+    pub across: u8,
+    /// Who is inside, and how far he is.
+    pub inside: Option<Inside>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,8 +269,8 @@ impl Wasp {
                         y,
                         owner: self.stations.owner[i],
                         sides: [s.sides[0].0, s.sides[1].0],
-                        inside: self.stations.inside[i]
-                            .map(|i| (i.player, (REFIT - i.left) * 1000 / REFIT)),
+                        across: s.across(),
+                        inside: self.stations.inside[i],
                     }
                 })
                 .collect(),
@@ -1139,6 +1142,7 @@ impl Wasp {
             self.release(world, id);
         }
         self.freighter.dock = [None, None];
+        self.stations.inside.fill(None);
         world.weapons.list.clear();
         self.gear.fill(Gear::default());
         for r in &mut self.roles {
@@ -1602,7 +1606,7 @@ mod tests {
         (s.x, s.y) = (h.x, h.y);
         t.type_(3, ".kw claim");
         t.type_(3, ".kw pod");
-        put(&mut t.w, 3, l.stations[0].sides[0].1[4]);
+        put(&mut t.w, 3, tile_of(station_centre(&l.stations[0])));
         t.run(5, &[0]);
         assert!(t.g.freighter.dock[0].is_some() && t.g.stations.inside[0].is_some());
         t.w.kill(1, 0);

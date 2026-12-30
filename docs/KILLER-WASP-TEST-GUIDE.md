@@ -23,7 +23,7 @@ This build is for you alone, in the Game mode builder. The other pilots come nex
 | Press **Ctrl** there | You are let go; nothing is fired |
 | Queen: touch a station | It turns your colour |
 | Queen: **Ctrl** | The deadly dash; hold it: three in a row, then a short rest |
-| Worker with a pod: fly into one half of your station | It closes round you; 2.5 seconds later you have that half's upgrade |
+| Worker with a pod: fly into the middle of your station | It shuts round you. Tap **left** or **right** at once for the power on that side (**Ctrl** settles it); its sign blazes, it opens, and you come out changed |
 
 Three ways to win a round: fill 12 bays, freighter over your line (about 75 seconds of pushing), or kill the enemy queen three times. Three rounds win.
 

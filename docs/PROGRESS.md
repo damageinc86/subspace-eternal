@@ -2408,3 +2408,8 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 
 - All eight built, see section 12 of the design. Three new sounds and the molasses are placeholders made here. Pictures checked in the real program.
 - To ask him: should the laser go through walls? (KQB: no. One line in the mode's file.)
+
+## 2026-12-30, later that morning — Killer Wasp: freighter and station
+
+- He is happy with the first notes; walls stop the laser (settled). On his phone, so he looks at moving previews (GIFs) until he can play.
+- Stations now work like KQB's gates: shut in, a short left or right, the sign blazes, out as the warrior. New pictures for station, freighter, docks.

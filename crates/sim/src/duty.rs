@@ -111,8 +111,9 @@ pub struct Duty {
     pub ready_in: u32,
     /// Ticks the shield is down.
     pub open: u32,
-    /// The fire key was down on the last tick.
+    /// The fire key was down on the last tick, and the keys to turn.
     down: bool,
+    turning: [bool; 2],
 }
 
 /// Where the blade is `age` ticks into a swing: its length in thousandths, and
@@ -148,6 +149,7 @@ impl Duty {
         *self = Duty {
             homes: self.homes,
             down: self.down,
+            turning: self.turning,
             ..Duty::default()
         };
     }
@@ -340,7 +342,18 @@ impl World {
         d.down = input.bullet;
         d.fire = false;
         let (held, slow) = (d.hold.is_some(), d.slow);
+        let turn = [input.left, input.right];
+        let tapped = [0, 1].map(|k| held && turn[k] && !d.turning[k]);
+        d.turning = turn;
         let dashing = matches!(&d.strike, Some(s) if s.kind == StrikeKind::Dash);
+        for right in [false, true] {
+            if tapped[usize::from(right)] && flying {
+                self.events.push(Event::Steer {
+                    player: i as u16,
+                    right,
+                });
+            }
+        }
         if input.bullet && flying {
             self.events.push(Event::Trigger {
                 player: i as u16,
@@ -680,6 +693,33 @@ mod tests {
         let s = &w.players[0].ship;
         assert_eq!((s.x, s.y, s.vx, s.vy), (500 * T, 400 * T, 0, 0));
         assert_eq!(s.direction(), 10);
+    }
+
+    #[test]
+    fn a_held_ship_tells_once_that_it_was_steered() {
+        let mut w = world(&[(0, 512, 512)]);
+        let left = Input {
+            left: true,
+            ..Input::NONE
+        };
+        let steered = |w: &World| {
+            let is = |e: &&Event| matches!(e, Event::Steer { right: false, .. });
+            w.events.iter().filter(is).count()
+        };
+        // Flying free, it just turns.
+        w.step(&[left]);
+        assert_eq!(steered(&w), 0);
+        w.step(&[]);
+        let (x, y) = (w.players[0].ship.x, w.players[0].ship.y);
+        w.duty_mut(0).unwrap().hold = Some(Hold { x, y, direction: 0 });
+        let n: usize = (0..5)
+            .map(|_| {
+                w.step(&[left]);
+                steered(&w)
+            })
+            .sum();
+        assert_eq!(n, 1);
+        assert_eq!(w.players[0].ship.direction(), 0);
     }
 
     #[test]

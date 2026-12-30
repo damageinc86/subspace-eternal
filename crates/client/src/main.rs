@@ -4468,6 +4468,9 @@ fn draw_ship(
     draw_turrets(game, art, effects, p.id, cx, cy);
     // Settings > HUD > Names on ships: "Name(bounty)", "Name(bounty:flags)"
     // while carrying flags, in Continuum's own font (owner, 2026-11-29).
+    if wasp.hides(p.id) {
+        return;
+    }
     let me = game.my_name.as_deref().unwrap_or("You");
     let Some(label) = names.tag(me, p.ship.bounty, p.ship.flags) else {
         return;
@@ -4610,6 +4613,9 @@ fn draw_others(
             let sheet = art.effect(Effect::Flash);
             let f = one_shot_frame(sheet, sim::player::FLASH_TICKS, p.flash_ticks);
             draw_effect(art, effects, Effect::Flash, f, x, y);
+        }
+        if wasp.hides(p.id) {
+            continue;
         }
         let name = game.player_name(p.id);
         if let Some(label) = names.tag(&name, p.ship.bounty, p.ship.flags) {

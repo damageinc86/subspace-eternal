@@ -379,10 +379,9 @@ that it still happens before fixing it.
   fighter, queen) with a Bots section in the Game mode builder; step 3, LAN and internet, arena packs, stats and records (`PROTOCOL` goes up); step 4,
   real pictures and polish. The guitar, the sword clang and the sounds of sword and mace are computed placeholders: files called `kwstart.wav`,
   `kwsword.wav`, `kwmace.wav`, `kwdash.wav`, `kwlaser.wav` and `kwround.wav` in a sound pack replace them.
-- **Q46. Killer Wasp, the laser and walls** (2026-12-30): he wants it "across the entire map". In Killer Queen Black walls stop it, so they do here.
-  `laser through walls = 1` in the mode's file changes that. Which one shall be the usual?
-
 ## Settled
+
+- **Q46** (2026-12-30): **walls stop the laser** in Killer Wasp.
 
 - **Q45** (2026-12-30): a pod lost in a gravity pit. Settled by itself: he wants no gravity pits in Killer Wasp.
 

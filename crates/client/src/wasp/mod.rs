@@ -6,6 +6,7 @@
 mod art;
 mod hud;
 mod roster;
+mod station;
 
 use crate::game::Game;
 use crate::sound::{Sfx, Sounds};
@@ -60,6 +61,11 @@ impl Screen {
             for sfx in news(old, &new, game.me) {
                 sounds.play(sfx);
             }
+            for (a, b) in old.stations.iter().zip(&new.stations) {
+                if let Some(sfx) = station::news(a.inside.as_ref(), b.inside.as_ref()) {
+                    sounds.play_at(sfx, near_point(game, (b.x, b.y)));
+                }
+            }
         }
         self.view = Some(new);
         let mut striking = vec![false; game.world.players.len()];
@@ -90,7 +96,7 @@ impl Screen {
             &self.art,
             game.mode.wasp().and_then(|w| w.layout()),
         ) {
-            a.draw_under(v, l, font, cam, game.tick);
+            a.draw_under(v, l, font, cam, game);
             a.draw_beams(game, cam);
         }
     }
@@ -102,6 +108,14 @@ impl Screen {
             (Some(v), Some(a)) => a.draw_ship(v, game, id, x, y),
             _ => false,
         }
+    }
+
+    /// Whether player `id` is shut in a station: his name isn't shown then.
+    pub fn hides(&self, id: u16) -> bool {
+        let inside = |s: &modes::wasp::game::StationView| s.inside.is_some_and(|i| i.player == id);
+        self.view
+            .as_ref()
+            .is_some_and(|v| v.stations.iter().any(inside))
     }
 
     /// The bar on top, and the window where roles are picked.
@@ -161,8 +175,13 @@ impl Screen {
 /// How loud something at player `i` is (as weapons: nothing beyond a screen
 /// and a half).
 fn near(game: &Game, i: usize) -> f32 {
-    let (a, b) = (game.view_ship(), &game.world.players[i].ship);
-    let d = ((a.x - b.x) as f32).hypot((a.y - b.y) as f32) / 1000.0;
+    let s = &game.world.players[i].ship;
+    near_point(game, (s.x, s.y))
+}
+
+fn near_point(game: &Game, (x, y): (i64, i64)) -> f32 {
+    let a = game.view_ship();
+    let d = ((a.x - x) as f32).hypot((a.y - y) as f32) / 1000.0;
     (1.0 - d / 1200.0).clamp(0.0, 1.0)
 }
 
@@ -195,13 +214,16 @@ fn news(old: &View, new: &View, me: u16) -> Vec<Sfx> {
     let inside = |v: &View| {
         v.stations
             .iter()
-            .any(|s| s.inside.is_some_and(|i| i.0 == me))
+            .find_map(|s| s.inside.filter(|i| i.player == me))
     };
     if mine(new) && !mine(old) {
         out.push(Sfx::Prize);
     }
-    if inside(new) && !inside(old) {
-        out.push(Sfx::Hum);
+    // Left or right: only he needs to hear it.
+    if let (Some(a), Some(b)) = (inside(old), inside(new)) {
+        if a.pick != b.pick {
+            out.push(Sfx::KwPick);
+        }
     }
     let full = |v: &View| v.filled.iter().flatten().filter(|f| **f).count();
     if full(new) > full(old) {

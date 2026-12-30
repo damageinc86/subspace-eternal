@@ -1,14 +1,25 @@
 //! Upgrade stations: a queen claims one by touching it; a worker with a pod
-//! who flies into a side comes out with that side's upgrade.
+//! who flies into its opening is shut in, taps left or right for one of its
+//! two upgrades, and comes out with it (owner, 2026-12-30, after Killer Queen
+//! Black's gates).
 
 use super::cargo::Cargo;
 use super::scan::{Layout, Station, Upgrade};
 use super::{alive, free_worker, has, middle, place, tile_of, warrior, PIXEL, QUEEN, TILE, WORKER};
 use sim::duty::Hold;
+use sim::world::Event;
 use sim::world::World;
 
-/// Ticks inside.
+/// Ticks since he flew in: the lid is shut; what he picked last counts; he
+/// has the upgrade and the lid opens; he is let go.
+pub const SHUT: u32 = 25;
+pub const CHOOSE: u32 = 110;
 pub const REFIT: u32 = 250;
+pub const OUT: u32 = 280;
+/// The opening: this far around the station's middle, in pixels.
+const OPENING: i64 = 22;
+/// How fast he comes out (pixels per 10 seconds).
+const PUSH: i64 = 1600;
 /// What a new shield stops.
 pub const SHIELD: u8 = 4;
 
@@ -19,12 +30,28 @@ pub struct Gear {
     pub speed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Inside {
     pub player: u16,
-    /// The side he flew in.
-    pub side: u8,
-    pub left: u32,
+    /// The side he picked: 0 is left.
+    pub pick: u8,
+    /// Picked for good.
+    pub locked: bool,
+    /// Ticks since he flew in.
+    pub age: u32,
+    /// The way out, across the line between the two sides.
+    pub way: (i64, i64),
+}
+
+impl Inside {
+    /// How far the lid is shut, in thousandths.
+    pub fn shut(&self) -> u32 {
+        if self.age < REFIT {
+            (self.age * 1000 / SHUT).min(1000)
+        } else {
+            OUT.saturating_sub(self.age) * 1000 / (OUT - REFIT)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +84,18 @@ pub fn centre(tiles: &[(i64, i64)]) -> (i64, i64) {
 pub fn station_centre(s: &Station) -> (i64, i64) {
     let (a, b) = (centre(&s.sides[0].1), centre(&s.sides[1].1));
     ((a.0 + b.0) / 2, (a.1 + b.1) / 2)
+}
+
+impl Station {
+    /// The direction from its first side to its second: 10 (right) or 20 (down).
+    pub fn across(&self) -> u8 {
+        let (a, b) = (centre(&self.sides[0].1), centre(&self.sides[1].1));
+        if (b.0 - a.0).abs() >= (b.1 - a.1).abs() {
+            10
+        } else {
+            20
+        }
+    }
 }
 
 /// Whether ship `id` touches a tile of an area.
@@ -116,27 +155,48 @@ impl Stations {
             if let Some(mut inside) = self.inside[i] {
                 let id = inside.player;
                 let p = &world.players[id as usize];
-                if !alive(world, id) || p.kind != WORKER || p.spectating {
+                let done = inside.age >= REFIT;
+                if !alive(world, id) || (p.kind != WORKER && !done) || p.spectating {
                     // Killed in there: the pod is lost.
                     if p.is_dead() {
                         cargo.take(id);
                     }
                     self.inside[i] = None;
-                } else if self.owner[i] != Some(p.frequency) {
-                    self.leave(world, id, i, s, inside.side);
+                } else if self.owner[i] != Some(p.frequency) && !done {
+                    self.leave(world, i, inside);
                     out.push(StationNews::PutOut(id));
                 } else {
-                    inside.left -= 1;
+                    inside.age += 1;
+                    if !inside.locked {
+                        for e in &world.events {
+                            match *e {
+                                Event::Steer { player, right } if player == id => {
+                                    let side = usize::from(right);
+                                    if !has_it(world, id, s.sides[side].0, gear) {
+                                        inside.pick = side as u8;
+                                    }
+                                }
+                                // The fire key settles it at once.
+                                Event::Trigger {
+                                    player,
+                                    pressed: true,
+                                } if player == id => inside.locked = true,
+                                _ => {}
+                            }
+                        }
+                        inside.locked |= inside.age >= CHOOSE;
+                    }
                     self.inside[i] = Some(inside);
-                    if inside.left == 0 {
+                    if inside.age == REFIT {
                         cargo.take(id);
-                        let u = s.sides[inside.side as usize].0;
-                        self.leave(world, id, i, s, 1 - inside.side);
+                        let u = s.sides[inside.pick as usize].0;
                         upgrade(world, id, u, &mut gear[id as usize]);
                         out.push(StationNews::Upgraded {
                             player: id,
                             upgrade: u,
                         });
+                    } else if inside.age >= OUT {
+                        self.leave(world, i, inside);
                     }
                 }
             }
@@ -154,31 +214,35 @@ impl Stations {
                 {
                     continue;
                 }
-                let t = tile_of(place(world, id));
-                let Some(side) = s.sides.iter().position(|(_, tiles)| has(tiles, t)) else {
-                    continue;
-                };
-                let has_it = match s.sides[side].0 {
-                    Upgrade::Speed => gear[id as usize].speed,
-                    Upgrade::Shield => world.duty(id).is_some_and(|d| d.shield > 0),
-                    _ => false,
-                };
-                if has_it {
+                let (at, (x, y)) = (place(world, id), station_centre(s));
+                let off = (at.0 - x, at.1 - y);
+                if off.0.pow(2) + off.1.pow(2) > (OPENING * PIXEL).pow(2) {
                     continue;
                 }
-                let (a, b) = (centre(&s.sides[side].1), centre(&s.sides[1 - side].1));
-                let (x, y) = station_centre(s);
+                // Until he taps: the side he is nearer to; never what he has.
+                let (a, b) = (centre(&s.sides[0].1), centre(&s.sides[1].1));
+                let across = (b.0 - a.0, b.1 - a.1);
+                let near = usize::from(off.0 * across.0.signum() + off.1 * across.1.signum() > 0);
+                let Some(pick) = [near, 1 - near]
+                    .into_iter()
+                    .find(|&k| !has_it(world, id, s.sides[k].0, gear))
+                else {
+                    continue;
+                };
+                let way = way_out(world, (x, y), across, off);
                 if let Some(d) = world.duty_mut(id) {
                     d.hold = Some(Hold {
                         x,
                         y,
-                        direction: super::track::direction_of(b.0 - a.0, b.1 - a.1),
+                        direction: super::track::direction_of(way.0, way.1),
                     });
                 }
                 self.inside[i] = Some(Inside {
                     player: id,
-                    side: side as u8,
-                    left: REFIT,
+                    pick: pick as u8,
+                    locked: false,
+                    age: 0,
+                    way,
                 });
                 out.push(StationNews::Entered {
                     station: i,
@@ -190,44 +254,46 @@ impl Stations {
         out
     }
 
-    /// Player `id` comes out beside side `side`, as near as there is room.
-    fn leave(&mut self, world: &mut World, id: u16, i: usize, s: &Station, side: u8) {
+    /// Whoever is inside comes out of the opening.
+    fn leave(&mut self, world: &mut World, i: usize, inside: Inside) {
         self.inside[i] = None;
-        self.out.push((id, i));
-        let (cx, cy) = station_centre(s);
-        let (x, y) = centre(&s.sides[side as usize].1);
-        let (dx, dy) = ((x - cx).signum(), (y - cy).signum());
-        let room = |x: i64, y: i64| {
-            let (tx, ty) = tile_of((x, y));
-            !(-1..=1).any(|a| (-1..=1).any(|b| world.map.is_solid(tx + a, ty + b)))
-        };
-        let mut at = (cx, cy);
-        for k in 0..12 {
-            let (px, py) = (cx + dx * k * TILE, cy + dy * k * TILE);
-            if !room(px, py) {
-                break;
-            }
-            at = (px, py);
-            // Two tiles past the station's edge.
-            let t = tile_of(at);
-            let near = (-2..=2).any(|a| {
-                (-2..=2).any(|b| {
-                    s.sides
-                        .iter()
-                        .any(|(_, tiles)| has(tiles, (t.0 + a, t.1 + b)))
-                })
-            });
-            if !near {
-                break;
-            }
-        }
-        if let Some(d) = world.duty_mut(id) {
+        self.out.push((inside.player, i));
+        if let Some(d) = world.duty_mut(inside.player) {
             d.hold = None;
         }
-        let ship = &mut world.players[id as usize].ship;
-        (ship.x, ship.y) = at;
-        // A gentle push out.
-        (ship.vx, ship.vy) = (dx * 800, dy * 800);
+        let ship = &mut world.players[inside.player as usize].ship;
+        (ship.vx, ship.vy) = (inside.way.0 * PUSH, inside.way.1 * PUSH);
+    }
+}
+
+/// Whether player `id` has upgrade `u` already.
+fn has_it(world: &World, id: u16, u: Upgrade, gear: &[Gear]) -> bool {
+    match u {
+        Upgrade::Speed => gear[id as usize].speed,
+        Upgrade::Shield => world.duty(id).is_some_and(|d| d.shield > 0),
+        _ => false,
+    }
+}
+
+/// The way out of a station at (`x`, `y`) whose sides lie `across`: straight
+/// on, through the other end of the chamber; back if a wall is there.
+fn way_out(world: &World, (x, y): (i64, i64), across: (i64, i64), off: (i64, i64)) -> (i64, i64) {
+    let way = if across.0.abs() >= across.1.abs() {
+        (0, if off.1 > 0 { -1 } else { 1 })
+    } else {
+        (if off.0 > 0 { -1 } else { 1 }, 0)
+    };
+    let open = |(dx, dy): (i64, i64)| {
+        (1..=3).all(|k| {
+            let t = tile_of((x + dx * k * TILE, y + dy * k * TILE));
+            !world.map.is_solid(t.0, t.1)
+        })
+    };
+    let back = (-way.0, -way.1);
+    if !open(way) && open(back) {
+        back
+    } else {
+        way
     }
 }
 
@@ -301,10 +367,28 @@ mod tests {
             }
             out
         }
-        /// Fly player `id` into side `side` of station `i`.
+        /// Fly player `id` into station `i`, a little to side `side`.
         fn enter(&mut self, id: u16, i: usize, side: usize) {
-            let t = self.l.stations[i].sides[side].1[4];
-            put(&mut self.w, id, t);
+            let (x, y) = station_centre(&self.l.stations[i]);
+            let s = &mut self.w.players[id as usize].ship;
+            s.x = x + if side == 0 { -4 } else { 4 } * PIXEL;
+            (s.y, s.vx, s.vy) = (y - 6 * PIXEL, 0, 0);
+        }
+        /// One tick in which player 0 taps a key.
+        fn tap(&mut self, left: bool, right: bool, bullet: bool) -> Vec<StationNews> {
+            let mut out = Vec::new();
+            for down in [true, false] {
+                let i = sim::ship::Input {
+                    left: left && down,
+                    right: right && down,
+                    bullet: bullet && down,
+                    ..sim::ship::Input::NONE
+                };
+                self.w.step(&[i]);
+                out.extend(self.s.tick(&mut self.w, &self.l, &mut self.c, &mut self.g));
+                self.c.tick(&mut self.w, &self.l);
+            }
+            out
         }
         fn kind(&self, id: u16) -> ShipKind {
             self.w.players[id as usize].kind
@@ -362,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn the_side_entered_decides() {
+    fn he_is_shut_in_changed_and_let_out_ahead() {
         for (side, kind) in [(0, ShipKind::Lancaster), (1, ShipKind::Javelin)] {
             let mut t = begin();
             t.enter(0, 0, side);
@@ -373,18 +457,70 @@ mod tests {
                     player: 0
                 }]
             );
+            assert_eq!(t.s.inside[0].unwrap().shut(), 0);
+            // Nothing tapped: the side he was nearer to.
             assert!(t.run(249).is_empty());
+            assert_eq!(t.s.inside[0].unwrap().shut(), 1000);
             assert_eq!(t.kind(0), WORKER);
             assert_eq!(t.run(1).len(), 1);
             assert_eq!(t.kind(0), kind);
             assert_eq!(t.c.pods[0].place, Place::Used(0));
-            assert!(alive(&t.w, 0));
-            // Out on the far side, and not taken again.
-            let x = place(&t.w, 0).0 / TILE;
-            assert!(if side == 0 { x > 64 } else { x < 57 }, "{x}");
+            // Still held while the lid opens.
+            t.run(29);
+            assert!(t.w.duty(0).unwrap().hold.is_some());
+            t.run(1);
             assert!(t.w.duty(0).unwrap().hold.is_none());
+            assert_eq!(t.s.inside[0], None);
+            // He came from above: out below, and not taken again.
             assert!(t.run(300).is_empty());
+            assert!(place(&t.w, 0).1 / TILE > 24);
+            assert!(alive(&t.w, 0));
         }
+    }
+
+    #[test]
+    fn a_tap_picks_until_the_time_is_up_or_he_settles_it() {
+        // Left by default, a tap to the right.
+        let mut t = begin();
+        t.enter(0, 0, 0);
+        t.run(10);
+        t.tap(false, true, false);
+        assert_eq!(t.s.inside[0].unwrap().pick, 1);
+        t.tap(true, false, false);
+        assert_eq!(t.s.inside[0].unwrap().pick, 0);
+        t.tap(false, true, false);
+        // Too late.
+        t.run(100);
+        t.tap(true, false, false);
+        t.run(150);
+        assert_eq!(t.kind(0), ShipKind::Javelin);
+        // The fire key ends the choice early, and throws nothing.
+        let mut t = begin();
+        t.enter(0, 0, 0);
+        t.run(10);
+        t.tap(false, false, true);
+        t.tap(false, true, false);
+        let inside = t.s.inside[0].unwrap();
+        assert_eq!((inside.pick, inside.locked), (0, true));
+        assert_eq!(t.c.carried_by(0), Some(0));
+    }
+
+    #[test]
+    fn beside_the_opening_nothing_happens() {
+        let mut t = begin();
+        let at = t.l.stations[0].sides[0].1[0];
+        put(&mut t.w, 0, at);
+        assert!(t.run(5).is_empty());
+    }
+
+    #[test]
+    fn a_wall_ahead_sends_him_back_out() {
+        let mut t = begin();
+        let (x, y) = tile_of(station_centre(&t.l.stations[0]));
+        t.w.map.set(x, y + 3, 1);
+        t.enter(0, 0, 0);
+        t.run(400);
+        assert!(place(&t.w, 0).1 / TILE < y);
     }
 
     #[test]
@@ -396,7 +532,7 @@ mod tests {
         assert_eq!(t.run(2).len(), 1);
         assert_eq!(t.s.inside[0].unwrap().player, 0);
         // Then the next.
-        let news = t.run(250);
+        let news = t.run(290);
         assert!(news.contains(&StationNews::Entered {
             station: 0,
             player: 3
@@ -433,21 +569,28 @@ mod tests {
         t.s.owner = vec![Some(0); 3];
         let slow = t.w.players[0].ship.speed;
         t.enter(0, 1, 0);
-        t.run(251);
+        t.run(281);
         assert_eq!((t.kind(0), t.g[0].speed), (WORKER, true));
         assert!(t.w.players[0].ship.speed > slow);
-        // A second one of the same is refused, and he keeps the pod.
+        // With another pod he gets what he doesn't have, whatever he taps.
         t.c.pods[1].place = Place::Carried(0);
         put(&mut t.w, 0, (50, 100));
         t.run(1);
         t.enter(0, 1, 0);
-        assert!(t.run(5).is_empty());
-        t.enter(0, 1, 1);
-        t.run(251);
+        t.run(5);
+        assert_eq!(t.s.inside[1].unwrap().pick, 1);
+        t.tap(true, false, false);
+        assert_eq!(t.s.inside[1].unwrap().pick, 1);
+        t.run(275);
         assert_eq!(t.w.duty(0).unwrap().shield, 4);
+        // With both, the station leaves him alone.
         t.c.pods[2].place = Place::Carried(0);
+        put(&mut t.w, 0, (50, 100));
+        t.run(1);
+        t.enter(0, 1, 0);
+        assert!(t.run(5).is_empty());
         t.enter(0, 2, 0);
-        t.run(251);
+        t.run(281);
         assert_eq!(t.kind(0), ShipKind::Warbird);
         assert_eq!(t.w.duty(0).unwrap().shield, 4);
         let (p, s) = (&t.w.players[0], &t.w.ships[ShipKind::Warbird.index()]);

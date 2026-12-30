@@ -80,6 +80,9 @@ pub enum Sfx {
     KwDash,
     KwLaser,
     KwRound,
+    KwGate,
+    KwPick,
+    KwForge,
     Mine1,
     Mine2,
     Mine3,
@@ -191,6 +194,9 @@ sounds! {
     KwDash => "kwdash.wav",
     KwLaser => "kwlaser.wav",
     KwRound => "kwround.wav",
+    KwGate => "kwgate.wav",
+    KwPick => "kwpick.wav",
+    KwForge => "kwforge.wav",
     Mine1 => "mine1.wa2",
     Mine2 => "mine2.wa2",
     Mine3 => "mine3.wa2",
@@ -498,7 +504,7 @@ mod tests {
 
     #[test]
     fn every_original_sound_decodes() {
-        assert_eq!(Sfx::ALL.len(), 82);
+        assert_eq!(Sfx::ALL.len(), 85);
         for &sfx in Sfx::ALL {
             let pcm = decode_wav(sfx.built_in()).unwrap_or_else(|| panic!("{sfx:?}"));
             // All 22 050 Hz mono, except a few chat "bongs" at 11 025 Hz.

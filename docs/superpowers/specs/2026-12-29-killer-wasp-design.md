@@ -101,8 +101,10 @@ Armour is only for looks: a warrior dies from one hit like everybody else [call]
 
 - A station works for a team only **after its queen claimed it** by touching it [owner].
   The enemy queen can flip it. An unclaimed one works for nobody [owner; KQB lets both use it].
-- Each station has two sides with a different upgrade on each. **The side you fly in
-  is your choice** [owner]. No menu.
+- Each station has a chamber that is open above and below, and an upgrade on each side of it [owner, 2026-12-30, as KQB's gates]. A worker with a pod
+  flies into the opening; the lid shuts round him (0.25 s); until 1.1 s after he flew in a tap left or right picks the side (Ctrl settles it at once;
+  nothing tapped: the side he was nearer to); the chosen upgrade's sign blazes and its power flows into the chamber; at 2.5 s he has it, the lid opens
+  and he comes out ahead. What he has already can't be picked.
 - It costs the pod you carry [KQB]. Without one, or if the station isn't yours, you just
   fly over it.
 - It envelops you for 2.5 seconds [KQB], then you come out on the far side, changed.
@@ -301,3 +303,9 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - The laser is a beam that kills everybody on its way, as far as the next wall, 4 seconds to reload (2.8 with speed), as in KQB, where walls stop it
   too. `laser through walls = 1` in the mode's file lets it cross the whole map.
 - "Go go go" only when a round begins. A round that is won has its own sound (`kwround`); the match keeps the victory bell.
+
+## 13. Pictures of freighter and station (2026-12-30)
+
+- Our own placeholders, made by `scripts/make_wasp_art.py`: reliefs of metal lit from the top left. The game adds what moves: the team's colour on
+  everything that glows, engines and running lights in the direction of the push, coils that glow red, the lid, the stream of power, the flash.
+- Previews: `docs/mockups/killer-wasp-upgrade-station.gif`, `killer-wasp-freighter.gif`.

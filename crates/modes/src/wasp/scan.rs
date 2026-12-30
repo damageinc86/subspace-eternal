@@ -242,7 +242,11 @@ pub fn scan(map: &TileMap) -> Scan {
     }
     let mut whole = Vec::new();
     for (number, mut sides) in stations {
-        sides.sort_by_key(|s| s.0);
+        // Left (or, one above the other, upper) side first.
+        sides.sort_by_key(|(u, t)| {
+            let (x, y) = super::station::centre(t);
+            (x, y, *u)
+        });
         match <[(Upgrade, Tiles); 2]>::try_from(sides) {
             Ok(sides) => whole.push(Station { number, sides }),
             Err(s) if s.len() == 1 => out.problems.push(format!(

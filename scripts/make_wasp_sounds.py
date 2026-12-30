@@ -2,7 +2,8 @@
 """Makes Killer Wasp's own sounds (original, computed here; no samples):
 kwstart.wav (a heavy guitar riff that ends in a sword clang), kwsword.wav (a
 laser sword's swing), kwmace.wav (the mace swung round), kwdash.wav (the queen's
-dash: a quiet slash), kwlaser.wav (the laser) and kwround.wav (a round is won).
+dash: a quiet slash), kwlaser.wav (the laser), kwround.wav (a round is won), kwgate.wav (a station
+shuts and works), kwpick.wav (left or right) and kwforge.wav (the upgrade is done).
 
     python3 scripts/make_wasp_sounds.py
 """
@@ -188,6 +189,35 @@ def won():
     save("kwround.wav", out)
 
 
+
+def gate():
+    """The lid falls shut, then a hum that climbs until the upgrade is done."""
+    t = np.arange(int(RATE * 2.5)) / RATE
+    clunk = np.sin(2 * np.pi * 70 * t) * np.exp(-((t - 0.25) % 9) * 22) * (t > 0.25)
+    clunk += 0.4 * low(rng.normal(size=len(t)), 1800) * np.exp(-np.abs(t - 0.25) * 60)
+    slide = low(high(rng.normal(size=len(t)), 700), 2600) * (t < 0.25) * t * 3
+    hz = 60 + 26 * t + 34 * np.clip(t - 1.1, 0, 2) ** 2
+    phase = 2 * np.pi * np.cumsum(hz) / RATE
+    hum = sum(np.sin(phase * k + k) / k for k in (1, 2, 3, 4, 6))
+    hum *= np.clip((t - 0.3) / 0.5, 0, 1) * (0.35 + 0.65 * np.clip((t - 1.1) / 1.4, 0, 1))
+    hum *= 1 + 0.35 * np.sin(2 * np.pi * (4 + 5 * t) * t)
+    save("kwgate.wav", 1.3 * clunk + slide + 0.45 * hum, 0.6)
+
+
+def pick():
+    t = np.arange(int(RATE * 0.09)) / RATE
+    save("kwpick.wav", np.sin(2 * np.pi * (900 + 2600 * t) * t) * np.exp(-t * 38), 0.4)
+
+
+def forge():
+    """A flash, a bright ring, and the hiss of the lid."""
+    t = np.arange(int(RATE * 0.9)) / RATE
+    ring = sum(np.sin(2 * np.pi * hz * t) * np.exp(-t * d) for hz, d in ((523, 5), (784, 5.5), (1047, 6), (1568, 8)))
+    burst = low(rng.normal(size=len(t)), 5000) * np.exp(-t * 18)
+    hiss = high(rng.normal(size=len(t)), 3000) * np.exp(-(((t - 0.25) / 0.13) ** 2))
+    save("kwforge.wav", ring + 1.4 * burst + 0.6 * hiss, 0.7)
+
+
 if __name__ == "__main__":
     start()
     sword()
@@ -195,3 +225,6 @@ if __name__ == "__main__":
     dash()
     laser()
     won()
+    gate()
+    pick()
+    forge()

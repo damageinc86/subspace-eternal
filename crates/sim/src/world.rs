@@ -170,6 +170,11 @@ pub enum Event {
         player: u16,
         pressed: bool,
     },
+    /// A ship on duty that is held was steered left or right (since this tick).
+    Steer {
+        player: u16,
+        right: bool,
+    },
     /// A strike of `by` killed `player`.
     Struck {
         player: u16,
