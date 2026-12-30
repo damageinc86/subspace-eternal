@@ -1103,6 +1103,9 @@ impl World {
                 sh.rockets -= 1;
                 sh.rocket_ticks = w.rocket_time as u32;
                 self.events.push(Event::RocketStarted { player: i as u16 });
+                if self.role == Role::Member {
+                    self.sent.push(Sent::Rocket { player: i as u16 });
+                }
             }
         }
 
@@ -1115,6 +1118,9 @@ impl World {
             cd_item = cd_item.max(60);
             cd_bullet = cd_bullet.max(60);
             self.events.push(Event::PortalPlaced { player: i as u16 });
+            if self.role == Role::Member {
+                self.sent.push(Sent::Portal { player: i as u16 });
+            }
         }
 
         if input.warp && self.warp_off {

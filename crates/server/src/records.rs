@@ -100,6 +100,24 @@ numbers! {
     NeutralDrops = "neutral-drops",
     FlagKills = "flag-kills",
     FlagDeaths = "flag-deaths",
+    KingRounds = "king-rounds",
+    KingWon = "king-won",
+    KingLost = "king-lost",
+    KingPoints = "king-points",
+    CrownsBack = "crowns-back",
+    CrownsDied = "crowns-died",
+    CrownsExpired = "crowns-expired",
+    CrownsLeft = "crowns-left",
+    CrownKills = "crown-kills",
+    CrownKillsBots = "crown-kills-bots",
+    CrownedKills = "crowned-kills",
+    CrownTime = "crown-time",
+    Reign = "reign",
+    Greens = "greens",
+    Bricks = "bricks",
+    Rockets = "rockets",
+    Decoys = "decoys",
+    Portals = "portals",
 }
 
 const COUNT: usize = ALL.len();
@@ -126,13 +144,17 @@ impl Stats {
         self.0[n as usize]
     }
 
-    /// `n` more; a best streak only grows to it.
+    /// `n` more; a best streak or longest reign only grows to it.
     pub fn add(&mut self, which: Number, n: u64) {
         let v = &mut self.0[which as usize];
         *v = match which {
-            Number::Streak => (*v).max(n),
+            Number::Streak | Number::Reign => (*v).max(n),
             _ => v.saturating_add(n),
         };
+    }
+
+    pub fn clear(&mut self, which: Number) {
+        self.0[which as usize] = 0;
     }
 
     pub fn merge(&mut self, other: &Stats) {
@@ -255,6 +277,23 @@ impl Stats {
             ("flag games won", n(GamesWon)),
             ("flag games lost", n(GamesLost)),
             ("turf flags tagged", n(FlagsClaimed)),
+            ("king rounds played", n(KingRounds)),
+            ("king rounds won", n(KingWon)),
+            ("king points", n(KingPoints)),
+            ("crowns earned back", n(CrownsBack)),
+            ("crowns lost by dying", n(CrownsDied)),
+            ("crowns lost by time", n(CrownsExpired)),
+            ("crowns lost by leaving", n(CrownsLeft)),
+            ("crown kills", n(CrownKills)),
+            ("crown kills on bots", n(CrownKillsBots)),
+            ("kills with a crown", n(CrownedKills)),
+            ("crown time", n(CrownTime) / 100),
+            ("longest crown time", n(Reign) / 100),
+            ("greens", n(Greens)),
+            ("bricks", n(Bricks)),
+            ("rockets", n(Rockets)),
+            ("decoys", n(Decoys)),
+            ("portals", n(Portals)),
         ];
         (all.iter().filter(|(_, n)| *n > 0))
             .map(|(name, n)| format!("  {name}: {n}"))
@@ -358,13 +397,27 @@ pub struct Head {
     pub arena_name: String,
     /// The zone as it was: a short fingerprint of its files.
     pub version: String,
-    /// "Base Duel", "Turf round", "Flag game", "Visit".
+    /// "Base Duel", "Turf round", "Flag game", [`KING`], "Visit".
     pub kind: String,
     /// "Freq 0 won 5 - 3".
     pub result: String,
     pub people: u32,
     /// Not part of what is signed: found by checking.
     pub mark: Mark,
+}
+
+/// The kind of a round of King of the Hill that is a match of its own.
+pub const KING: &str = "King round";
+
+/// The result of such a round.
+pub fn kings(names: &[String]) -> String {
+    match names {
+        [one] => format!("{one} is king"),
+        [some @ .., last] if some.len() < 3 => {
+            format!("{} and {last} share the crown", some.join(", "))
+        }
+        all => format!("{} pilots share the crown", all.len()),
+    }
 }
 
 /// On one line, between tabs.

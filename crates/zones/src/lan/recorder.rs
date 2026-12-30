@@ -3,10 +3,12 @@
 //! from kills on people. Bots stand in a match's table, but have no record.
 
 use crate::game::Game;
+use modes::king::Cause;
 use modes::{ModeKind, Out};
 use net::player::Id;
 use server::arena::News;
 use server::chain::{Deed, Party, What};
+use server::records::{kings, KING};
 use server::records::{Entrant, Head, Match, Number, Period, Record, Stats};
 use sim::weapon::Class;
 use sim::world::Event;
@@ -41,6 +43,9 @@ struct Who {
     points: (i64, i64),
     flags: u64,
     flying: (usize, u16, bool),
+    /// Has a crown, for so many ticks now.
+    crown: bool,
+    reign: u32,
 }
 
 /// What is being played.
@@ -83,6 +88,7 @@ fn kind_of(game: &Game) -> (&'static str, bool) {
     match game.mode_info.kind {
         ModeKind::BaseDuel(_) => ("Base Duel", false),
         ModeKind::Turf(_) => ("Turf round", false),
+        ModeKind::King => (KING, false),
         _ if !game.world.flags_off && f.max_flags > 0 && (0..=1).contains(&f.flag_mode) => {
             ("Flag game", true)
         }
@@ -122,6 +128,8 @@ impl Recorder {
             points: (0, 0),
             flags: 0,
             flying: (0, 0, false),
+            crown: false,
+            reign: 0,
         }
     }
 
@@ -182,12 +190,14 @@ impl Recorder {
         // (ASSS: flags of one who leaves are neutral drops.)
         let flags = self.get(id).map_or(0, |w| w.flags);
         self.add(id, Number::NeutralDrops, flags);
+        let crown = self.get(id).is_some_and(|w| w.crown);
+        self.add(id, Number::CrownsLeft, crown.into());
         if let Some((k, s)) = self.get(id).and_then(|w| Some((w.key?, w.game.clone()))) {
             self.away.insert(k, s);
         }
         self.put(id, None);
         let anybody = self.who.iter().flatten().any(|w| !w.bot);
-        let goes_on = |o: &Open| matches!(o.kind, "Base Duel" | "Turf round");
+        let goes_on = |o: &Open| matches!(o.kind, "Base Duel" | "Turf round" | KING);
         if !anybody && !self.open.as_ref().is_none_or(goes_on) {
             self.close("not finished");
         }
@@ -306,6 +316,11 @@ impl Recorder {
         }
     }
 
+    /// He used or took one of these on his own computer.
+    pub fn used(&mut self, id: u16, what: Number) {
+        self.add(id, what, 1);
+    }
+
     /// Hits player `id` took.
     pub fn hurt(&mut self, id: u16, by: u16, weapon: Class, hits: u64, amount: u64) {
         self.add(id, Number::Taken, amount);
@@ -346,6 +361,15 @@ impl Recorder {
             return;
         }
         let (dead_bot, by_bot) = (bot(self, player), bot(self, killer));
+        if let Some(k) = game.mode.king() {
+            let of = if dead_bot {
+                Number::CrownKillsBots
+            } else {
+                Number::CrownKills
+            };
+            self.add(killer, of, k.had_crown(player).into());
+            self.add(killer, Number::CrownedKills, k.had_crown(killer).into());
+        }
         self.add(
             player,
             if by_bot {
@@ -416,11 +440,19 @@ impl Recorder {
                 match kind {
                     sim::weapon::WeaponKind::Repel => self.add(player, Number::Repels, 1),
                     sim::weapon::WeaponKind::Burst { .. } => self.add(player, Number::Bursts, 1),
+                    sim::weapon::WeaponKind::Decoy { .. } => self.add(player, Number::Decoys, 1),
                     _ => {}
                 }
                 if let Some(c) = Class::of(&kind) {
                     self.add(player, Number::ShotsBullet.row(c as usize), 1);
                 }
+            }
+            // (Of people these three come by themselves: `used`.)
+            Event::PrizeTaken { player, .. } => self.add(player, Number::Greens, 1),
+            Event::RocketStarted { player } => self.add(player, Number::Rockets, 1),
+            Event::PortalPlaced { player } => self.add(player, Number::Portals, 1),
+            Event::BricksDropped { player, count } => {
+                self.add(player, Number::Bricks, (count > 0).into())
             }
             Event::Attached { player, carrier } => {
                 self.add(player, Number::Rides, 1);
@@ -519,7 +551,93 @@ impl Recorder {
                 });
                 self.add(*player, Number::Tags, 1)
             }
+            (Out::CrownsGiven { pilots }, _) => {
+                // A match of its own, unless another is being played.
+                if matches!(kind_of(game).0, KING | "Visit") {
+                    self.close("not finished");
+                    self.begin(KING);
+                }
+                for &id in pilots {
+                    self.add(id, Number::KingRounds, 1);
+                    if let Some(Some(w)) = self.who.get_mut(id as usize) {
+                        w.reign = 0;
+                    }
+                }
+            }
+            (&Out::Crown { player, on, cause }, _) => self.crown(game, player, on, cause),
+            (Out::KingWon { winners, points }, _) => {
+                for p in (game.world.players.iter()).filter(|p| !p.left && !p.spectating) {
+                    let won = winners.contains(&p.id);
+                    self.add(
+                        p.id,
+                        if won {
+                            Number::KingWon
+                        } else {
+                            Number::KingLost
+                        },
+                        1,
+                    );
+                    let points = if won { *points } else { 0 };
+                    self.add(p.id, Number::KingPoints, points.max(0) as u64);
+                }
+                let names = winners.iter().filter_map(|&i| self.get(i));
+                let names: Vec<String> = names.map(|w| w.name.clone()).collect();
+                let result = kings(&names);
+                if self.king_round() {
+                    // (The points come after the table is closed otherwise.)
+                    self.points(game);
+                    self.close(&result);
+                    self.ended = true;
+                } else {
+                    self.tell(What::Told(result));
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn king_round(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.kind == KING)
+    }
+
+    /// A crown came or went during a round.
+    fn crown(&mut self, game: &Game, id: u16, on: bool, cause: Cause) {
+        let number = match cause {
+            Cause::Recovered if on => {
+                if let Some(Some(w)) = self.who.get_mut(id as usize) {
+                    w.reign = 0;
+                }
+                Number::CrownsBack
+            }
+            Cause::Deaths => Number::CrownsDied,
+            Cause::Expired => Number::CrownsExpired,
+            // (`?resetkoth` takes them too; and who left the arena was
+            // counted then, somebody else may have his number.)
+            Cause::Left => {
+                let out = (game.world.players.get(id as usize)).is_some_and(|p| p.spectating);
+                if !out || !self.get(id).is_some_and(|w| w.crown) {
+                    return;
+                }
+                Number::CrownsLeft
+            }
+            _ => return,
+        };
+        self.add(id, number, 1);
+    }
+
+    /// Points got since this was last looked at.
+    fn points(&mut self, game: &Game) {
+        for p in game.world.players.iter().filter(|p| !p.left) {
+            let Some(Some(w)) = self.who.get_mut(p.id as usize) else {
+                continue;
+            };
+            let (was, now) = (w.points, (p.points, p.kill_points));
+            w.points = now;
+            // (Points can only be lost by a reset.)
+            let more = |a: i64, b: i64| a.saturating_sub(b).max(0) as u64;
+            let flag = |s: (i64, i64)| s.0.saturating_sub(s.1);
+            self.add(p.id, Number::KillPoints, more(now.1, was.1));
+            self.add(p.id, Number::FlagPoints, more(flag(now), flag(was)));
         }
     }
 
@@ -594,21 +712,21 @@ impl Recorder {
             let Some(Some(w)) = self.who.get_mut(p.id as usize) else {
                 continue;
             };
-            let (was, now) = (w.points, (p.points, p.kill_points));
-            w.points = now;
             w.flags = p.ship.flags.into();
             w.flying = (p.kind.index(), p.frequency, p.spectating);
-            // (Points can only be lost by a reset.)
-            let more = |a: i64, b: i64| a.saturating_sub(b).max(0) as u64;
-            let flag = |s: (i64, i64)| s.0.saturating_sub(s.1);
-            self.add(p.id, Number::KillPoints, more(now.1, was.1));
-            self.add(p.id, Number::FlagPoints, more(flag(now), flag(was)));
+            w.crown = game.mode.has_crown(p.id);
+            w.reign = if w.crown { w.reign + 1 } else { 0 };
         }
+        self.points(game);
         // (Only now: a bot that was killed and taken out was still a bot.)
         for p in game.world.players.iter().filter(|p| p.left) {
             if self.get(p.id).is_some_and(|w| w.bot) {
                 self.put(p.id, None);
             }
+        }
+        if self.king_round() && !game.mode.king().is_some_and(|k| k.playing()) {
+            // Everybody left, or crowns were switched off.
+            self.close("not finished");
         }
         if std::mem::take(&mut self.ended) {
             self.game_over();
@@ -634,6 +752,10 @@ impl Recorder {
             self.add(id, Number::TimeShip1.row(p.kind.index()), t);
             if p.ship.flags > 0 {
                 self.add(id, Number::FlagTime, t);
+            }
+            if let Some(reign) = self.get(id).filter(|w| w.crown).map(|w| w.reign) {
+                self.add(id, Number::CrownTime, t);
+                self.add(id, Number::Reign, reign.into());
             }
             if let Some(l) = self.line(id) {
                 l.team = p.frequency;

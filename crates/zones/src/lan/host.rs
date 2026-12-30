@@ -17,9 +17,9 @@ use bots::set::BotSet;
 use bots::zero::commands::{ChatType, DEFAULT_SECURITY_LEVEL, OPERATOR_LEVEL};
 use modes::duel::Show;
 use modes::turf::View;
-use net::msg::{BotAsk, BotRights, ChatKind, Flying, Position, ToClient, ToServer, MOST};
+use net::msg::{BotAsk, BotRights, ChatKind, Flying, Item, Position, ToClient, ToServer, MOST};
 use server::arena::{Arena, BotOrder, BotsNow, Out, To};
-use server::records::{Period, Stats};
+use server::records::{Number, Period, Stats};
 use sim::flaggame::FlagState;
 use sim::player::Score;
 use sim::remote::Sent;
@@ -433,6 +433,8 @@ impl Host {
                 // Only players' computers say these.
                 Sent::Picked { .. }
                 | Sent::Brick { .. }
+                | Sent::Rocket { .. }
+                | Sent::Portal { .. }
                 | Sent::DropRider { .. }
                 | Sent::Hurt { .. } => {}
             }
@@ -988,6 +990,16 @@ impl Arena for Host {
                 let list = &mut w.greens.list;
                 if let Some(i) = list.iter().position(|g| (g.px, g.py) == at) {
                     list.remove(i);
+                    self.recorder.used(id, Number::Greens);
+                }
+            }
+            ToServer::Used(item) => {
+                if up {
+                    let what = match item {
+                        Item::Rocket => Number::Rockets,
+                        Item::Portal => Number::Portals,
+                    };
+                    self.recorder.used(id, what);
                 }
             }
             ToServer::Brick { x, y, direction } => {

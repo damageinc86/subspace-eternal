@@ -96,6 +96,13 @@ pub enum Sent {
     Brick {
         player: u16,
     },
+    /// Member: we used a rocket or placed a portal.
+    Rocket {
+        player: u16,
+    },
+    Portal {
+        player: u16,
+    },
     /// Member: somebody else's ship no longer rides on ours.
     DropRider {
         player: u16,

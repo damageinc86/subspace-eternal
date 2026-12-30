@@ -336,6 +336,14 @@ pub enum ChatKind {
     Arena,
 }
 
+/// See [`ToServer::Used`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Item {
+    Rocket,
+    Portal,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToServer {
     /// Before saying hello: what zone is this, and which files has it?
@@ -395,6 +403,8 @@ pub enum ToServer {
     },
     /// `?resetkoth` of the zone's owner: a new King of the Hill round.
     ResetKing,
+    /// Used an item only his own computer knows of (for the records).
+    Used(Item),
     /// Rides on this player now (or on nobody).
     Ride(Option<u16>),
     /// This player no longer rides on me.
@@ -1173,6 +1183,7 @@ impl ToServer {
             ToServer::DropRider(id) => W::new(11).u16(*id),
             ToServer::ScoreReset => W::new(12),
             ToServer::ResetKing => W::new(30),
+            ToServer::Used(item) => W::new(31).u8(*item as u8),
             ToServer::Bots { order, bots } => W::new(13).u32(*order).bots(bots),
             ToServer::Hurt(h) => {
                 W::new(14).list(h, |w, h| w.u16(h.by).u8(h.weapon).u16(h.hits).u32(h.amount))
@@ -1265,6 +1276,11 @@ impl ToServer {
             11 => ToServer::DropRider(r.u16()?),
             12 => ToServer::ScoreReset,
             30 => ToServer::ResetKing,
+            31 => ToServer::Used(match r.u8()? {
+                0 => Item::Rocket,
+                1 => Item::Portal,
+                _ => return None,
+            }),
             13 => ToServer::Bots {
                 order: r.u32()?,
                 bots: r.bots()?,
@@ -1905,6 +1921,8 @@ mod tests {
             ToServer::DropRider(3),
             ToServer::ScoreReset,
             ToServer::ResetKing,
+            ToServer::Used(Item::Rocket),
+            ToServer::Used(Item::Portal),
             ToServer::Bots {
                 order: 8,
                 bots: bots(),

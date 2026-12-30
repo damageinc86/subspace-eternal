@@ -10,7 +10,7 @@ use net::cert::Identity;
 use net::player::Id;
 
 /// What a final table says of everybody: the columns of the Records window.
-const TABLE: [Number; 13] = [
+const TABLE: [Number; 16] = [
     Number::KillsPeople,
     Number::DeathsPeople,
     Number::KillsBots,
@@ -24,6 +24,9 @@ const TABLE: [Number; 13] = [
     Number::Given,
     Number::Taken,
     Number::TeamKills,
+    Number::KingWon,
+    Number::CrownKills,
+    Number::CrownKillsBots,
 ];
 /// All of it must fit into one message.
 const MOST: usize = 48 << 10;
@@ -34,9 +37,14 @@ fn numbers(s: &Stats) -> String {
         // (So that they can't get too long.)
         out.add(n, s.get(n).min(9_999_999_999));
     }
-    let t = out.write();
-    debug_assert!(t.len() <= MOST_HIS);
-    t
+    // (Absurdly high ones: without the last of the table.)
+    for n in TABLE.iter().rev() {
+        if out.write().len() <= MOST_HIS {
+            break;
+        }
+        out.clear(*n);
+    }
+    out.write()
 }
 
 /// `m`: with people's own keys; `pilot`: whether such a key is a pilot's.
