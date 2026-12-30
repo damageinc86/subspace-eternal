@@ -116,15 +116,19 @@ impl Pictures {
             self.screen(s, k, screen, mine, act, time);
             // Its name, outside.
             let name = s.sides[k].name().to_uppercase();
-            let below = if d == 10.0 { 20.0 } else { 18.0 };
-            let x = (screen.x - BitmapFont::width(&name) / 2.0).round();
+            // Under it, or beside it when the screens are one above the other.
+            let (x, y) = if d == 10.0 {
+                (screen.x - BitmapFont::width(&name) / 2.0, screen.y + 20.0)
+            } else {
+                (screen.x + 22.0, screen.y - 6.0)
+            };
             let c = if mine {
                 TextColour::Yellow
             } else {
                 TextColour::White
             };
             let dim = if s.owner.is_some() { 1.0 } else { 0.6 };
-            font.draw_faded(&name, x, screen.y + below, c, dim);
+            font.draw_faded(&name, x.round(), y.round(), c, dim);
         }
         if s.inside.is_none() {
             self.lid(at, d, c, 0.0, breath);

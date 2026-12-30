@@ -1,8 +1,9 @@
 //! Placeholder pictures: the game's own ships in the two teams' neon
 //! colours, armour for the warriors, the freighter and its docks
-//! (`scripts/make_wasp_art.py`), and cargo and weapons drawn from simple
-//! shapes. The upgrade stations: `station.rs`.
+//! (`scripts/make_wasp_art.py`), and weapons drawn from simple shapes. The
+//! upgrade stations: `station.rs`; areas of any shape: `ground.rs`.
 
+use super::ground::heart;
 use super::{faded, ACCENT, NAME, TEAM};
 use crate::art::{ship_rect, Art, Rgba};
 use crate::game::Game;
@@ -207,6 +208,9 @@ pub struct WaspArt {
     freighter: [Texture2D; 2],
     dock: [Texture2D; 2],
     station: super::station::Pictures,
+    nugget: Texture2D,
+    rail: [Texture2D; 2],
+    ground: super::ground::Ground,
 }
 
 /// (`along`, `across`) from a point, seen in direction `d` (of 40).
@@ -237,82 +241,6 @@ pub fn ring(at: Vec2, r: f32, thick: f32, from: f32, to: f32, c: Color) {
         let (c1, d) = (p(i + 1, r - thick / 2.0), p(i + 1, r + thick / 2.0));
         draw_triangle(a, b, d, c);
         draw_triangle(a, d, c1, c);
-    }
-}
-
-/// A pod of cargo.
-fn pod(x: f32, y: f32, size: f32, a: f32) {
-    draw_circle(x, y, size * 1.7, faded(AMBER, 0.10 * a));
-    draw_poly(
-        x,
-        y,
-        6,
-        size,
-        0.0,
-        faded(Color::new(0.35, 0.22, 0.02, 1.0), a),
-    );
-    draw_poly(x, y, 6, size - 1.5, 0.0, faded(AMBER, a));
-    draw_poly(x, y, 6, size * 0.45, 0.0, faded(WHITE, 0.75 * a));
-}
-
-/// One tile of molasses: a thick brown floor with slow waves of light, bubbles
-/// that swell and burst, and a wobbling edge.
-fn goo(all: &[(i64, i64)], (tx, ty): (i64, i64), (x, y): (f32, f32), tick: u64) {
-    let time = tick as f32 / 100.0;
-    let (fx, fy) = (tx as f32, ty as f32);
-    let dark = Color::new(0.17, 0.085, 0.03, 0.88);
-    let light = Color::new(0.55, 0.29, 0.09, 1.0);
-    draw_rectangle(x, y, TILE, TILE, dark);
-    // Two slow waves, in small squares.
-    for i in 0..16 {
-        let (cx, cy) = ((i % 4) as f32 * 4.0, (i / 4) as f32 * 4.0);
-        let (wx, wy) = (fx + cx / TILE, fy + cy / TILE);
-        let wave =
-            (wx * 0.55 + wy * 1.1 + time * 0.8).sin() + (wy * 0.9 - wx * 0.35 - time * 0.5).sin();
-        if wave > 0.35 {
-            let c = faded(light, (wave - 0.35) * 0.2);
-            draw_rectangle(x + cx, y + cy, 4.0, 4.0, c);
-        }
-    }
-    // A bubble on some tiles, each at its own pace.
-    let odd = (tx * 73 + ty * 151).rem_euclid(97) as f32;
-    if odd < 26.0 {
-        let age = (time * (0.22 + odd * 0.006) + odd * 0.37).fract();
-        let (bx, by) = (x + 4.0 + odd % 9.0, y + 4.0 + (odd * 3.0) % 9.0);
-        if age < 0.85 {
-            let r = 1.5 + 6.0 * age;
-            draw_circle(bx, by, r, faded(light, 0.55));
-            draw_circle(bx, by, r - 1.0, faded(dark, 0.8));
-            draw_circle(bx - r * 0.35, by - r * 0.35, 1.2, faded(WHITE, 0.6));
-        } else {
-            let a = (1.0 - age) / 0.15;
-            ring(
-                vec2(bx, by),
-                7.0 + 4.0 * (1.0 - a),
-                1.5,
-                0.0,
-                360.0,
-                faded(light, 0.7 * a),
-            );
-        }
-    }
-    // The edge hangs over by a few wobbling drops.
-    for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-        if modes::wasp::has(all, (tx + dx, ty + dy)) {
-            continue;
-        }
-        for i in 0..2 {
-            let along = 4.0 + i as f32 * 8.0;
-            let r = 5.0 + 1.6 * (time * 1.3 + fx * 1.9 + fy * 2.3 + i as f32 * 2.0).sin();
-            let (cx, cy) = match (dx, dy) {
-                (0, -1) => (x + along, y),
-                (0, _) => (x + along, y + TILE),
-                (-1, _) => (x, y + along),
-                _ => (x + TILE, y + along),
-            };
-            draw_circle(cx, cy, r, dark);
-            draw_circle(cx, cy, r * 0.5, faded(light, 0.25));
-        }
     }
 }
 
@@ -358,24 +286,6 @@ pub fn sign(u: Upgrade, x: f32, y: f32, s: f32, c: Color) {
     }
 }
 
-/// The rectangle around some tiles, in map pixels.
-fn bounds(tiles: &[(i64, i64)]) -> Rect {
-    let (mut a, mut b) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
-    for &(x, y) in tiles {
-        a = (a.0.min(x), a.1.min(y));
-        b = (b.0.max(x + 1), b.1.max(y + 1));
-    }
-    if tiles.is_empty() {
-        return Rect::default();
-    }
-    Rect::new(
-        a.0 as f32 * TILE,
-        a.1 as f32 * TILE,
-        (b.0 - a.0) as f32 * TILE,
-        (b.1 - a.1) as f32 * TILE,
-    )
-}
-
 impl WaspArt {
     pub fn new(art: &Art) -> WaspArt {
         let lancaster = sim::settings::ShipKind::Lancaster.index() as u32;
@@ -401,6 +311,12 @@ impl WaspArt {
                 built_in(include_bytes!("../../../../assets/wasp/dock-lights.png")),
             ],
             station: super::station::Pictures::new(),
+            nugget: built_in(include_bytes!("../../../../assets/wasp/nugget.png")),
+            rail: [
+                built_in(include_bytes!("../../../../assets/wasp/rail.png")),
+                built_in(include_bytes!("../../../../assets/wasp/rail-lights.png")),
+            ],
+            ground: super::ground::Ground::new(),
         }
     }
 
@@ -451,63 +367,65 @@ impl WaspArt {
         let to = |x: f32, y: f32| crate::to_screen(cam, x, y);
         let (sw, sh) = (crate::view::world_w(), crate::view::world_h());
         let near = |x: f32, y: f32| x > -400.0 && y > -400.0 && x < sw + 400.0 && y < sh + 400.0;
-        let tile = |(tx, ty): (i64, i64)| to(tx as f32 * TILE, ty as f32 * TILE);
+        // The tiles of an area that are on the screen, with where they are.
+        let seen = |tiles: &[(i64, i64)]| -> Vec<((i64, i64), Vec2)> {
+            tiles
+                .iter()
+                .map(|&t| (t, Vec2::from(to(t.0 as f32 * TILE, t.1 as f32 * TILE))))
+                .filter(|(_, p)| p.x > -TILE && p.y > -TILE && p.x < sw && p.y < sh)
+                .collect()
+        };
+        let time = tick as f32;
+        for t in 0..2 {
+            for (_, p) in seen(&l.bases[t]) {
+                draw_rectangle(p.x, p.y, TILE, TILE, faded(TEAM[t], 0.05));
+            }
+        }
+        let ground = &self.ground;
         for f in &l.fields {
-            for &t in &f.tiles {
-                let (x, y) = tile(t);
-                if near(x, y) {
-                    draw_rectangle(x, y, TILE, TILE, faded(AMBER, 0.035));
-                }
+            for (t, p) in seen(&f.tiles) {
+                draw_rectangle(p.x, p.y, TILE, TILE, faded(AMBER, 0.03));
+                ground.field.lay(&f.tiles, t, p, faded(AMBER, 0.5));
             }
         }
-        for &t in &l.molasses {
-            let (x, y) = tile(t);
-            if near(x, y) {
-                goo(&l.molasses, t, (x, y), tick);
-            }
-        }
+        ground.molasses(&l.molasses, &seen(&l.molasses), tick);
+        self.track(l, &to, (sw, sh), tick);
         for t in 0..2 {
-            for &b in &l.bases[t] {
-                let (x, y) = tile(b);
-                if near(x, y) {
-                    draw_rectangle(x, y, TILE, TILE, faded(TEAM[t], 0.05));
-                }
-            }
-            for &(tx, ty) in &l.finish[t] {
-                let (x, y) = tile((tx, ty));
-                if near(x, y) {
-                    let c = if (tx + ty) % 2 == 0 { TEAM[t] } else { WHITE };
-                    draw_rectangle(x, y, TILE, TILE, faded(c, 0.4));
-                }
-            }
-        }
-        for (i, &t) in l.track.tiles.iter().enumerate() {
-            let (x, y) = tile(t);
-            if i % 2 == 0 && near(x, y) {
-                let c = faded(WHITE, 0.28);
-                let d = f32::from(l.track.facing(i as i64 * sim::UNITS_PER_TILE));
-                let at = vec2(x + 8.0, y + 8.0);
-                slab(at, d, (-6.0, -1.5), (6.0, 1.5), c);
-            }
-        }
-        for t in 0..2 {
-            for (i, bay) in l.bays[t].iter().enumerate() {
-                let r = bounds(bay);
-                let (x, y) = to(r.x, r.y);
-                if !near(x, y) {
-                    continue;
-                }
-                let full = v.filled[t].get(i).copied().unwrap_or(false);
-                draw_rectangle(
-                    x,
-                    y,
-                    r.w,
-                    r.h,
-                    faded(TEAM[t], if full { 0.3 } else { 0.08 }),
+            for (at, p) in seen(&l.finish[t]) {
+                let [metal, lights] = &ground.finish;
+                metal.lay(&l.finish[t], at, p, WHITE);
+                // A chequered line: the team's colour and white, and a light
+                // that runs along it.
+                let odd = (at.0 + at.1) % 2 == 0;
+                let wave = (time * 0.012 - (at.0 + at.1) as f32 * 0.09).rem_euclid(1.0);
+                let a = 0.62 + 0.38 * (1.0 - wave * 2.5).max(0.0);
+                let c = if odd { TEAM[t] } else { WHITE };
+                lights.lay(
+                    &l.finish[t],
+                    at,
+                    p,
+                    faded(c, if odd { a } else { a * 0.75 }),
                 );
-                draw_rectangle_lines(x + 1.0, y + 1.0, r.w - 2.0, r.h - 2.0, 2.0, TEAM[t]);
-                if full {
-                    pod(x + r.w / 2.0, y + r.h / 2.0, 9.0, 1.0);
+            }
+            for (i, bay) in l.bays[t].iter().enumerate() {
+                let full = v.filled[t].get(i).copied().unwrap_or(false);
+                let tiles = seen(bay);
+                let breath = if full {
+                    1.0
+                } else {
+                    0.78 + 0.22 * (time * 0.04 + i as f32 * 0.8).sin()
+                };
+                for &(at, p) in &tiles {
+                    ground.bay[0].lay(bay, at, p, WHITE);
+                    if full {
+                        let glow = 0.20 + 0.06 * (time * 0.07 + i as f32).sin();
+                        draw_rectangle(p.x + 1.0, p.y + 1.0, 14.0, 14.0, faded(TEAM[t], glow));
+                    }
+                    ground.bay[1].lay(bay, at, p, faded(TEAM[t], breath));
+                }
+                if let Some(m) = heart(bay).filter(|_| full && !tiles.is_empty()) {
+                    let (x, y) = to(m.x, m.y);
+                    self.nugget(x, y, tick, i);
                 }
             }
         }
@@ -523,13 +441,89 @@ impl WaspArt {
                 self.freighter(f, vec2(x, y), tick);
             }
         }
-        for p in &v.pods {
+        for (i, p) in v.pods.iter().enumerate() {
             if let PodView::Lying(x, y) | PodView::Flying(x, y) = *p {
                 let (x, y) = to(x as f32 / 1000.0, y as f32 / 1000.0);
                 if near(x, y) {
-                    pod(x, y, 7.0, 1.0);
+                    self.nugget(x, y, tick, i);
                 }
             }
+        }
+    }
+
+    /// A nugget: it turns and glitters; `n` makes each start differently.
+    fn nugget(&self, x: f32, y: f32, tick: u64, n: usize) {
+        let size = self.nugget.height();
+        let frame = (tick / 9 + n as u64 * 7) % 24;
+        for (r, a) in [(17.0, 0.05), (13.0, 0.08), (10.0, 0.12)] {
+            draw_circle(x, y, r, faded(AMBER, a));
+        }
+        draw_texture_ex(
+            &self.nugget,
+            (x - size / 2.0).round(),
+            (y - size / 2.0).round(),
+            WHITE,
+            DrawTextureParams {
+                source: Some(Rect::new(frame as f32 * size, 0.0, size, size)),
+                ..Default::default()
+            },
+        );
+        // Now and then a glint.
+        let glint = (tick + n as u64 * 53) % 260;
+        if glint < 24 {
+            let a = 1.0 - (glint as f32 / 12.0 - 1.0).abs();
+            for d in [0.0, 10.0] {
+                let far = turned(d, 7.0 * a, 0.0);
+                let p = vec2(x - 3.0, y - 4.0);
+                draw_line(
+                    p.x - far.x,
+                    p.y - far.y,
+                    p.x + far.x,
+                    p.y + far.y,
+                    1.0,
+                    faded(WHITE, a),
+                );
+            }
+        }
+    }
+
+    /// The freighter's rails, along any way.
+    fn track(
+        &self,
+        l: &Layout,
+        to: &dyn Fn(f32, f32) -> (f32, f32),
+        (w, h): (f32, f32),
+        tick: u64,
+    ) {
+        let [metal, lights] = &self.rail;
+        let mut along = 0;
+        for (i, &(tx, ty)) in l.track.tiles.iter().enumerate() {
+            let long = match l.track.tiles.get(i + 1) {
+                Some(n) if n.0 != tx && n.1 != ty => 22_627,
+                _ => sim::UNITS_PER_TILE,
+            };
+            let (x, y) = to(tx as f32 * TILE + 8.0, ty as f32 * TILE + 8.0);
+            if x > -TILE && y > -TILE && x < w + TILE && y < h + TILE {
+                let d = f32::from(l.track.facing(along));
+                // Across corners the pieces are further apart.
+                let size = vec2(long as f32 / 1000.0 + 0.6, metal.height());
+                let wave = (tick as f32 * 0.008 + i as f32 / 9.0).rem_euclid(1.0);
+                let a = 0.15 + 0.55 * (1.0 - (wave * 2.0 - 1.0).abs() * 3.0).max(0.0);
+                for (t, c) in [(metal, WHITE), (lights, Color::new(0.75, 0.85, 1.0, a))] {
+                    draw_texture_ex(
+                        t,
+                        x - size.x / 2.0,
+                        y - size.y / 2.0,
+                        c,
+                        DrawTextureParams {
+                            dest_size: Some(size),
+                            rotation: ((d - 10.0) * 9.0).to_radians(),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            along += long;
         }
     }
 
@@ -758,7 +752,7 @@ impl WaspArt {
         // His pod, held in front of the nose like a ball.
         if v.pods.contains(&PodView::Carried(id)) {
             let p = at + turned(d, NOSE as f32, 0.0);
-            pod(p.x, p.y, 7.0, 1.0);
+            self.nugget(p.x, p.y, game.tick, id as usize);
         }
         if heat > 0.0 {
             self.draw_picture(2, role, p.kind.index(), heading, (x, y), 1.0, heat.sqrt());

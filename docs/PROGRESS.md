@@ -2414,3 +2414,9 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - He is happy with the first notes; walls stop the laser (settled). On his phone, so he looks at moving previews (GIFs) until he can play.
 - Stations now work like KQB's gates: shut in, a short left or right, the sign blazes, out as the warrior. New pictures for station, freighter, docks.
 - He finds both "absolutely perfect": the style for our own graphics everywhere from now on. Written down in `docs/DESIGN.md` and `CLAUDE.md`.
+
+## 2026-12-30, noon — Killer Wasp: pictures that fit any map
+
+- He wants all sorts of maps to be possible. Bays, finish lines, molasses, cargo fields and rails are now laid from pieces that fit any painted shape;
+  nuggets are new, too. Checked on a second map with odd shapes. The scan warns of stations of the wrong size or with a wall in them.
+- He is on his phone: previews sent as GIFs. Next: his test at the computer, then bots (step 2).

@@ -4,6 +4,7 @@
 //! [`View`]; other game modes never get here.
 
 mod art;
+mod ground;
 mod hud;
 mod roster;
 mod station;

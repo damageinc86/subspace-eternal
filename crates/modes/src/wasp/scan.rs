@@ -324,6 +324,9 @@ pub fn scan(map: &TileMap) -> Scan {
             "At {x},{y} the freighter's docks go through a wall: leave more room round the track."
         ));
     }
+    for s in &layout.stations {
+        out.warnings.extend(station_fits(&open, s));
+    }
     if !layout.gated && open.tile_count_of(162..=169) > 0 {
         out.warnings.push(
             "The doors don't close both hives, so ships are held still before a round.".to_owned(),
@@ -343,6 +346,32 @@ fn gated(map: &TileMap, l: &Layout) -> bool {
             l.track.tiles.iter().all(|&t| far[place(t)] == u32::MAX)
         })
     })
+}
+
+/// What is wrong with a station's size or place: its picture has one size (8
+/// tiles from side to side, 4 across), and only its middle lets workers in.
+fn station_fits(map: &TileMap, s: &Station) -> Option<String> {
+    let all = || s.sides.iter().flat_map(|(_, t)| t);
+    let size = |of: fn(&(i64, i64)) -> i64| {
+        let (a, b) = (all().map(of).min()?, all().map(of).max()?);
+        Some(b - a + 1)
+    };
+    let (w, h) = (size(|t| t.0)?, size(|t| t.1)?);
+    let (long, wide) = if s.across() == 10 { (w, h) } else { (h, w) };
+    if !(6..=11).contains(&long) || !(2..=6).contains(&wide) {
+        return Some(format!(
+            "Station {} is {w} x {h} tiles, but stations are drawn 8 x 4 tiles large: paint its two \
+             halves about 4 x 3 tiles each, side by side.",
+            s.number
+        ));
+    }
+    let (x, y) = super::station::station_centre(s);
+    let (a, b) = if s.across() == 10 { (4, 2) } else { (2, 4) };
+    let (x, y) = (x - TILE / 2, y - TILE / 2);
+    let covered =
+        |v: i64, r: i64| (v - r * TILE + TILE / 2) / TILE..=(v + r * TILE + TILE / 2) / TILE;
+    let wall = covered(x, a - 1).any(|tx| covered(y, b - 1).any(|ty| map.is_solid(tx, ty)));
+    wall.then(|| format!("A wall stands in station {}.", s.number))
 }
 
 /// Where a wall stands in the way of a dock, if anywhere.
@@ -654,6 +683,28 @@ pub(crate) mod tests {
         m.set(20, 31, 0);
         m.set(21, 31, 0);
         assert!(!scan(&m).layout.unwrap().gated);
+    }
+
+    #[test]
+    fn stations_that_dont_fit_their_picture_are_noticed() {
+        let with = |a: Region, b: Region| {
+            let mut r = without("station 1 laser");
+            r.retain(|r| r.name != "station 1 mace");
+            r.extend([a, b]);
+            map_of(r)
+        };
+        let part =
+            |n: &str, x0, y0, x1, y1| Region::rect(&format!("station 1 {n}"), x0, y0, x1, y1);
+        // One above the other is fine, twenty tiles wide isn't.
+        let m = with(part("laser", 60, 20, 62, 23), part("mace", 60, 24, 62, 27));
+        assert_eq!(scan(&m).warnings, Vec::<String>::new());
+        let m = with(part("laser", 50, 20, 59, 24), part("mace", 60, 20, 69, 24));
+        let w = scan(&m).warnings;
+        assert!(w.len() == 1 && w[0].contains("20 x 5 tiles"), "{w:?}");
+        // A wall in it.
+        let mut m = map_of(regions());
+        m.set(59, 22, 1);
+        assert_eq!(scan(&m).warnings, ["A wall stands in station 1."]);
     }
 
     #[test]

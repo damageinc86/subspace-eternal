@@ -6,7 +6,8 @@ The map is 160 x 90 tiles around the middle of the arena, mirrored left and
 right (docs/mockups/killer-wasp-first-map.png). Region names as in the design.
 """
 import re
-import struct
+
+import lvl
 
 W, H = 160, 90
 OX, OY = 432, 467
@@ -82,7 +83,6 @@ for x, y in sorted(wall, key=lambda t: (t[1], t[0])):
     down = (x, y - 1) in wall or (x, y + 1) in wall
     tiles.append((x, y, 114 if across == down else 116 if across else 101))
 tiles += [(x, y, t) for (x, y), t in door.items()]
-body = b"".join(struct.pack("<I", (x + OX) | (y + OY) << 12 | t << 24) for x, y, t in tiles)
 
 regions = []
 
@@ -130,58 +130,7 @@ station(4, 148, 45, "mace", "laser")
 station(5, 80, 83, "sword", "laser")
 
 
-def rtil(area):
-    """DCME's and ASSS's run-length coded tiles: rows of 1024."""
-    have = set(area)
-    out = bytearray()
-
-    def run(kind, n, most):
-        while n > 0:
-            k = min(n, most)
-            if k <= 32:
-                out.append(kind << 6 | k - 1)
-            else:
-                out.extend((kind << 6 | 32 | (k - 1) >> 8, (k - 1) & 255))
-            n -= k
-
-    empty = 0
-    rows = {}
-    for x, y in have:
-        rows.setdefault(y, []).append(x)
-    for y in range(1024):
-        if y not in rows:
-            empty += 1
-            continue
-        run(2, empty, 1024)
-        empty = 0
-        xs, x = sorted(rows[y]), 0
-        i = 0
-        while i < len(xs):
-            j = i
-            while j + 1 < len(xs) and xs[j + 1] == xs[j] + 1:
-                j += 1
-            run(0, xs[i] - x, 1024)
-            run(1, xs[j] - xs[i] + 1, 1024)
-            x = xs[j] + 1
-            i = j + 1
-        run(0, 1024 - x, 1024)
-    run(2, empty, 1024)
-    return bytes(out)
-
-
-def chunk(kind, data):
-    return kind + struct.pack("<I", len(data)) + data + b"\0" * (-len(data) % 4)
-
-
-chunks = chunk(b"ATTR", b"NAME=Killer Wasp") + chunk(b"ATTR", b"PROGRAM=make_wasp_map.py")
-for name, area, colour in regions:
-    chunks += chunk(b"REGN", chunk(b"rNAM", name.encode()) + chunk(b"rTIL", rtil(area))
-                    + chunk(b"rCOL", bytes(colour) + b"\0"))
-elvl = b"elvl" + struct.pack("<II", len(chunks) + 12, 0) + chunks
-bmp = open("assets/graphics/tiles.bm2", "rb").read()
-bmp += b"\0" * (-len(bmp) % 4)
-head = b"BM" + struct.pack("<II", len(bmp) + len(elvl), len(bmp)) + bmp[10:]
-open("assets/maps/killer-wasp.lvl", "wb").write(head + elvl + body)
+lvl.write("assets/maps/killer-wasp.lvl", "Killer Wasp", [(x + OX, y + OY, t) for x, y, t in tiles], regions)
 
 # The settings: SVS, with ships that go with the roles.
 conf = open("assets/ships/svs.conf", encoding="latin-1").read().replace("\r\n", "\n")

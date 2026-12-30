@@ -309,3 +309,12 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - Our own placeholders, made by `scripts/make_wasp_art.py`: reliefs of metal lit from the top left. The game adds what moves: the team's colour on
   everything that glows, engines and running lights in the direction of the push, coils that glow red, the lid, the stream of power, the flash.
 - Previews: `docs/mockups/killer-wasp-upgrade-station.gif`, `killer-wasp-freighter.gif`.
+
+## 14. Areas of any shape (2026-12-30)
+
+- Bays, finish lines, molasses and cargo fields are laid tile by tile from five pieces (outer corner, two edges, inner corner, middle), chosen by what
+  is beside each quarter of a tile (`crates/client/src/wasp/ground.rs`): any shape fits, holes too. A delivered nugget lies in the bay's middle, or on the
+  tile nearest to it. The rails follow the track, slopes included.
+- A station has one size (8 x 4 tiles). The scan says so when a painted one is much larger or smaller, or a wall stands in it.
+- Tried on a second map where nothing has its usual shape (`scripts/make_wasp_test_map.py`; not in the game).
+- Nuggets are turning lumps of gold. Previews: `docs/mockups/killer-wasp-hive.gif`, `-molasses.gif`, `-any-map.gif` (the second map).

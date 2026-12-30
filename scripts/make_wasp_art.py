@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Makes Killer Wasp's placeholder pictures (original, computed here): the
-freighter, its docks and the upgrade stations. Each is a relief of metal lit
+freighter, its docks, the upgrade stations, the nuggets, and the pieces that
+bays, finish lines, molasses and cargo fields of any shape are laid with. Each is a relief of metal lit
 from the top left, as the pre-rendered pictures of the nineties were.
 
     python3 scripts/make_wasp_art.py [folder for a preview]
@@ -22,8 +23,9 @@ STEEL, DARK, DEEP = (128, 136, 152), (74, 80, 94), (34, 38, 48)
 
 
 class Relief:
-    def __init__(self, w, h):
-        self.w, self.h = w, h
+    def __init__(self, w, h, repeats=0):
+        """`repeats`: its dirt comes again after so many pixels."""
+        self.w, self.h, self.repeats = w, h, repeats
         n = (h * S, w * S)
         self.high = np.zeros(n)
         self.colour = np.zeros(n + (3,))
@@ -101,9 +103,16 @@ class Relief:
             step = int(k * S * 0.55)
             moved = nd.shift(self.high, (step, step), order=0)
             shadow = np.maximum(shadow, np.clip(moved - self.high - k * 0.55, 0, 1.2) / 1.2)
-        dirt = nd.gaussian_filter(rng.normal(size=self.high.shape), S * 1.6)
-        dirt = 1 + 0.07 * dirt / dirt.std()
-        grain = 1 + 0.03 * nd.gaussian_filter1d(rng.normal(size=self.high.shape), S * 2, axis=1) * 3
+        n = self.repeats * S
+        noise = np.random.default_rng(5) if n else rng
+        size = (n, n) if n else self.high.shape
+        mode = "wrap" if n else "reflect"
+        dirt = nd.gaussian_filter(noise.normal(size=size), S * 1.6, mode=mode)
+        dirt = 1 + (0.035 if n else 0.07) * dirt / dirt.std()
+        grain = 1 + 0.03 * nd.gaussian_filter1d(noise.normal(size=size), S * 2, axis=1, mode=mode) * 3
+        if n:
+            times = (self.h // self.repeats, self.w // self.repeats)
+            dirt, grain = np.tile(dirt, times), np.tile(grain, times)
         light = (0.22 + 0.98 * lit) * corner * (1 - 0.5 * nd.gaussian_filter(shadow, S * 0.4))
         rgb = self.colour * (light * dirt * grain)[..., None] + 255 * shine[..., None]
         a = self.solid.astype(float)
@@ -300,23 +309,180 @@ def shell():
     return {"shell": s.picture(), "shell-lights": s.lights()}
 
 
+# Areas of any shape. A tile is laid from four quarters of 8 x 8, and each
+# quarter looks at its neighbours: the outer corner, an edge above (or below),
+# an edge beside, an inner corner, or nothing but more of the same. A sheet has
+# these five side by side, 16 x 16 each.
+AREA = 7  # tiles drawn around the one that is cut out
+
+
+def pieces(make):
+    out = {}
+    for kind in range(5):
+        for qx in (0, 1):
+            for qy in (0, 1):
+                ty, tx = np.mgrid[0 : AREA * 16 * S, 0 : AREA * 16 * S] // (16 * S)
+                mid = AREA // 2
+                beside = tx < mid if qx == 0 else tx > mid
+                above = ty < mid if qy == 0 else ty > mid
+                gone = [beside | above, above, beside, beside & above, tx < 0][kind]
+                area = Relief(AREA * 16, AREA * 16, 16)
+                make(area, ~gone)
+                at = (mid * 16 + qx * 8, mid * 16 + qy * 8)
+                for name, im in (("", area.picture()), ("-lights", area.lights())):
+                    sheet = out.setdefault(name, Image.new("RGBA", (80, 16)))
+                    cut = im.crop((at[0], at[1], at[0] + 8, at[1] + 8))
+                    sheet.paste(cut, (kind * 16 + qx * 8, qy * 8))
+    return out
+
+
+def rounded(m, r):
+    """The area with its outer corners rounded."""
+    core = nd.distance_transform_edt(np.pad(m, 1, constant_values=True))[1:-1, 1:-1] > r * S
+    return nd.distance_transform_edt(~core) <= r * S
+
+
+def depth(m):
+    return nd.distance_transform_edt(m) / S
+
+
+def bay(a, m):
+    """A cradle for a nugget: a flat steel frame, a line of light, a sunk floor."""
+    m = rounded(m, 4)
+    d = depth(m)
+    a.raise_(m, 3, STEEL, 1.6, 0.5)
+    a.raise_(d > 3.4, -3.4, DEEP, 0.8, 0.2)
+    a.light((d > 3.7) & (d < 5.1))
+    yy, xx = np.mgrid[0 : a.h * S, 0 : a.w * S] / S
+    a.high = np.where((d > 5.6) & (((xx % 8) < 0.9) | ((yy % 8) < 0.9)), a.high - 0.7, a.high)
+    a.solid = m
+
+
+def finish(a, m):
+    """Floor plates with a lamp in each tile."""
+    d = depth(m)
+    yy, xx = np.mgrid[0 : a.h * S, 0 : a.w * S] / S
+    a.raise_(m, 2.6, DARK, 1.6, 0.4)
+    tile = np.maximum(np.abs(xx % 16 - 8), np.abs(yy % 16 - 8))
+    a.high = np.where(m & (tile > 7.3), a.high - 1.1, a.high)
+    a.raise_(m & (tile < 5.4), -1.3, (52, 57, 70), 0.8, 0.8)
+    a.light(m & (tile < 4.4), 0.8)
+    a.light((d > 1.0) & (d < 2.0))
+
+
+def molasses(a, m):
+    """Thick syrup: a swollen rim that shines, a dark even body."""
+    m = rounded(m, 7)
+    d = depth(m)
+    a.high = np.where(m, 5.5 * (1 - np.exp(-d / 2.2)), 0)
+    deep = np.clip(d / 7, 0, 1)[..., None]
+    a.colour = np.array((150, 84, 30)) * (1 - deep) + np.array((66, 32, 11)) * deep
+    a.gloss = np.where(m, 1.5 * np.clip(1 - d / 6.5, 0, 1), 0)
+    a.solid = m
+
+
+def field(a, m):
+    """Only a broken line of light round it."""
+    d = depth(m)
+    yy, xx = np.mgrid[0 : a.h * S, 0 : a.w * S] / S
+    a.light((d > 1.2) & (d < 2.3) & (((xx + yy) % 8) < 4.5))
+
+
+def sheen():
+    """Slow light on the syrup, 64 x 64, repeated twice each way."""
+    n = 64 * S
+    g = np.random.default_rng(8)
+    wave = sum(
+        nd.gaussian_filter(g.normal(size=(n, n)), (S * w, S * w * 2.4), mode="wrap") * w for w in (1.5, 2.8)
+    )
+    wave /= wave.std()
+    # Soft streaks along its crests.
+    ridge = np.clip((wave - 0.75) / 1.6, 0, 1) ** 1.3
+    a = ridge.reshape(64, S, 64, S).mean((1, 3))
+    a = np.tile(np.clip(a / a.max(), 0, 1), (2, 2))
+    white = np.full(a.shape + (3,), 255.0)
+    return Image.fromarray(np.dstack([white, a * 255]).astype("uint8"), "RGBA")
+
+
+def bubbles():
+    """A bubble that swells and bursts: 8 pictures of 16 x 16."""
+    out = Image.new("RGBA", (128, 16))
+    for i in range(8):
+        b = Relief(16, 16)
+        yy, xx = np.mgrid[0 : 16 * S, 0 : 16 * S] / S
+        r = np.hypot(xx - 8, yy - 8)
+        if i < 6:
+            b.dome(8, 8, 1.8 + 0.85 * i, 1.6 + 0.75 * i, (138, 76, 28), gloss=1.7)
+        else:
+            w = 6.4 + (i - 6) * 1.0
+            b.raise_((r < w) & (r > w - 2.2 + (i - 6) * 0.9), 2.2 - (i - 6), (150, 84, 30), 0.9, 1.4)
+        out.paste(b.picture(), (i * 16, 0))
+    return out
+
+
+def nugget():
+    """A lump of gold with flat faces, turning: 24 pictures of 22 x 22."""
+    g = np.random.default_rng(21)
+    faces = []
+    for ring, slope, far in ((5, 0.55, 5.2), (7, 1.35, 7.4), (8, 3.6, 8.6)):
+        for k in range(ring):
+            a = (k + g.uniform(-0.28, 0.28)) * 2 * np.pi / ring + slope
+            faces.append((a, slope * g.uniform(0.85, 1.15), far * g.uniform(0.93, 1.05)))
+    out = Image.new("RGBA", (24 * 22, 22))
+    for i in range(24):
+        n = Relief(22, 22)
+        yy, xx = np.mgrid[0 : 22 * S, 0 : 22 * S] / S - 11
+        high = np.full(xx.shape, 5.6)
+        for a, slope, far in faces:
+            t = a + i * np.pi / 12
+            high = np.minimum(high, (far - xx * np.cos(t) - yy * np.sin(t)) * slope + (0 if slope > 1 else 2.6))
+        m = high > 0
+        n.high = np.where(m, high, 0)
+        n.colour[m] = (240, 172, 44)
+        n.gloss = np.where(m, 1.6, 0)
+        n.solid = m
+        out.paste(n.picture(), (i * 22, 0))
+    return out
+
+
+def rail():
+    """16 pixels of the freighter's track, to the right."""
+    t = Relief(48, 24, 0)
+    for x in (0, 16, 32):
+        t.raise_(t.rect(x + 5, 3, x + 11, 21, 1), 1.6, (50, 55, 68), 1.0, 0.25)
+    for y in (6.5, 17.5):
+        t.raise_(t.rect(0, y - 1.3, 48, y + 1.3), 2.4, (112, 120, 136), 1.0, 0.7)
+    for x in (0, 16, 32):
+        t.light(t.rect(x + 7, 11, x + 9, 13))
+    cut = lambda im: im.crop((16, 0, 32, 24))
+    return {"rail": cut(t.picture()), "rail-lights": cut(t.lights())}
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
-    made = {**freighter(), **dock(), **station(), **shell()}
+    made = {**freighter(), **dock(), **station(), **shell(), **rail()}
+    made |= {"sheen": sheen(), "bubbles": bubbles(), "nugget": nugget()}
+    for name, make in (("bay", bay), ("finish", finish), ("molasses", molasses), ("field", field)):
+        made |= {name + k: im for k, im in pieces(make).items()}
+    del made["field"], made["molasses-lights"]
     for name, im in made.items():
         im.save(os.path.join(OUT, name + ".png"), optimize=True)
         print(name, im.size)
     if len(sys.argv) > 1:
-        sheet = Image.new("RGB", (1000, 900), (8, 9, 14))
-        x = y = 10
-        for name in ("freighter", "dock", "station", "shell"):
-            im = made[name].copy()
-            tint = Image.new("RGBA", im.size, (255, 130, 30, 255))
-            tint.putalpha(made[name + "-lights"].getchannel("A"))
-            im.alpha_composite(tint)
-            im = im.resize((im.width * 4, im.height * 4), Image.NEAREST)
-            if x + im.width > 1000:
-                x, y = 10, y + 380 if y > 10 else 385
+        sheet = Image.new("RGB", (1120, 1100), (8, 9, 14))
+        x = y = high = 0
+        for name, im in made.items():
+            if name.endswith("-lights") and name != "field-lights":
+                continue
+            im = im.copy()
+            if name + "-lights" in made:
+                tint = Image.new("RGBA", im.size, (255, 130, 30, 255))
+                tint.putalpha(made[name + "-lights"].getchannel("A"))
+                im.alpha_composite(tint)
+            k = 2 if im.width > 300 else 4
+            im = im.resize((im.width * k, im.height * k), Image.NEAREST)
+            if x + im.width > sheet.width:
+                x, y, high = 0, y + high + 10, 0
             sheet.paste(im, (x, y), im)
-            x += im.width + 12
+            x, high = x + im.width + 12, max(high, im.height)
         sheet.save(os.path.join(sys.argv[1], "wasp-art.png"))

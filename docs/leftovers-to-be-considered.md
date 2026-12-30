@@ -225,10 +225,6 @@ that it still happens before fixing it.
   few minutes") and `headless` `a_directory_begins_on_the_server` (after 60 seconds). One each in two runs of the same build, the third run passed.
   Both depend on time; make them independent of how busy the computer is.
 
-- **F24. Killer Wasp on other people's maps** (2026-12-30): (a) the scan doesn't yet say when a station's region is much larger or smaller than its picture
-  (136 x 64 pixels, about 8 x 3 tiles) or a wall stands in it; (b) a cargo bay that isn't a rectangle is drawn as one, though only its tiles count. To be
-  done together with the new pictures for bays, finish lines and molasses.
-
 ## L. Later ideas and planned work
 
 - **L1.** Online play: designed and approved 2026-12-25
