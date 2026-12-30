@@ -331,13 +331,21 @@ fn an_upload_over_a_running_zone() {
     until_lost(&mut r);
     let mut r = pc.controls();
     assert_ne!(r.beacon().unwrap(), &pc.bytes[..]);
-    assert!(last(&vps).contains("isn't whole"), "{}", last(&vps));
+    // (The zone answers a moment before its status is written.)
+    let says = |whole: bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while last(&vps).contains("isn't whole") == whole {
+            assert!(Instant::now() < end, "{}", last(&vps));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    says(false);
     // The rest arrives.
     std::fs::copy(made.join(&list), vps.join(&list)).unwrap();
     r.order(&Order::Restart);
     until_lost(&mut r);
     assert_eq!(pc.controls().beacon().unwrap(), &pc.bytes[..]);
-    assert!(!last(&vps).contains("isn't whole"));
+    says(true);
     m.pull_the_plug().unwrap();
 }
 
