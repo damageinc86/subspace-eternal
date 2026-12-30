@@ -669,6 +669,17 @@ impl Session {
             }
             ToClient::Round(r) => game.mode.show(&wire::view(&r)),
             ToClient::Match(m) => game.mode.show_duel(&wire::duel_shown(&m)),
+            ToClient::King(k) => {
+                let me = game.me;
+                let shown = k.map(|mut k| {
+                    // (Numbers here are ours, not the server's.)
+                    k.crowns = (k.crowns.iter())
+                        .filter_map(|&id| self.anyone(id, game))
+                        .collect();
+                    wire::crowns_shown(k)
+                });
+                game.mode.show_king(me, shown.as_ref());
+            }
             ToClient::Stats { which, stats } => {
                 game.mode.show_stats(which, stats.map(wire::table));
             }
@@ -757,6 +768,9 @@ impl Session {
         if game.player().score() == Score::default() && self.score != Score::default() {
             self.score = Score::default();
             self.send(true, &ToServer::ScoreReset);
+        }
+        if std::mem::take(&mut game.king_reset) {
+            self.send(true, &ToServer::ResetKing);
         }
         if let Some(time) = self.clock.server_tick(now) {
             let wait = wire::position_wait(&game.cfg);

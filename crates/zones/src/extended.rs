@@ -191,6 +191,7 @@ mod tests {
             from: ["s".into(), "k".into(), "m".into()],
             extended: BTreeMap::new(),
             assignments,
+            crowns: false,
         }
     }
 

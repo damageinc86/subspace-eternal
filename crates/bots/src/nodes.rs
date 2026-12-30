@@ -100,6 +100,18 @@ pub(crate) fn connected(c: &mut Ctx, a: (i64, i64), b: (i64, i64)) -> bool {
 /// was seen in the last few seconds; otherwise the nearest visible enemy
 /// we can reach, after the skill's reaction delay.
 pub fn pick_nearest_enemy(c: &mut Ctx) -> Status {
+    if keep_target(c) {
+        return Success;
+    }
+    let mine = pos(me(c));
+    let candidate = visible_enemies(c.world, c.me)
+        .into_iter()
+        .find(|&e| connected(c, mine, pos(&c.world.players[e as usize])));
+    notice(c, candidate)
+}
+
+/// Whether we still have a target: an enemy seen in the last few seconds.
+pub(crate) fn keep_target(c: &mut Ctx) -> bool {
     let tick = c.world.tick;
     if let Some(t) = c.bb.target {
         if is_enemy(c.world, c.me, t) {
@@ -107,16 +119,18 @@ pub fn pick_nearest_enemy(c: &mut Ctx) -> Status {
                 c.bb.target_seen_tick = tick;
             }
             if tick.wrapping_sub(c.bb.target_seen_tick) <= FORGET_TICKS {
-                return Success;
+                return true;
             }
         }
         c.bb.target = None;
         c.bb.aim = None;
     }
-    let mine = pos(me(c));
-    let candidate = visible_enemies(c.world, c.me)
-        .into_iter()
-        .find(|&e| connected(c, mine, pos(&c.world.players[e as usize])));
+    false
+}
+
+/// Take `candidate` as the target, after the skill's reaction delay.
+pub(crate) fn notice(c: &mut Ctx, candidate: Option<u16>) -> Status {
+    let tick = c.world.tick;
     let Some(e) = candidate else {
         c.bb.noticed = None;
         return Failure;

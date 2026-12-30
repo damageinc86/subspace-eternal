@@ -247,6 +247,10 @@ pub enum Effect {
     /// `dropflag.bm2`: the spinning flag beside the flag drop timer, 10
     /// frames.
     DropFlag,
+    /// `king.bm2`: the crown behind a pilot's name, 10 frames.
+    King,
+    /// `kingex.bm2`: the crown beside its timer, 10 frames.
+    KingTimer,
     /// `disp.bm2`: the display under the energy number, top right.
     Disp,
     /// `led.bm2` (red), `ledblue.bm2`, `ledgreen.bm2`: digits 0-9, 7 x 10.
@@ -268,7 +272,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [Effect; 31] = [
+    pub const ALL: [Effect; 33] = [
         Effect::EnergyFont,
         Effect::HealthBar,
         Effect::Gradient,
@@ -291,6 +295,8 @@ impl Effect {
         Effect::Super,
         Effect::Shield,
         Effect::DropFlag,
+        Effect::King,
+        Effect::KingTimer,
         Effect::Disp,
         Effect::LedRed,
         Effect::LedBlue,
@@ -434,6 +440,18 @@ impl Effect {
             Effect::DropFlag => (
                 "dropflag.bm2",
                 include_bytes!("../../../assets/graphics/dropflag.bm2"),
+                10,
+                1,
+            ),
+            Effect::King => (
+                "king.bm2",
+                include_bytes!("../../../assets/graphics/king.bm2"),
+                10,
+                1,
+            ),
+            Effect::KingTimer => (
+                "kingex.bm2",
+                include_bytes!("../../../assets/graphics/kingex.bm2"),
                 10,
                 1,
             ),

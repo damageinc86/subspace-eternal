@@ -1064,6 +1064,9 @@ pub struct MapCache {
     door_mode: i16,
     /// The Base Duel match this tick (set by [`crate::runner::Runner::set_duel`]).
     pub duel: Option<crate::duelview::DuelView>,
+    /// The King of the Hill round, while one is on (set by
+    /// [`crate::runner::Runner::set_king`]).
+    pub king: Option<crate::king::KingView>,
     /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
     pub events: Vec<String>,
     /// Base Duel (Marvin) path graphs by ship radius (pixels), the search

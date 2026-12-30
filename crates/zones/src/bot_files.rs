@@ -323,6 +323,7 @@ mod tests {
                 "TW base (16)",
                 "Base Duel bots",
                 bots::set::WARZONE_SET,
+                bots::set::KING_SET,
                 "Extra"
             ]
         );

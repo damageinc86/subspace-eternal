@@ -187,6 +187,7 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?setlevel", Admin, "changes the map (Zone Admin)"),
     ("?getsettings", Admin, "arena settings (Zone Admin)"),
     ("?recycle", Admin, "restarts the arena"),
+    ("?resetkoth", Admin, "starts a new King of the Hill round"),
     ("?bot", Test, "bots (Zone Admin)"),
     ("?explode", Test, "test: blows up your ship"),
     ("?shutdown", Test, "test: engines shut down"),
@@ -379,6 +380,8 @@ pub fn in_lan(line: &str, lag: &str, host: bool) -> Option<String> {
         ("?ping" | "?lag" | "?packetloss", _) => Some(lag.to_owned()),
         ("?bot", _) if host => None,
         ("?bot", _) => Some("Only the host of this beacon can use ?bot.".into()),
+        ("?resetkoth", _) if host => None,
+        ("?resetkoth", _) => Some("Only the host of this zone can use ?resetkoth.".into()),
         (_, Some(Admin | Test)) => Some(format!("{w} isn't available in LAN games yet.")),
         _ => None,
     }
@@ -555,7 +558,7 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
         }
         "?time" => say(chat, &game.time_text()),
         "?best" => say(chat, "No timed game in this arena."),
-        "?crown" => say(chat, "No crowns in this arena."),
+        "?crown" => say(chat, &game.crown_line(game.me)),
         "?score" => say(chat, "No soccer game in this arena."),
         "?team" => say(chat, "Tick a player in the roster (F2) to see their team."),
         "?scorereset" => {
@@ -600,6 +603,11 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
         "?recycle" => {
             game.recycle();
             say(chat, "Arena restarted.");
+        }
+        "?resetkoth" => {
+            if !game.restart_king() {
+                say(chat, "No crowns in this arena.");
+            }
         }
         _ => {}
     }
@@ -756,6 +764,7 @@ mod tests {
             "?setlevel",
             "?getsettings",
             "?recycle",
+            "?resetkoth",
         ] {
             assert_eq!(kind(c), Some(Admin), "{c}");
         }

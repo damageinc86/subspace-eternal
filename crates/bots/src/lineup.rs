@@ -330,7 +330,12 @@ pub fn plan(
             (Teams::AsSet, Freq::Auto) | (Teams::Even, _) => {
                 let (a, c) = (count(&freqs, 0), count(&freqs, 1));
                 let order = if c < a { [1, 0] } else { [0, 1] };
-                order.into_iter().find(|&f| !full(&freqs, f))
+                let more = lineup.dispersal.teams == Teams::AsSet;
+                // (As the original where both are full: the next team. King
+                // of the Hill's zone has room for four in each.)
+                (order.into_iter())
+                    .chain((2..10).filter(|_| more))
+                    .find(|&f| !full(&freqs, f))
             }
             (Teams::One, _) => (0u16..).find(|f| !human_freqs.contains(f)),
             (Teams::Own, _) => (2u16..).find(|f| !freqs.contains(f)),
@@ -524,6 +529,18 @@ mod tests {
         let (a, note) = plan(&l, &[0], Some(2), 0, 0);
         assert_eq!(apply(&mut l, &a, 0), vec![1, 0, 1]);
         assert_eq!(note.as_deref(), Some("Teams are full."));
+    }
+
+    #[test]
+    fn a_set_goes_on_to_the_next_team() {
+        let mut l = lineup(4, Teams::AsSet, BringIn::AllAtOnce);
+        for b in &mut l.bots {
+            b.spec.freq = Freq::Auto;
+        }
+        l.deploy_all = true;
+        let (a, note) = plan(&l, &[0], Some(2), 0, 0);
+        assert_eq!(apply(&mut l, &a, 0), vec![1, 0, 1, 2]);
+        assert_eq!(note, None);
     }
 
     #[test]

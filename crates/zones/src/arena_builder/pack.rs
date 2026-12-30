@@ -30,6 +30,8 @@ pub struct ArenaPack {
     /// The pack's own extended graphics list (`graphics.txt`, owner
     /// 2026-12-16); None: an older pack without one.
     pub assignments: Option<Vec<(modes::baseduel::GraphicSlot, String)>>,
+    /// Crowns switched on beside the mode (owner, 2026-12-30).
+    pub crowns: bool,
 }
 
 impl ArenaPack {
@@ -63,6 +65,9 @@ fn files(p: &ArenaPack) -> Vec<(String, Vec<u8>)> {
     );
     if !p.number.is_empty() {
         txt += &format!("number = {}\n", p.number);
+    }
+    if p.crowns {
+        txt += "crowns = on\n";
     }
     if let Some((g, _)) = &p.graphics {
         txt += &format!("graphics = {g}\n");
@@ -166,6 +171,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ArenaPack, String> {
     let assignments = get("graphics.txt").map(|b| modes::parse_graphics_list(&text(b)));
     Ok(ArenaPack {
         assignments,
+        crowns: value("crowns").is_some_and(|v| v.eq_ignore_ascii_case("on")),
         name: value("name").unwrap_or_default(),
         number: value("number").unwrap_or_default(),
         settings_name,
@@ -280,6 +286,7 @@ pub fn sample_bytes(name: &str) -> Vec<u8> {
     let p = ArenaPack {
         number: String::new(),
         assignments: None,
+        crowns: false,
         name: name.into(),
         settings_name: "svs.conf".into(),
         settings: crate::ship_editor::sets::templates()[0].1.into(),
@@ -314,6 +321,7 @@ mod tests {
         ArenaPack {
             number: String::new(),
             assignments: None,
+            crowns: false,
             name: name.into(),
             settings_name: "pub.conf".into(),
             settings: "[Flag]\nFlagMode=2\n".into(),
@@ -337,6 +345,17 @@ mod tests {
             .into_iter()
             .map(|(n, _)| n)
             .collect()
+    }
+
+    #[test]
+    fn the_crowns_switch_round_trips() {
+        let mut p = sample("Night");
+        let old = String::from_utf8(files(&p)[0].1.clone()).unwrap();
+        assert!(!old.contains("crowns"), "off says nothing: {old}");
+        assert!(!read_bytes(&encode(&p)).unwrap().crowns);
+        p.crowns = true;
+        assert!(read_bytes(&encode(&p)).unwrap().crowns);
+        assert!(super::super::start_from_bytes(&encode(&p), None).is_ok_and(|s| s.crowns));
     }
 
     #[test]

@@ -123,6 +123,8 @@ fn roster(game: &Game) -> Vec<statbox::RosterPlayer> {
             flags: p.ship.flags as u32,
             me: p.id == me,
             spectating: p.spectating,
+            rider: p.attached_to == Some(me),
+            crown: game.mode.has_crown(p.id),
         })
         .collect()
 }
@@ -2597,7 +2599,15 @@ async fn main() {
                 }
                 // A match won: its full stats show for 5 seconds (owner).
                 modes::Out::MatchWon { .. } => stats_window.auto_show(get_time()),
-                modes::Out::Tag { .. } => {}
+                modes::Out::Private { player, text } => {
+                    if player == game.me {
+                        chat.add(chat::Kind::Arena, "", &text);
+                    }
+                }
+                modes::Out::Tag { .. }
+                | modes::Out::CrownsGiven { .. }
+                | modes::Out::Crown { .. }
+                | modes::Out::KingWon { .. } => {}
             }
         }
         // The mode's picture pack: (re)load it when the zone's mode names
@@ -2793,6 +2803,7 @@ async fn main() {
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         draw_flag_timer(&game, &art, &effect_tex, &menu.font);
+        draw_crown_timer(&game, &art, &effect_tex, &menu.font);
         // Base Duel: the base and score, below the flag timer's place.
         if let Some(line) = game.mode.score_line() {
             menu.font.draw(
@@ -4419,15 +4430,27 @@ fn draw_ship(
         (cy + half - 2.0).round(),
         ui::TextColour::Yellow,
     );
+    let (tx, ty) = (cx + half - 4.0, cy + half - 2.0);
+    let crown = draw_crown(game, art, effects, p.id, &label, tx, ty);
     if let Some(tex) = banner {
+        let end = cx + half - 4.0 + label.chars().count() as f32 * ui::BitmapFont::W;
         draw_texture(
             tex,
-            (cx + half - 4.0 + label.chars().count() as f32 * ui::BitmapFont::W + 2.0).round(),
+            (end + 2.0 + crown).round(),
             (cy + half).round(),
             WHITE,
         );
     }
-    draw_turret_names(game, font, p.id, cx + half - 4.0, cy + half - 2.0, names);
+    draw_turret_names(
+        game,
+        art,
+        effects,
+        font,
+        p.id,
+        cx + half - 4.0,
+        cy + half - 2.0,
+        names,
+    );
 }
 
 /// The riders on `carrier` (at `(x, y)` on screen): each a turret picture
@@ -4445,10 +4468,37 @@ fn draw_turrets(game: &Game, art: &Art, effects: &[Texture2D], carrier: u16, x: 
     }
 }
 
+/// The crown behind the name tag `label` at `(x, y)`, if player `id` has one
+/// (Continuum: 4 pixels after the text, 6 higher, a turn a second). Gives
+/// back how much room it took.
+fn draw_crown(
+    game: &Game,
+    art: &Art,
+    effects: &[Texture2D],
+    id: u16,
+    label: &str,
+    x: f32,
+    y: f32,
+) -> f32 {
+    if !game.mode.has_crown(id) {
+        return 0.0;
+    }
+    let sheet = art.effect(Effect::King);
+    let frame = art::animation_frame(game.tick, sheet.frames(), 100);
+    let i = Effect::ALL.iter().position(|e| *e == Effect::King).unwrap();
+    let end = x + label.chars().count() as f32 * ui::BitmapFont::W;
+    let (at, up) = ((end + 4.0).round(), (y - 6.0).round());
+    draw_sub(&effects[i], at, up, sheet.frame_rect(frame));
+    sheet.frame_size().0 as f32 + 4.0
+}
+
 /// The riders' name tags, one line (12 px) each under the carrier's tag
 /// at `(x, y)` (zero's client).
+#[allow(clippy::too_many_arguments)]
 fn draw_turret_names(
     game: &Game,
+    art: &Art,
+    effects: &[Texture2D],
     font: &ui::BitmapFont,
     carrier: u16,
     x: f32,
@@ -4470,6 +4520,7 @@ fn draw_turret_names(
                 ui::TextColour::Blue
             };
             font.draw(&label, x.round(), y.round(), colour);
+            draw_crown(game, art, effects, c.id, &label, x, y);
         }
     }
 }
@@ -4562,8 +4613,19 @@ fn draw_others(
                 (y + half - 2.0).round(),
                 colour,
             );
+            let (tx, ty) = (x + half - 4.0, y + half - 2.0);
+            draw_crown(game, art, effects, p.id, &label, tx, ty);
         }
-        draw_turret_names(game, font, p.id, x + half - 4.0, y + half - 2.0, names);
+        draw_turret_names(
+            game,
+            art,
+            effects,
+            font,
+            p.id,
+            x + half - 4.0,
+            y + half - 2.0,
+            names,
+        );
     }
 }
 
@@ -4680,25 +4742,42 @@ fn ttf_font(bytes: &[u8], sizes: &[u16]) -> Font {
 /// red, right-aligned against it (nullspace `RenderTimedIndicator`; the
 /// owner's Continuum screenshot, 2026-12-09).
 fn draw_flag_timer(game: &Game, art: &Art, effects: &[Texture2D], font: &ui::BitmapFont) {
-    let Some(t) = game.flag_timer_text() else {
-        return;
-    };
-    let sheet = art.effect(Effect::DropFlag);
+    if let Some(t) = game.flag_timer_text() {
+        let (what, colour) = (Effect::DropFlag, ui::TextColour::Crimson);
+        draw_indicator(game, art, effects, font, what, 117.0, &t, colour);
+    }
+}
+
+/// Our crown's time: the crown of `kingex.bm2`, centred on y 149, and the
+/// seconds in yellow. Continuum's fifth timer: they stand 16 pixels apart.
+fn draw_crown_timer(game: &Game, art: &Art, effects: &[Texture2D], font: &ui::BitmapFont) {
+    if let Some(t) = game.crown_timer_text() {
+        let (what, colour) = (Effect::KingTimer, ui::TextColour::Yellow);
+        draw_indicator(game, art, effects, font, what, 149.0, &t, colour);
+    }
+}
+
+/// A turning picture at the right edge, centred on `middle`, with a time to
+/// its left.
+#[allow(clippy::too_many_arguments)]
+fn draw_indicator(
+    game: &Game,
+    art: &Art,
+    effects: &[Texture2D],
+    font: &ui::BitmapFont,
+    what: Effect,
+    middle: f32,
+    t: &str,
+    colour: ui::TextColour,
+) {
+    let sheet = art.effect(what);
     let (fw, fh) = sheet.frame_size();
     let frame = art::animation_frame(game.tick, 10, 100);
     let x = view::ui_w() - fw as f32;
-    let y = (117.0 - fh as f32 / 2.0).floor();
-    let i = Effect::ALL
-        .iter()
-        .position(|e| *e == Effect::DropFlag)
-        .unwrap();
+    let y = (middle - fh as f32 / 2.0).floor();
+    let i = Effect::ALL.iter().position(|e| *e == what).unwrap();
     draw_sub(&effects[i], x, y, sheet.frame_rect(frame));
-    font.draw(
-        &t,
-        x - t.len() as f32 * ui::BitmapFont::W,
-        y + 4.0,
-        ui::TextColour::Crimson,
-    );
+    font.draw(t, x - t.len() as f32 * ui::BitmapFont::W, y + 4.0, colour);
 }
 
 fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, color: Color) {

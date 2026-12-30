@@ -4,6 +4,7 @@
 //! - Duelist: after zero's Trench Wars solo tree (MIT).
 //! - Turret: after the MERVBot and ASSS turrets (facts only).
 
+use crate::king;
 use crate::nodes::*;
 use crate::tree::{leaf, not, ok, par, sel, seq, Node};
 use sim::settings::ShipKind;
@@ -29,10 +30,14 @@ pub enum Behaviour {
     /// Base Duel team rusher.
     BaseDuelRusher,
     WarzoneFlagging,
+    /// A Pub fighter who knows about crowns (owner, 2026-12-30).
+    KingFighter,
+    /// A Duelist who does.
+    KingDuelist,
 }
 
 impl Behaviour {
-    pub const ALL: [Behaviour; 12] = [
+    pub const ALL: [Behaviour; 14] = [
         Behaviour::PubFighter,
         Behaviour::Duelist,
         Behaviour::Turret,
@@ -45,6 +50,8 @@ impl Behaviour {
         Behaviour::BaseDuelAnchor,
         Behaviour::BaseDuelRusher,
         Behaviour::WarzoneFlagging,
+        Behaviour::KingFighter,
+        Behaviour::KingDuelist,
     ];
 
     pub fn name(self) -> &'static str {
@@ -61,6 +68,8 @@ impl Behaviour {
             Behaviour::BaseDuelAnchor => "Base Duel anchor",
             Behaviour::BaseDuelRusher => "Base Duel rusher",
             Behaviour::WarzoneFlagging => "Warzone Flagging",
+            Behaviour::KingFighter => "King fighter",
+            Behaviour::KingDuelist => "King duelist",
         }
     }
 
@@ -80,6 +89,8 @@ impl Behaviour {
             "base duel anchor" | "bd anchor" | "bdanchor" => Some(Behaviour::BaseDuelAnchor),
             "base duel rusher" | "bd rusher" | "bdrusher" => Some(Behaviour::BaseDuelRusher),
             "warzone flagging" | "warzone" => Some(Behaviour::WarzoneFlagging),
+            "king fighter" | "kingfighter" | "king" => Some(Behaviour::KingFighter),
+            "king duelist" | "kingduelist" => Some(Behaviour::KingDuelist),
             _ => None,
         }
     }
@@ -117,6 +128,12 @@ impl Behaviour {
             }
             Behaviour::WarzoneFlagging => {
                 "Warzone Flagging: collects, deposits and defends flags with its team."
+            }
+            Behaviour::KingFighter => {
+                "King fighter: a Pub fighter for King of the Hill: hunts crowns, takes care on its last life, looks for kills when its time runs low."
+            }
+            Behaviour::KingDuelist => {
+                "King duelist: a Duelist for King of the Hill: hunts crowns, takes care on its last life, looks for kills when its time runs low."
             }
             Behaviour::BaseDuelRusher => {
                 "Base Duel rusher: pushes through the base toward the enemy tile and touches it to win the round."
@@ -199,6 +216,8 @@ impl Behaviour {
         match self {
             Behaviour::PubFighter | Behaviour::WarzoneFlagging => pub_fighter(),
             Behaviour::Duelist => duelist(),
+            Behaviour::KingFighter => king_fighter(),
+            Behaviour::KingDuelist => king_duelist(),
             Behaviour::Turret => turret(),
             Behaviour::BaseSpider => crate::basing::spider(),
             Behaviour::BaseShark => crate::basing::shark(),
@@ -280,6 +299,86 @@ fn duelist() -> Node {
                 ]),
             ]),
         ]),
+        leaf(roam),
+    ])
+}
+
+/// [`pub_fighter`] with [`crate::king`]'s parts: the same while no round is
+/// on.
+fn king_fighter() -> Node {
+    sel(vec![
+        // Defence first: repel, or warp to our portal when we can't.
+        seq(vec![leaf(danger), leaf(use_repel)]),
+        seq(vec![
+            leaf(danger),
+            not(leaf(has_repel)),
+            leaf(portal_laid),
+            leaf(warp_out),
+        ]),
+        seq(vec![
+            leaf(king::pick_enemy),
+            ok(leaf(multifire_by_range)),
+            ok(leaf(antiwarp_by_energy)),
+            ok(leaf(lay_portal)),
+            sel(vec![
+                seq(vec![not(leaf(target_in_line)), leaf(path_to_target)]),
+                seq(vec![
+                    leaf(compute_aim),
+                    par(vec![
+                        seq(vec![leaf(king::king_distance), leaf(face_aim)]),
+                        ok(seq(vec![
+                            leaf(near_wall),
+                            leaf(target_near_15),
+                            leaf(use_burst),
+                        ])),
+                        ok(seq(vec![
+                            leaf(energy_above_65),
+                            leaf(target_near_10),
+                            leaf(fire_bomb_if_hits),
+                        ])),
+                        ok(seq(vec![leaf(energy_above_30), leaf(fire_bullet_if_hits)])),
+                    ]),
+                ]),
+            ]),
+        ]),
+        leaf(king::hunt),
+        leaf(king::greens),
+        leaf(roam),
+    ])
+}
+
+/// [`duelist`] with [`crate::king`]'s parts.
+fn king_duelist() -> Node {
+    sel(vec![
+        seq(vec![leaf(danger), leaf(warp_out)]),
+        seq(vec![
+            leaf(king::pick_enemy),
+            ok(seq(vec![leaf(target_far_35), leaf(afterburner)])),
+            sel(vec![
+                seq(vec![not(leaf(target_in_line)), leaf(path_to_target)]),
+                seq(vec![
+                    leaf(compute_aim),
+                    sel(vec![
+                        leaf(king::stay_alive),
+                        leaf(king::press_on),
+                        seq(vec![leaf(more_energy_than_target), leaf(seek_aim)]),
+                        seq(vec![
+                            leaf(target_near_20),
+                            not(leaf(energy_above_65)),
+                            leaf(afterburner),
+                            leaf(dodge_line_of_fire),
+                        ]),
+                        leaf(hover_leash),
+                    ]),
+                    ok(seq(vec![leaf(energy_above_90), leaf(fire_bullet_if_hits)])),
+                    ok(sel(vec![
+                        seq(vec![not(leaf(energy_above_65)), leaf(face_sideways)]),
+                        leaf(face_aim),
+                    ])),
+                ]),
+            ]),
+        ]),
+        leaf(king::hunt),
         leaf(roam),
     ])
 }

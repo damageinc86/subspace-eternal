@@ -157,6 +157,7 @@ impl ArenaBuilder {
             // The pack keeps its own graphics list (owner, 2026-12-16).
             extended: crate::extended::pictures_used(&graphics, &self.start.extended),
             assignments: Some(graphics),
+            crowns: false,
         }
     }
 
@@ -657,6 +658,7 @@ mod tests {
         Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name: "vie-flags.mode".into(),
             mode_text: include_str!("../../../../assets/modes/vie-flags.mode").into(),
             settings_name: "pub.conf".into(),
@@ -921,6 +923,7 @@ mod tests {
         let start = Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name: "BD fork.mode".into(),
             mode_text: text,
             settings_name: "bdeg.conf".into(),
@@ -1218,6 +1221,7 @@ mod tests {
             let p = pack::ArenaPack {
                 number: String::new(),
                 assignments: None,
+                crowns: false,
                 name: "bd".into(),
                 settings_name: s.settings_name.clone(),
                 settings: s.settings_text.clone(),

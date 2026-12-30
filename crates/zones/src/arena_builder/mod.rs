@@ -34,6 +34,8 @@ pub struct Start {
     /// A pack's own extended graphics list (owner, 2026-12-16); None for
     /// a fresh arena, whose graphics come from its mode's lines.
     pub assignments: Option<Vec<(modes::baseduel::GraphicSlot, String)>>,
+    /// Crowns switched on beside the mode.
+    pub crowns: bool,
 }
 
 /// The picture pack's files as they go into an `.arena` (pack.txt first).
@@ -98,6 +100,7 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
         from: p.from,
         extended: p.extended,
         assignments,
+        crowns: p.crowns,
     })
 }
 

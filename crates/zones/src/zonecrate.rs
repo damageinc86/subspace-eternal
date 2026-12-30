@@ -44,9 +44,25 @@ pub struct ZoneArena {
     pub source: ArenaSource,
 }
 
+impl ZoneCrate {
+    /// Whether crowns are switched on in this zone (Zone Admin; owner,
+    /// 2026-12-30): `crowns = on`.
+    pub fn crowns(&self) -> bool {
+        (self.extra.iter()).any(|(k, v)| k == "crowns" && v.eq_ignore_ascii_case("on"))
+    }
+
+    pub fn set_crowns(&mut self, on: bool) {
+        self.extra.retain(|(k, _)| k != "crowns");
+        if on {
+            self.extra.push(("crowns".into(), "on".into()));
+        }
+    }
+}
+
 /// The built-in arenas a zone can use: crate key and arena name. They
 /// bring their bots (their deploy rules are built in).
-pub const BUILTIN_ARENAS: [(&str, &str); 2] = [("svs", "svs"), ("trench", "trench")];
+pub const BUILTIN_ARENAS: [(&str, &str); 3] =
+    [("svs", "svs"), ("trench", "trench"), ("king", "king")];
 
 /// An arena's name as SubSpace/Continuum writes them: all lowercase, no
 /// spaces (owner, 2026-12-09). A pack "Flag Rush" is arena "flagrush".
@@ -383,7 +399,10 @@ mod tests {
     fn arena_names_follow_continuum() {
         assert_eq!(arena_name("Flag Rush"), "flagrush");
         assert_eq!(arena_name("  My  Big Arena "), "mybigarena");
-        assert_eq!(BUILTIN_ARENAS, [("svs", "svs"), ("trench", "trench")]);
+        assert_eq!(
+            BUILTIN_ARENAS,
+            [("svs", "svs"), ("trench", "trench"), ("king", "king")]
+        );
         // Older zone files: names shown the new way, packs still found.
         let bytes = write_zone("Z", &[svs(), pack("Flag Rush")]);
         let c = read_zone(&bytes).unwrap();
@@ -501,5 +520,19 @@ mod tests {
             let c = parse(text).unwrap_or_else(|e| panic!("{file}: {e}"));
             assert_eq!(check(&c, &lib), Ok(()), "{file}");
         }
+    }
+
+    #[test]
+    fn crowns_are_kept() {
+        let old = parse("name = A\nmap = svs\nships = svs\nmode = none\n").unwrap();
+        assert!(!old.crowns(), "zones from before");
+        let mut c = old.clone();
+        c.set_crowns(true);
+        c.set_crowns(true);
+        assert!(write(&c).matches("crowns = on").count() == 1);
+        let mut c = parse(&write(&c)).unwrap();
+        assert!(c.crowns());
+        c.set_crowns(false);
+        assert_eq!(c, old);
     }
 }
