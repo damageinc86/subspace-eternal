@@ -219,48 +219,55 @@ def forge():
     save("kwforge.wav", ring + 1.4 * burst + 0.6 * hiss, 0.7)
 
 
-# Notes of the round's start: when, how long, semitones from A3.
-GO = ((0.0, 0.62, 12), (0.66, 0.3, 10), (0.99, 0.3, 7), (1.32, 0.3, 5), (1.65, 1.35, 0))
+def crash(seconds):
+    """A crash cymbal."""
+    t = np.arange(int(RATE * seconds)) / RATE
+    hiss = high(rng.normal(size=len(t)), 3500) * (0.75 * np.exp(-t * 2.4) + np.exp(-t * 22))
+    wash = sum(np.sin(2 * np.pi * hz * t + hz) for hz in (3127, 4211, 5387, 6173, 7411, 8839)) * np.exp(-t * 3.2)
+    return hiss / np.abs(hiss).max() + 0.09 * wash
 
 
-def go(kind="synth", name="kwgo.wav"):
-    """A round begins: GOOO GO GO GO GOOOOO as long held notes that step down,
-    with an echo, and just a touch of the whammy bar at the end of each (owner,
-    2026-12-30). `kind`: "speaker" (a PC's: one bare square wave), "synth" (a
-    MIDI lead) or "guitar" (a MIDI guitar)."""
-    total = int(RATE * 4.2)
-    dry = np.zeros(total)
+def go():
+    """A round begins: GOOO GO GO GO GOOOOO on a metal guitar, with the note (G
+    sharp) and the rhythm of the original's shout. It holds its note; only the
+    last one dives on the whammy bar, and its echo fades out. A crash cymbal on
+    the first beat (owner, 2026-12-30)."""
+    total = int(RATE * 5.2)
+    rhythm, lead, drums = np.zeros(total), np.zeros(total), np.zeros(total)
     saw = lambda p: 2 * (p % 1) - 1
-    square = lambda p, wide: np.where(p % 1 < wide, 1.0, -1.0)
-    for at, long, semi in GO:
+    root = 415.3 / 4
+    for at, long in ((0.0, 1.58), (1.68, 0.23), (1.96, 0.23), (2.22, 0.2), (2.48, 1.9)):
         n = int(long * RATE)
         s = np.arange(n) / RATE
-        last = long > 1
-        # Held, then it sinks a little: most on the last one.
-        sink = -np.clip((s - long * 0.55) / (long * 0.45), 0, 1) ** 1.6 * (3.0 if last else 0.7)
-        shake = 0.18 * np.sin(2 * np.pi * 5.5 * s) * np.clip((s - 0.25) / 0.3, 0, 1)
-        hz = 220 * 2 ** ((semi + sink + shake) / 12)
-        p = np.cumsum(hz) / RATE
-        if kind == "speaker":
-            x = square(p, 0.5)
-        elif kind == "synth":
-            # Two pulses that beat against each other, and one an octave down.
-            wide = 0.36 + 0.12 * np.sin(2 * np.pi * 0.9 * (s + at))
-            x = square(p, wide) + square(p * 1.006 + 0.2, 0.5) + 0.7 * square(p / 2, 0.5) + 0.5 * saw(p * 0.996)
-        else:
-            x = sum(g * saw(p * r * d) for r, g in ((1, 1), (1.4983, 0.55), (0.5, 0.6)) for d in (0.998, 1.003))
-            x = np.tanh(low(x, 2600) * 1.6)
-        edge = np.minimum(1, s / 0.008) * np.minimum(1, (long - s) / (0.45 if last else 0.04))
+        last = at > 2.4
+        dive = -14 * np.clip((s - 0.6) / 1.3, 0, 1) ** 1.4 if last else np.zeros(n)
+        shake = 0.2 * np.sin(2 * np.pi * 5.6 * s) * np.clip((s - 0.35) / 0.4, 0, 1)
+        p = np.cumsum(root * 2 ** ((dive + shake) / 12)) / RATE
+        ends = np.minimum(1, s / 0.004) * np.minimum(1, (long - s) / (1.0 if last else 0.025))
+        bite = rng.normal(size=n) * np.exp(-s * 130)
         i = int(at * RATE)
-        dry[i : i + n] += x * edge * (0.8 + 0.2 * np.exp(-s * 6))
-    dry = low(dry, {"speaker": 6500, "synth": 4200, "guitar": 3200}[kind])
-    # The echo comes back every 0.24 seconds, softer and duller.
-    out, back = dry.copy(), dry
-    for k in range(5):
-        back = low(np.concatenate([np.zeros(int(0.24 * RATE)), back])[:total], 2800) * 0.46
-        out += back
-    out *= np.clip((4.2 - np.arange(total) / RATE) / 0.4, 0, 1)
-    save(name, out, 0.62)
+        # A power chord on two guitars.
+        x = sum(g * saw(p * r * d + d * 7) for r, g in ((1, 1), (1.4983, 0.7), (2, 0.6)) for d in (0.9975, 1.0025))
+        x = np.tanh(high(low(x, 2400), 110) * 1.7) + 0.5 * bite
+        rhythm[i : i + n] += x * ends
+        # And the note that the voice holds, on a third one.
+        y = saw(p * 4) + 0.8 * saw(p * 4.012 + 0.4) + 0.4 * saw(p * 2)
+        lead[i : i + n] += np.tanh(y * (1.6 + 1.2 * np.exp(-s * 5))) * ends
+        d = drum()
+        drums[i : i + len(d)] += d * (1 if at == 0 or last else 0.6)
+    g = 0.55 * low(high(rhythm, 80), 3200) + 0.5 * low(high(lead, 300), 3400)
+    g /= np.abs(g).max()
+    # The echo of the last note comes back every 0.27 seconds.
+    tail = np.where(np.arange(total) > 2.48 * RATE, g, 0)
+    out = 0.62 * g
+    for k in range(6):
+        tail = low(np.concatenate([np.zeros(int(0.27 * RATE)), tail])[:total], 2600) * 0.55
+        out += 0.5 * tail
+    out += 0.38 * drums / np.abs(drums).max()
+    c = crash(2.6)
+    out[: len(c)] += 0.5 * c
+    out *= np.clip((5.2 - np.arange(total) / RATE) / 0.8, 0, 1)
+    save("kwgo.wav", out)
 
 
 if __name__ == "__main__":
