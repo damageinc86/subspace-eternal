@@ -3132,6 +3132,7 @@ Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In s
   other one for itself (`desk::watch`). Leaving things out for 10 minutes counts as being gone.
 - Zones and games learn all directories that can be reached from outside from the one they know; nobody types more than one address. One gone
   for 7 days is replaced in the zone's settings (`server::listing`).
+- The real network begins empty, with a new genesis: no program brings anything along from test networks (owner, 2026-12-29; L52).
 - Dated copies in the folder `copies` (`directory::copies`). No message can make a directory delete pilots.
 - Every pilot gets a pilot code (`Account::get_code`).
 - No owner of a directory reads any chat. Channels are locked with their name by the game, and directories only know a mark of it
