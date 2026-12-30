@@ -51,6 +51,7 @@ Paint it in DCME, with these regions (capital letters, spaces and `_` don't matt
 `station 1 laser` + `station 1 mace` and so on. Close the hive's openings with **door tiles** (162 to 169 in the tileset): the mode opens and closes them.
 Every area may have any size and shape; the game's pictures follow it. Only a station has one size: paint each half about 4 x 3 tiles, side by side or one
 above the other. Around the track leave room for the freighter, 5 tiles wide and 20 long with its docks.
+An angled track is tiles placed corner to corner: one across and one up (or down) each time gives 45 degrees. Other slopes mix straight and corner steps.
 Put the map in a folder inside `maps`, choose it in the Game mode builder: what is missing is listed in red.
 
 ## Numbers you can change
