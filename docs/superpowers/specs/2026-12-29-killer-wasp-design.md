@@ -324,8 +324,17 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - "Treat the nugget like a legacy subspace powerball." From `powerb.bm2` and `Soccer.cpp` of nullspace and zero (they agree): 16 x 16 pixels, 10 pictures,
   one round a second; carried with its middle at the ship's radius less 4 pixels (10 for a Spider) and drawn **under** the ship; dim while nobody can catch it;
   sparks every 5 ticks that last 30. `assets/wasp/nugget.png` has the same three rows as `powerb.bm2`. No halo, no glint. (Not confirmed in Continuum's own program.)
-- Not taken over: how a thrown ball rolls and is caught (leftovers, Q47).
 - One region makes a station, see section 5's table; `scan::halves` cuts it across its longer side. The first map uses it.
 - Preview: `docs/mockups/killer-wasp-nugget.gif`.
 - Molasses is a field of gas (owner, 2026-12-30: "more of a gaseous cloudy field, and not really a bubbling up slimy area"): soft puffs, some for every
   tile, that wander, turn and swell; amber smoke with brighter billows. It thins out at the edge and takes any shape. It slows ships as before.
+
+## 16. Throws: caught by friends, knocked away by enemies (owner, 2026-12-30, as in KQB)
+
+- A thrown nugget rolls out with the original ball's formula (`Soccer.cpp`): each tick speed x (1,000,000 - 70 x ticks) / 1,000,000, and turns round at walls.
+  From a standing ship 26 tiles in 2.6 seconds; under 20 pixels a second it lies still. (Friction 70 is ours; most zones have 12, which is 56 tiles.)
+- **A teammate** catches it on touch: a worker with free hands [call: others let it pass; so does the thrower, until it lies still].
+- **An enemy**, whatever his ship, knocks it away on touch: it bounces off him as off a round moving wall and keeps its inertia [call: 1.5 times a throw at most].
+  From then on it is dim and nobody can catch it until it lies still; then any worker of either team can take it.
+- A knocked nugget still counts in an empty bay it rolls into [call]. Ships held at a dock or in a station don't touch it [call].
+- `.kw friend` puts a teammate in front of you to try it.

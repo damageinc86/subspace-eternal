@@ -1,5 +1,6 @@
 //! Cargo: pods lie in their fields, workers carry them one at a time, throw
-//! them, and fill their team's bays.
+//! them, and fill their team's bays. A throw is caught by teammates and
+//! knocked away by enemies (owner, 2026-12-30, as in Killer Queen Black).
 
 use super::rules::WaspRules;
 use super::scan::{shares, spread, Layout};
@@ -15,11 +16,19 @@ const THROW: i64 = 3000;
 pub fn nose(radius: i64) -> i64 {
     (radius - 4).max(0)
 }
-/// Ticks it flies at most, and between two throws.
-const FLIGHT: u32 = 150;
+/// How soon it slows down: the original's `SoccerBallFriction`. (12 in most
+/// zones, which is 56 tiles; this is 26.)
+const FRICTION: i64 = 70;
+/// Slower than this it lies still (pixels per 10 s), and no knock makes it
+/// faster than that.
+const REST: i64 = 200;
+const FASTEST: i64 = 4500;
+/// Half a pod, in pixels: this far from a hull it touches it.
+const HALF: i64 = 8;
+/// Ticks between two throws.
 pub const THROW_DELAY: u32 = 100;
 /// A pod is picked up from this far beyond the hull, in pixels.
-const REACH: i64 = 8;
+const REACH: i64 = HALF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -34,7 +43,11 @@ pub enum Place {
         vx: i64,
         vy: i64,
         by: u16,
+        /// The thrower's team.
+        team: u16,
         ticks: u32,
+        /// An enemy knocked it away: nobody can have it until it lies still.
+        loose: bool,
     },
     /// In a bay, or spent on an upgrade; ticks until it is back (0: never).
     Used(u32),
@@ -61,6 +74,15 @@ pub enum CargoNews {
         player: u16,
         team: u16,
         bay: usize,
+    },
+    /// Player `by`'s throw: caught by a teammate, knocked away by an enemy.
+    Caught {
+        player: u16,
+        by: u16,
+    },
+    Deflected {
+        player: u16,
+        by: u16,
     },
     Dropped(u16),
     Lost(u16),
@@ -91,6 +113,28 @@ fn open_nose(world: &World, id: u16) -> (i64, i64) {
     } else {
         (s.x, s.y)
     }
+}
+
+/// A pod at `at` with speed `v` bounces off ship `id` as a ball off a round
+/// wall that moves: its new speed. None if they are moving apart.
+fn knocked(world: &World, id: u16, at: (i64, i64), v: (i64, i64)) -> Option<(i64, i64)> {
+    let s = &world.players[id as usize].ship;
+    let (rx, ry) = (v.0 - s.vx, v.1 - s.vy);
+    let (mut nx, mut ny) = (at.0 - s.x, at.1 - s.y);
+    if (nx, ny) == (0, 0) {
+        (nx, ny) = (-rx, -ry);
+    }
+    let far = nx * nx + ny * ny;
+    let into = rx * nx + ry * ny;
+    if into >= 0 || far == 0 {
+        return None;
+    }
+    let (vx, vy) = (v.0 - 2 * into * nx / far, v.1 - 2 * into * ny / far);
+    let fast = (vx * vx + vy * vy).isqrt();
+    if fast > FASTEST {
+        return Some((vx * FASTEST / fast, vy * FASTEST / fast));
+    }
+    Some((vx, vy))
 }
 
 impl Cargo {
@@ -161,6 +205,36 @@ impl Cargo {
         Place::Lying { x, y }
     }
 
+    /// The nearest ship that meets a pod thrown by `by`: any enemy, or a
+    /// teammate who could catch it. (Ships held at a dock or in a station, and
+    /// teammates with full hands, let it pass; so does the thrower.)
+    fn touched(
+        &self,
+        world: &World,
+        at: (i64, i64),
+        by: u16,
+        team: u16,
+        loose: bool,
+    ) -> Option<u16> {
+        world
+            .players
+            .iter()
+            .filter(|p| p.id != by && p.frequency <= 1 && alive(world, p.id))
+            .filter(|p| world.duty(p.id).is_some_and(|d| d.hold.is_none()))
+            .filter(|p| {
+                p.frequency != team
+                    || !loose && free_worker(world, p.id, team) && self.carried_by(p.id).is_none()
+            })
+            .filter_map(|p| {
+                let reach = (world.ships[p.kind.index()].radius_pixels() + HALF) * PIXEL;
+                let (x, y) = place(world, p.id);
+                let d = (x - at.0).pow(2) + (y - at.1).pow(2);
+                (d <= reach * reach).then_some((d, p.id))
+            })
+            .min()
+            .map(|(_, id)| id)
+    }
+
     pub fn tick(&mut self, world: &mut World, l: &Layout) -> Vec<CargoNews> {
         let mut out = Vec::new();
         let returns = self.returns;
@@ -222,7 +296,9 @@ impl Cargo {
                 vx: s.vx + dx,
                 vy: s.vy + dy,
                 by: id,
+                team: world.players[id as usize].frequency,
                 ticks: 0,
+                loose: false,
             };
         }
         // In the air.
@@ -233,7 +309,9 @@ impl Cargo {
                 mut vx,
                 mut vy,
                 by,
+                team: from,
                 ticks,
+                mut loose,
             } = self.pods[i].place
             else {
                 continue;
@@ -271,7 +349,28 @@ impl Cargo {
                     team,
                     bay,
                 });
-            } else if ticks + 1 >= FLIGHT {
+                continue;
+            }
+            // It rolls out as the original's ball does.
+            let left = (1_000_000 - FRICTION * i64::from(ticks)).max(0) / 1000;
+            (vx, vy) = (vx * left / 1000, vy * left / 1000);
+            match self.touched(world, (x, y), by, from, loose) {
+                Some(id) if world.players[id as usize].frequency == from => {
+                    self.pods[i].place = Place::Carried(id);
+                    self.pods[i].last = place(world, id);
+                    out.push(CargoNews::Caught { player: id, by });
+                    continue;
+                }
+                Some(id) => {
+                    if let Some(v) = knocked(world, id, (x, y), (vx, vy)) {
+                        (vx, vy) = v;
+                        loose = true;
+                        out.push(CargoNews::Deflected { player: id, by });
+                    }
+                }
+                None => {}
+            }
+            if vx * vx + vy * vy < REST * REST {
                 self.pods[i].place = Cargo::lay(&world.map, (x, y));
             } else {
                 self.pods[i].place = Place::Flying {
@@ -280,7 +379,9 @@ impl Cargo {
                     vx,
                     vy,
                     by,
+                    team: from,
                     ticks: ticks + 1,
+                    loose,
                 };
             }
         }
@@ -442,12 +543,108 @@ mod tests {
         w.players[0].ship.rotation = 10_000;
         run(&mut w, &l, &mut c, &[0], 1);
         assert!(matches!(c.pods[0].place, Place::Flying { .. }));
-        run(&mut w, &l, &mut c, &[], 150);
-        // 150 ticks at 3 pixels: 28 tiles.
+        // It slows down on the way.
+        let speed = |c: &Cargo| match c.pods[0].place {
+            Place::Flying { vx, .. } => vx,
+            _ => 0,
+        };
+        run(&mut w, &l, &mut c, &[], 100);
+        let half = speed(&c);
+        run(&mut w, &l, &mut c, &[], 100);
+        assert!(half < 2500 && speed(&c) < half * 2 / 3, "{half}");
+        run(&mut w, &l, &mut c, &[], 100);
         match c.pods[0].place {
-            Place::Lying { x, .. } => assert!((77..=79).contains(&(x / TILE)), "{}", x / TILE),
+            Place::Lying { x, .. } => assert!((75..=77).contains(&(x / TILE)), "{}", x / TILE),
             p => panic!("{p:?}"),
         }
+    }
+
+    /// Player 0 (orange) at (50, 120) throws to the right, at player 1 ten
+    /// tiles away.
+    fn throw_at(f: u16, kind: ShipKind) -> (World, Layout, Cargo, Vec<CargoNews>) {
+        let (mut w, l, mut c) = begin(&[(0, WORKER, 50, 120), (f, kind, 60, 120)]);
+        c.pods[0].place = Place::Carried(0);
+        w.players[0].ship.rotation = 10_000;
+        let mut news = run(&mut w, &l, &mut c, &[0], 1);
+        news.extend(run(&mut w, &l, &mut c, &[], 70));
+        (w, l, c, news)
+    }
+
+    #[test]
+    fn a_teammate_catches_a_throw() {
+        let (_, _, c, news) = throw_at(0, WORKER);
+        assert_eq!(news, [CargoNews::Caught { player: 1, by: 0 }]);
+        assert_eq!(c.pods[0].place, Place::Carried(1));
+        // A warrior of the team can't, and it flies past him.
+        let (_, _, c, news) = throw_at(0, ShipKind::Lancaster);
+        assert!(news.is_empty(), "{news:?}");
+        assert!(matches!(c.pods[0].place, Place::Flying { x, .. } if x > 61 * TILE));
+    }
+
+    #[test]
+    fn an_enemy_knocks_a_throw_away_and_nobody_has_it_until_it_lies() {
+        for kind in [WORKER, super::super::QUEEN, ShipKind::Lancaster] {
+            let (mut w, l, mut c, news) = throw_at(1, kind);
+            assert_eq!(
+                news,
+                [CargoNews::Deflected { player: 1, by: 0 }],
+                "{kind:?}"
+            );
+            // Back it goes, through its thrower.
+            assert!(matches!(
+                c.pods[0].place,
+                Place::Flying { vx, loose: true, .. } if vx < 0
+            ));
+            let mut ticks = 0;
+            while let Place::Flying { x, y, .. } = c.pods[0].place {
+                // He sits on it all the way.
+                let s = &mut w.players[0].ship;
+                (s.x, s.y) = (x, y);
+                let news = run(&mut w, &l, &mut c, &[], 1);
+                assert!(
+                    news.is_empty() || news == [CargoNews::Picked(0)],
+                    "{news:?}"
+                );
+                ticks += 1;
+            }
+            assert!((100..300).contains(&ticks), "{ticks}");
+            run(&mut w, &l, &mut c, &[], 1);
+            assert_eq!(c.pods[0].place, Place::Carried(0));
+        }
+    }
+
+    #[test]
+    fn whoever_knocked_it_away_may_fetch_it() {
+        let (mut w, l, mut c, _) = throw_at(1, WORKER);
+        put(&mut w, 0, (20, 120));
+        run(&mut w, &l, &mut c, &[], 300);
+        let Place::Lying { x, y } = c.pods[0].place else {
+            panic!("{:?}", c.pods[0]);
+        };
+        put(&mut w, 1, tile_of((x, y)));
+        assert_eq!(run(&mut w, &l, &mut c, &[], 1), [CargoNews::Picked(1)]);
+    }
+
+    #[test]
+    fn a_knock_goes_the_way_it_was_hit_and_never_too_fast() {
+        let (mut w, ..) = begin(&[(1, WORKER, 60, 120)]);
+        let (x, y) = place(&w, 0);
+        // From the left against a ship at rest: straight back.
+        let far = 20 * PIXEL;
+        assert_eq!(knocked(&w, 0, (x - far, y), (3000, 0)), Some((-3000, 0)));
+        // Hit on its shoulder: off to the side.
+        assert_eq!(
+            knocked(&w, 0, (x - far, y - far), (3000, 0)),
+            Some((0, -3000))
+        );
+        // Already leaving.
+        assert_eq!(knocked(&w, 0, (x - far, y), (-3000, 0)), None);
+        // Rammed.
+        w.players[0].ship.vx = -6000;
+        assert_eq!(knocked(&w, 0, (x - far, y), (3000, 0)), Some((-FASTEST, 0)));
+        // In the very same place.
+        w.players[0].ship.vx = 0;
+        assert_eq!(knocked(&w, 0, (x, y), (3000, 0)), Some((-3000, 0)));
     }
 
     #[test]

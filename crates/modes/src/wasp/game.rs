@@ -92,7 +92,8 @@ pub struct StationView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PodView {
     Lying(i64, i64),
-    Flying(i64, i64),
+    /// And whether it was knocked away, so that nobody can catch it.
+    Flying(i64, i64, bool),
     Carried(u16),
 }
 
@@ -280,7 +281,7 @@ impl Wasp {
                 .iter()
                 .filter_map(|p| match p.place {
                     Place::Lying { x, y } => Some(PodView::Lying(x, y)),
-                    Place::Flying { x, y, .. } => Some(PodView::Flying(x, y)),
+                    Place::Flying { x, y, loose, .. } => Some(PodView::Flying(x, y, loose)),
                     Place::Carried(id) => Some(PodView::Carried(id)),
                     Place::Used(_) => None,
                 })
@@ -486,7 +487,7 @@ impl Wasp {
     fn practise(&mut self, world: &mut World, me: u16, words: &[&str]) -> Out {
         const HELP: &str = "To try things alone: .kw queen, worker, laser, mace, sword, speed or \
                             shield changes you; .kw claim gives your team all stations; .kw pod \
-                            gives you a pod; .kw enemy puts an enemy worker in front of you; \
+                            gives you a pod; .kw enemy (or friend) puts a worker in front of you; \
                             .kw block lets him dock; .kw clear takes him away.";
         let [word] = words else { return say(HELP) };
         if !matches!(self.phase, Phase::Playing(_)) {
@@ -534,14 +535,18 @@ impl Wasp {
                     None => say("There are no pods left."),
                 }
             }
-            "enemy" => {
+            w @ ("enemy" | "friend") => {
                 self.remove_dummy(world);
                 let s = world.players[i].ship;
-                let id = world.add_player(WORKER, 1 - f);
+                let id = world.add_player(WORKER, if w == "enemy" { 1 - f } else { f });
                 self.dummy = Some(id);
                 let (dx, dy) = sim::trig::scaled(s.direction(), 5 * 16);
                 self.put_dummy = Some((s.x + dx * PIXEL, s.y + dy * PIXEL));
-                say("An enemy worker is in front of you.")
+                say(if w == "enemy" {
+                    "An enemy worker is in front of you."
+                } else {
+                    "A worker of your team is in front of you."
+                })
             }
             "block" => {
                 let Some(l) = &self.layout else {
@@ -756,6 +761,8 @@ impl Wasp {
                 }
             } else if playing {
                 // A round goes on with a queen, if there is anybody.
+                // (The one to practise with doesn't count.)
+                let all: Vec<u16> = all.into_iter().filter(|&p| self.dummy != Some(p)).collect();
                 let up: Vec<u16> = all.iter().copied().filter(|&p| alive(world, p)).collect();
                 if self.queen[f as usize].is_none() && all.len() > 1 {
                     // A bot first, then a worker, then a warrior.
@@ -1721,6 +1728,18 @@ mod tests {
         assert!(t.g.view().pods.contains(&PodView::Carried(0)));
         t.type_(0, ".kw claim");
         assert!(t.g.view().stations.iter().all(|s| s.owner == Some(0)));
+        // Thrown to a friend.
+        put(&mut t.w, 0, (50, 100));
+        t.w.players[0].ship.rotation = 0;
+        t.type_(0, ".kw friend");
+        t.run(4, &[]);
+        assert_eq!(t.kind(0), WORKER);
+        let friend = t.g.dummy.unwrap();
+        t.run(1, &[0]);
+        t.run(60, &[]);
+        assert!(t.g.view().pods.contains(&PodView::Carried(friend)));
+        t.type_(0, ".kw clear");
+        t.run(2, &[]);
         // An enemy in front, killed with the sword.
         put(&mut t.w, 0, (50, 100));
         t.run(1, &[]);

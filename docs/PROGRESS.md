@@ -2426,3 +2426,7 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Nugget: size, place on the ship, pace, dim flight and sparks are the original ball's. Stations: `station 1 laser & mace`, 8 x 4 or 4 x 8 tiles.
 - Asked him: should a thrown nugget also roll out and be caught like the original's ball? (leftovers)
 - Molasses is now a drifting cloud of amber gas instead of syrup (his wish).
+
+## 2026-12-30, afternoon — Killer Wasp: catching and deflecting
+
+- Throws roll out like the original's ball; teammates catch, enemies knock away, then nobody has it until it lies still (his rules). `.kw friend` is new.

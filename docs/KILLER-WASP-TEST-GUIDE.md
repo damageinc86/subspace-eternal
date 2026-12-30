@@ -17,7 +17,9 @@ This build is for you alone, in the Game mode builder. The other pilots come nex
 |---|---|
 | Worker: fly over a yellow pod | You hold it in front of your nose |
 | Fly with it into one of the outlined squares in your hive | The square is full, `Cargo 01/12` on top |
-| Worker with a pod: press **Ctrl** | You throw it. If it lands in one of the enemy's empty squares, it counts for them |
+| Worker with a pod: press **Ctrl** | You throw it: it rolls out and bounces off walls. If it lands in one of the enemy's empty squares, it counts for them |
+| Throw it at a teammate (`.kw friend`) | A worker with free hands catches it and flies on with it |
+| Throw it at an enemy (`.kw enemy`) | It bounces off him and goes dim. Nobody can take it until it lies still, then any worker of either team can |
 | Fly through the brown molasses | You slow down |
 | Worker: fly into the orange ring at the freighter | You are locked in and push it towards your finish line |
 | Press **Ctrl** there | You are let go; nothing is fired |
@@ -37,7 +39,7 @@ Type them during a round:
 | `.kw sword`, `.kw mace`, `.kw laser`, `.kw speed`, `.kw shield` | You have it at once |
 | `.kw claim` | All stations are yours |
 | `.kw pod` | You carry a pod |
-| `.kw enemy` | An enemy worker stands in front of you |
+| `.kw enemy`, `.kw friend` | An enemy worker, or one of your team, stands in front of you |
 | `.kw block` | He docks at the freighter. Dock first yourself, then type it: he heats up and explodes after 4.6 seconds |
 | `.kw clear` | He is gone |
 

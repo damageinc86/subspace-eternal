@@ -470,8 +470,8 @@ impl WaspArt {
         for (i, p) in v.pods.iter().enumerate() {
             let (x, y, row) = match *p {
                 PodView::Lying(x, y) => (x, y, 0),
-                // Nobody can catch it yet: dim, like the original's ball.
-                PodView::Flying(x, y) => (x, y, 1),
+                // Dim while nobody can catch it, like the original's ball.
+                PodView::Flying(x, y, loose) => (x, y, u8::from(loose)),
                 PodView::Carried(_) => continue,
             };
             let (x, y) = to(x as f32 / 1000.0, y as f32 / 1000.0);

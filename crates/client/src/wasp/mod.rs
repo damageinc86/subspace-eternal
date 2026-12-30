@@ -31,6 +31,25 @@ fn faded(c: Color, a: f32) -> Color {
     Color { a: c.a * a, ..c }
 }
 
+/// Where a nugget has just been knocked away.
+fn knocks(old: &View, new: &View) -> Vec<(i64, i64)> {
+    let loose = |v: &View| -> Vec<(i64, i64)> {
+        v.pods
+            .iter()
+            .filter_map(|p| match *p {
+                PodView::Flying(x, y, true) => Some((x, y)),
+                _ => None,
+            })
+            .collect()
+    };
+    // (Two pictures of the same one lie close together.)
+    let was = loose(old);
+    let near = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) < 64_000;
+    let mut now = loose(new);
+    now.retain(|&n| !was.iter().any(|&w| near(w, n)));
+    now
+}
+
 /// Flying nuggets leave a spark every few ticks; old ones go.
 fn leave_sparks(sparks: &mut Vec<art::Spark>, v: &View, now: u64) {
     use art::Spark;
@@ -41,7 +60,7 @@ fn leave_sparks(sparks: &mut Vec<art::Spark>, v: &View, now: u64) {
         return;
     }
     sparks.extend(v.pods.iter().filter_map(|p| match *p {
-        PodView::Flying(x, y) => Some(Spark {
+        PodView::Flying(x, y, _) => Some(Spark {
             x: x as f32 / 1000.0,
             y: y as f32 / 1000.0,
             since,
@@ -83,6 +102,9 @@ impl Screen {
         if let Some(old) = &self.view {
             for sfx in news(old, &new, game.me) {
                 sounds.play(sfx);
+            }
+            for at in knocks(old, &new) {
+                sounds.play_at(Sfx::BallBounce, near_point(game, at));
             }
             for (a, b) in old.stations.iter().zip(&new.stations) {
                 if let Some(sfx) = station::news(a.inside.as_ref(), b.inside.as_ref()) {
@@ -323,6 +345,14 @@ mod tests {
         b.pods.push(PodView::Carried(3));
         b.filled[1][4] = true;
         assert_eq!(news(&a, &b, 3), [Sfx::Prize, Sfx::Flag]);
+        // A knocked nugget once, where it is.
+        let mut c = playing();
+        c.pods.push(PodView::Flying(500_000, 500_000, false));
+        assert!(knocks(&a, &c).is_empty());
+        let mut d = playing();
+        d.pods.push(PodView::Flying(498_000, 500_000, true));
+        assert_eq!(knocks(&c, &d), [(498_000, 500_000)]);
+        assert!(knocks(&d, &d.clone()).is_empty());
         // Somebody else's pod isn't.
         assert_eq!(news(&a, &b, 2), [Sfx::Flag]);
         assert!(news(&b, &b.clone(), 3).is_empty());
