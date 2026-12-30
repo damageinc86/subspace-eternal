@@ -989,7 +989,7 @@ impl People {
                 (s, took)
             }
             Some(o) if o.story.mark != t.mark => {
-                return Err("Another pilot has that number here.".into());
+                return Err(crate::story::THAT_NUMBER.into());
             }
             Some(o) => {
                 let mut s = o.story.clone();

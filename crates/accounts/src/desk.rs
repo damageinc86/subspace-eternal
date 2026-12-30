@@ -1358,6 +1358,12 @@ impl Desk {
             return Err(JUNK.into());
         }
         self.is_free(name)?;
+        // (Before the name is kept for him.)
+        let other =
+            |s: &crate::story::Story| s.mark != n.mark || s.steps().first() != n.steps.first();
+        if self.people.story(&id).is_some_and(other) {
+            return Err(crate::story::THAT_NUMBER.into());
+        }
         n.name.clone_from(name);
         // (Only what is right counts for the limits.)
         let told = |steps: &[Step]| Told {

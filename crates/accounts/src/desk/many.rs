@@ -289,6 +289,31 @@ fn a_second_directory_needs_only_the_address() {
     assert_eq!(w.with(0, |d| d.people.len()), 2);
 }
 
+/// The first pilot of a computer has the number it had before. The next one, made at
+/// another directory while the first one is gone, needs one of its own.
+#[test]
+fn a_second_pilot_is_made_at_the_second_directory() {
+    let w = World::new("numbers", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    let first = w.pc("a").join("player.key");
+    std::fs::create_dir_all(w.pc("a")).unwrap();
+    let id = Key::at(&first).unwrap().id();
+    let new = |i: usize, name| {
+        let who = (name, PASSWORD, "");
+        make(&w.pc("a"), &mut w.talk(i), who, "PC", Some(&first)).unwrap()
+    };
+    assert_eq!(new(0, "Dave").id, id);
+    w.even(&[0, 1]);
+    w.stop(0);
+    let two = new(1, "Puppets");
+    assert_ne!(two.id, id);
+    assert_eq!(w.with(1, |d| d.people.len()), 2);
+    w.start(0, &[]);
+    w.even(&[0, 1]);
+    assert_eq!(w.with(0, |d| d.people.len()), 2);
+}
+
 /// Pilots of older builds come without the work, and their owner may never
 /// play again: their directory does it for them.
 #[test]

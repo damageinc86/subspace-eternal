@@ -20,6 +20,7 @@ use std::cmp::Reverse;
 
 /// Steps without the password in a row: whoever has a stolen computer can't
 /// fill the story up.
+pub const THAT_NUMBER: &str = "Another pilot has that number here.";
 pub const MOST_WEAK: usize = 20;
 /// And about squads, between two with the password.
 const MOST_SQUADS: usize = 200;
@@ -698,7 +699,7 @@ impl Story {
         };
         if k == 0 {
             // (Two beginnings with the same key: he did that himself.)
-            return no("Another pilot has that number here.");
+            return no(THAT_NUMBER);
         }
         if k == self.steps.len() {
             return self.go_on(rest, told, now);

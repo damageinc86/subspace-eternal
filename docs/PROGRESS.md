@@ -2355,3 +2355,9 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   shown. Now: one line for each directory typed. If it doesn't answer, the one that has the zone takes its place on the screen, below it "in place of ...,
   which is away"; meanwhile "cluster still healthy, re-directing to next in line...". Away for 7 days: replaced for good and kept (`Listing::replace`).
 - Only directories that another one could call back from outside are told to zones and games. A PC behind a router without port 7700 is a backup only.
+
+## 2026-12-29, night — "Another pilot has that number here"
+
+- He made a pilot at his PC's directory while genesis was off. The first pilot of a computer takes the number the computer had (`player.key`);
+  `first_key` only looked for that number among pilots of the same directory's group, so the second one got it again. Now any pilot counts, and
+  `pilot::make` takes a new number if the directory knows it. The directory looks at the number before it keeps the name.

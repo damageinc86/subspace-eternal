@@ -937,11 +937,14 @@ impl Window {
 
     /// The key public zones knew this computer by so far, for the first
     /// pilot made here.
+    /// (Whichever directory that one was made at: they share all pilots.)
     fn first_key(&self, v: &View) -> Option<PathBuf> {
-        let View::Make(book) = v else { return None };
+        if !matches!(v, View::Make(_)) {
+            return None;
+        }
         let f = self.dir.join("player.key");
         let id = f.is_file().then(|| Key::at(&f).ok())??.id();
-        let taken = self.accounts.iter().any(|a| a.book == *book && a.id == id);
+        let taken = self.accounts.iter().any(|a| a.id == id);
         (!taken).then_some(f)
     }
 

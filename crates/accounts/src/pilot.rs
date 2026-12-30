@@ -1324,6 +1324,22 @@ fn device(dir: &Path, book: &Id, id: Option<&Id>, first: Option<&Path>) -> Resul
 pub fn make(
     dir: &Path,
     t: &mut Talk,
+    who: (&str, &str, &str),
+    label: &str,
+    first: Option<&Path>,
+) -> Result<Account, String> {
+    match make_with(dir, t, who, label, first) {
+        // (Some pilot has it, though none on this computer: made here once, say.)
+        Err(e) if first.is_some() && e == crate::story::THAT_NUMBER => {
+            make_with(dir, t, who, label, None)
+        }
+        r => r,
+    }
+}
+
+fn make_with(
+    dir: &Path,
+    t: &mut Talk,
     (name, password, email): (&str, &str, &str),
     label: &str,
     first: Option<&Path>,
