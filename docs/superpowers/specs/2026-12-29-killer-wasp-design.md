@@ -1,0 +1,277 @@
+# Killer Wasp: design
+
+*Owner: damageinc86, 2026-12-29; he named it the same evening (it began as "Freighter War"). Approved 2026-12-29 ("yes i like that", then asked for the
+branch). Branch: `possible-game-mode-killer-wasp`, from `main`. Nothing built yet.*
+
+A top-down spaceship take on Killer Queen Black (KQB): two teams, three ways to win,
+one queen each, and a slow freighter in place of the snail.
+
+Marks: **[owner]** he decided it. **[KQB]** as in the original. **[call]** Claude's
+choice, open to change. All times, speeds and sizes are first values to tune by flying;
+each is a setting in the mode's file, shown on screen.
+
+Pictures: `docs/mockups/killer-wasp-ship-colours.png` (ships, and the blocker heating up),
+`docs/mockups/killer-wasp-laser-sword.gif`.
+
+## 1. Why, and what would make it good
+
+The owner wants brand-new modes the game never had. This one gives every pilot a
+useful job, also a weak shot. It must be fun alone with bots, and with two people and bots.
+
+**Goals**
+- All three ways to win are real threats in every match.
+- Someone who never played KQB understands it after one round.
+- The freighter is built so that a payload mode can use it later.
+
+**Not in this project:** real art (placeholders are fine [owner]), several maps,
+maps that wrap round at the edges, ranked play.
+
+**It would be a failure if**
+- normal zones or the flight physics changed in any way;
+- one weapon, or stalling the freighter, decided every round;
+- players needed a menu or typed commands during a fight;
+- it used KQB's name, art, music or map layouts. We take the rules, not the look.
+
+## 2. Teams and match
+
+- 4 against 4: one queen, three workers [KQB]. Bots fill empty seats.
+- **Orange** (frequency 0): neon orange, light tan accents. **Blue** (frequency 1): neon
+  light blue, medium and dark blue accents [owner]. Everybody sees the same colours.
+- `.startkw` [owner] begins a match, 10-second countdown. First to **3 rounds** [KQB]. After a
+  round: the result for 3 seconds, a 5-second countdown, everything back in place.
+- No time limit; an optional one is in the file, off [call].
+- **Who is queen [call]:** between rounds the first person of a team to pick the queen
+  in the Ships menu. Nobody picks: a bot; no bots: a random pilot. If she leaves
+  mid-round, a bot takes over, or else a random worker. Her lives don't change.
+- A fifth person watches. Someone who joins mid-round takes a bot's place when that
+  bot next dies, as a worker.
+
+## 3. Three ways to win
+
+A round ends the moment one of these happens:
+
+| Win | How |
+|---|---|
+| **Military** | The enemy queen dies for the 3rd time |
+| **Cargo** | All 12 of your cargo bays are full |
+| **Freighter** | The freighter's nose crosses your finish line |
+
+If two happen in the same instant: military, then cargo, then freighter [call].
+
+## 4. Pilots
+
+One hit kills everyone [KQB]; a shield is the only protection. Everyone comes back in
+their own base after 3.2 seconds [KQB], and can't be hurt until they leave it (at most
+5 seconds [call]). Greens, flags, warping, attaching, bombs, mines, cloak and every
+other item are off.
+
+| | Worker | Warrior | Queen |
+|---|---|---|---|
+| Ship | Spider [owner] | Lancaster in bulky armour [owner] | Nightwasp [owner] |
+| Speed | Slow, no afterburner | Fast | Fastest |
+| Lives | Endless | Endless; comes back as a worker | 3 |
+| Cargo, docking | Yes | No | No |
+| Stations | Uses them | No | Claims them |
+| **Ctrl** | Lets go of the dock, or throws the pod; otherwise nothing | Weapon | Deadly dash |
+
+Speed and size take the place of KQB's height. Workers are small enough for **service
+tunnels** that warriors and the queen don't fit into (normal `Radius` settings).
+
+**The queen's dash [owner]:** Ctrl throws her about 6 tiles forward in 0.25 seconds.
+Any enemy she touches dies. She can dash again after 0.3 seconds [KQB]. She has no guns.
+Armour is only for looks: a warrior dies from one hit like everybody else [call].
+
+## 5. Cargo
+
+- A worker carries one pod: he picks it up by touching it, and it shows on his ship.
+- Flying into an empty bay of his own base delivers it. Nobody can take it out again [KQB].
+- If he dies, the pod stays where he was. Warriors and queens can't carry it.
+- **Throwing [KQB]:** Ctrl throws the pod forward. A thrown pod that reaches an empty
+  bay counts, also off a wall. One throw a second. It hurts nobody.
+- About 48 pods on the map. **They don't grow back** [KQB], so a map can run dry; then only the
+  other two wins remain. "Come back after N seconds" is in the file, off.
+
+## 6. Upgrade stations
+
+- A station works for a team only **after its queen claimed it** by touching it [owner].
+  The enemy queen can flip it. An unclaimed one works for nobody [owner; KQB lets both use it].
+- Each station has two sides with a different upgrade on each. **The side you fly in
+  is your choice** [owner]. No menu.
+- It costs the pod you carry [KQB]. Without one, or if the station isn't yours, you just
+  fly over it.
+- It envelops you for 2.5 seconds [KQB], then you come out on the far side, changed.
+- One ship at a time. You can be killed inside; the pod is lost then. If the enemy queen flips the
+  station meanwhile, you are put out unchanged, with your pod [call].
+
+| Upgrade | What it does |
+|---|---|
+| **Laser** | One long, fast shot every 4 seconds [KQB] |
+| **Mace** | Hits everything within 2.5 tiles all round for a moment, every 0.6 seconds [KQB] |
+| **Sword** | A laser blade grows from a mount on top of the hull, over the nose and 3 tiles beyond it, and swoops left, then right [owner]; every 0.4 seconds [KQB] |
+| **Speed** | Faster ship; pushes the freighter 35% faster. You stay a worker |
+| **Shield** | Stops 4 hits [owner], from the front only [owner]. You stay a worker |
+
+- With Speed, weapons are ready sooner [KQB]: laser 2.8 seconds, mace 0.5, sword 0.3.
+- **Order matters.** Warriors can't carry pods, so speed and shield must be fetched
+  *before* the weapon. A fully equipped warrior costs three pods and three trips.
+- **The blade kills where you see it:** what it touches during the swing dies, 60 degrees to
+  each side of the nose. It is drawn over the ship and turns about the ship's middle, so it never looks
+  cut off [owner]. The mount also marks a sword warrior when he isn't swinging. It swings from the ship, so turning while it is out turns the blade as well [call].
+  Placeholder: `docs/mockups/killer-wasp-laser-sword.gif`, in the team's colour.
+- Upgrades last until you die.
+
+**Shield details**
+- It covers 120 degrees in front, 60 to each side of the nose [call].
+- It is down for the moment of your own attack [KQB]. So a shielded warrior can be
+  hit while he swings.
+- Each stopped hit pushes both ships apart and dims the shield. After the 4th it is
+  gone. It doesn't recharge.
+- It works while docked too, facing the way the ship faces.
+
+**Head-on:** two attacks that meet nose to nose push both ships back and kill nobody [call].
+
+## 7. The freighter
+
+It follows a painted track [owner], which may bend; the freighter turns with it. It starts in the middle
+of the track's length, with a finish line at each end. It has two
+docks, one at each end. **A team's dock is at the end away from its own finish line**, so
+a docked ship really pushes. The enemy's dock is therefore always at the nose.
+
+**Docking.** A worker who flies into his team's free dock locks in, nose toward his finish
+line. A pod he carries stays with him. He can be shot there. The freighter isn't solid: ships and shots
+pass over it [call], so nobody can be crushed.
+
+**Pushing.** One docked worker moves it steadily: about 75 seconds from the middle to a finish line
+without interruption, about 55 with Speed, however long the track is.
+
+**Letting go.** Ctrl undocks him backwards and fires nothing [owner]. He can't be caught
+by a dock again for 1 second.
+
+**Blocking** [owner]. When a worker docks while the other team is pushing:
+
+1. The freighter stops. Neither ship can let go.
+2. The coil round the blocker's dock starts to glow. His ship heats up to bright red
+   and begins to shake.
+3. After 4.6 seconds he explodes (3.3 if the pusher has Speed [KQB]) and the freighter moves on.
+
+| Meanwhile | Then |
+|---|---|
+| The pusher is killed | The blocker is saved. His ship cools to its normal colour in 1 second, and **he becomes the pusher** [owner, KQB] |
+| The blocker is killed | The block ends at once and the freighter moves on |
+| Both die in the same instant | The freighter sits empty |
+| Someone fills the other dock after the change | He is the blocker now, and heats up from the start |
+
+The explosion counts as a death without a killer and hurts nobody else. If two workers dock
+at an empty freighter in the same instant, the host draws who pushes. An empty freighter
+stays where it is.
+
+## 8. On the screen
+
+- **Top:** for each team her lives, the bays filled (7 / 12) and the rounds won. Between them a small lane
+  with the freighter's place on it.
+- **On the map:** pods, bays (empty or full), the freighter with its docks in team colours,
+  and stations with their two symbols, grey or in the owner's colour.
+- **Radar:** freighter, stations and both queens. Everybody sees these, as KQB shows
+  the whole board.
+- **Which weapon?** Each armour shows its own mark, so you can tell a mace from a laser.
+- **Countdowns** under the energy bar in the Trench Wars digits, with leading zeros (his
+  game-wide rule). Winners in the Raptor Hangar letters.
+- **Messages:** station claimed, queen down (2 left), freighter blocked, last bays.
+- **Sounds:** existing ones at first.
+- **Stats window**, as in Base Duel: kills, queen kills, deaths, pods delivered, pods thrown in, upgrades,
+  freighter distance, blocks, stations claimed.
+
+## 9. The map
+
+First map: made by Claude, mirrored left and right, about 160 x 90 tiles. A 1920 x 1080
+window shows 120 x 67 tiles, so you see much of it at once.
+
+It has four stations: two near the middle (laser and mace) and one near each base
+(sword and speed). A fifth in the bottom middle has shield and speed. So every upgrade can be had.
+
+Any DCME map can be used. The **Game mode builder** scans it for the regions below, as for
+Base Duel, and lists in plain words what is missing. Capital letters, spaces, `_` and zeros in front of
+a number make no difference: `freq0_cb_01`, `Freq0 CB 1` and `freq0 cb 1` are the same.
+
+| Region | Meaning |
+|---|---|
+| `freighter track` | A string of tiles the freighter follows [owner]. One tile wide is enough. No gaps |
+| `freq0 finish line`, `freq1 finish line` | A line of tiles across the track's end. The freighter reaching freq 0's line **gives freq 0 the win** [owner] |
+| `freq0_cb_01` ... `freq0_cb_12`, `freq1_cb_01` ... `freq1_cb_12` | One cargo bay each [owner]. Both teams need the same number; 4 to 20 work |
+| `freq0 base`, `freq1 base` | The area where a team comes back, and can't be hurt until it leaves [call] |
+| `cargo field 1`, `cargo field 2` ... | Areas where the mode spawns the cargo. It chooses the spots itself and spreads them evenly [owner: the mode spawns it] |
+| `station 1 laser` + `station 1 mace` | The two halves of station 1. The upgrade's name says what that side gives: `laser`, `mace`, `sword`, `speed`, `shield` |
+
+- **The track has no direction of its own.** The mode takes the way along the painted tiles from one finish line to
+  the other. A gap, a side branch or a finish line it doesn't reach is reported by the scan.
+- **Stations:** the mode knows who flies into which half. A queen claims the whole station by touching either half; a worker
+  gets the upgrade of the half he entered [owner: the mode knows and awards it].
+- **Cargo:** how many pods there are is a number in the mode's file (48), shared out by the size of the fields.
+- Regions are invisible. The mode draws freighter, docks, bays, finish lines, stations and pods itself.
+
+A saved mode belongs to its map.
+
+## 10. Bots
+
+A new bot set, "Killer Wasp bots"; the existing sets stay as they are. Four jobs, given out again
+whenever something changes:
+
+- **Hauler:** nearest safe pod to an empty bay; drops what he does when a win is close.
+- **Pusher and blocker:** docks when the lane is clear; blocks when the freighter nears the enemy's finish.
+- **Fighter:** fetches a weapon, then guards the pusher, hunts haulers or goes for the queen.
+- **Queen:** claims stations, stays near friends, plays carefully on her last life.
+
+They use the path finding and the dodging the game's bots already have. A team always watches the enemy's closest win.
+
+## 11. How it gets built
+
+**Three ways were considered**
+
+| | Good | Bad |
+|---|---|---|
+| **A. A mode of its own, built from a map, like Base Duel** (picked) | Proven pattern; works in the builder, arena packs, LAN and internet | Some new parts in the core |
+| B. Only settings and ordinary weapons | Little new code | No docking, stations or close-range weapons |
+| C. A script language first, this mode as a script | Others could write modes | A big project before anything is playable |
+
+**What the code needs** (checked 2026-12-29 on `internet-multiplayer`)
+
+- Rules in a new file in `crates/modes`, run by `modes::Runner`; a map scan beside
+  `bdscan`; its own `ModeKind`.
+- New doors in `sim`, all off unless this mode turns them on:
+  1. **Change ship in place.** Today `change_ship` sends the ship to a start position.
+  2. **Hold a ship** in a dock or station.
+  3. **Strikes:** an area that kills, for the dash, mace and sword. Ordinary bullets
+     don't do it: their lifetime is one setting for all ships, so a short sword and a
+     long laser can't both be bullets. Only the laser is. The sword's area follows the blade, tick by tick.
+  4. **Shield** with a count and a direction.
+- **Settings:** each warrior type needs its own block, and settings belong to ships. So sword and
+  mace borrow the Warbird's and the Javelin's blocks but wear the Lancaster's picture. Speed is the
+  normal speed and thrust upgrade, up to that ship's maximum.
+- **Online:** the host decides freighter, docks, stations, pods, bays, lives and rounds. Each
+  player's own computer decides whether he was hit, as everywhere in the game.
+- **Messages:** one general message "state of the running mode" instead of one more made
+  for a single mode, so later modes need fewer. `PROTOCOL` goes up: **everybody needs
+  the new build.**
+- The freighter is written as "something that moves along a line", for payload later.
+- The session log gets every dock, block, claim, upgrade, delivery, kill and win.
+
+**Steps, each with a build to try**
+
+1. **Playable alone:** rules, map scan, test map, team colours, placeholders, the bar at the top.
+   Test in the Game mode builder with `.startkw`.
+2. **Bots** for all four jobs. The first real matches; tune the numbers here.
+3. **LAN and internet,** arena packs, stats and records.
+4. **Polish:** heat and shake, armour marks, sounds, messages, and what testing brought up.
+
+**How we know it works**
+- Tests for every line of the tables in sections 3 to 7, the same result every time.
+- A test that a normal zone plays exactly as before with this code in the game.
+- Bots against bots, many rounds: none of the three wins should be under about 15% or
+  over about 60%, and no round should get stuck.
+- A match between two computers, one of them on a bad connection.
+
+## 12. Sources
+
+KQB's facts: killerqueenblack.wiki (cooldowns, berries, queen guide), the Killer Queen arcade site and wiki, Wikipedia,
+Giant Bomb, reviews. The seconds come from the wiki's table of about 2019; later updates may have changed them.
+Not found: how fast KQB's snail is, and how many pods its maps hold. Those are our own first guesses.

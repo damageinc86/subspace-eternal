@@ -3226,3 +3226,13 @@ Spec: `docs/superpowers/specs/2026-12-28-tileset-angle-collision-design.md`.
   *.lvl` checks maps for leaks; `--picture` draws one.
 - Network version 12 on `main`, because all games in a beacon must share these rules; 20
   since it met `internet-multiplayer` (2026-12-28). Directories don't care about it.
+
+## Killer Wasp (owner, 2026-12-29; branch `possible-game-mode-killer-wasp`)
+
+Design: `docs/superpowers/specs/2026-12-29-killer-wasp-design.md` (approved 2026-12-29, not built yet). A top-down take on Killer Queen Black:
+kill the queen three times, fill 12 cargo bays, or bring the freighter over your finish line.
+
+- His decisions: a blocker heats up for 4.6 seconds and explodes, but is saved and becomes the pusher if the pusher is killed; the shield takes 4 hits
+  from the front and goes with a weapon; the queen's Ctrl is a short deadly dash; the sword is a laser blade on a mount on top of the hull;
+  Nightwasp queen, Spider workers, armoured Lancaster warriors; neon orange against neon light blue; `.startkw`.
+- His region names: `freighter track`, `freq0 finish line` (gives freq 0 the win), `freq0_cb_01` to `_12`, the same for freq 1.

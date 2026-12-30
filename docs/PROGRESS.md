@@ -2383,3 +2383,13 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 ## 2026-12-29, night — Hand-off for more game modes
 
 - The owner wants to talk about more game modes in a new chat. `docs/HANDOFF.md` is new, for that; the old one is `docs/HANDOFF-internet.md`.
+
+## 2026-12-29, late evening — A new mode: Killer Wasp, designed and planned
+
+- Brainstorm of game modes with the owner. All 86 ideas are kept in `docs/GAME-MODE-IDEAS.md` (he wants it for the far future).
+- He picked a top-down take on Killer Queen Black first: `docs/superpowers/specs/2026-12-29-killer-wasp-design.md`, with pictures in
+  `docs/mockups/killer-wasp-*`. His last addition: the laser sword turns on a mount on top of the hull, always visible.
+- Branch `possible-game-mode-killer-wasp`, from `main` as he asked. Downloads for it are switched on in `ci.yml`. The game mode hand-off notes were
+  copied from `internet-multiplayer` to `main` the same evening (he asked), and are in this branch, too.
+- He named the mode and approved `.startkw`. Region names are his: `freighter track`, `freq0 finish line`, `freq0_cb_01` ... The rest follows that style.
+- Plan for step 1, playable alone: `docs/superpowers/plans/2026-12-29-killer-wasp-stage1.md`. Nothing built yet; waiting for his go-ahead.
