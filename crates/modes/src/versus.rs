@@ -8,14 +8,16 @@
 //! ([`Versus::bot_seats`]) and is told who came ([`Versus::bot_came`]).
 
 use crate::baseduel::GraphicSlot;
-use crate::matchmaking::{Groups, Queue};
-use crate::rating::{self, Rating};
+use crate::matchmaking::Queue;
+use crate::rating::Rating;
 use crate::turf::{Out, SOUND_GOAL, SOUND_VICTORY_BELL};
+use crate::versus_hall::{Hall, Want};
+pub use crate::versus_rules::VersusRules;
+use crate::versus_spots::{self, Starts};
 use crate::versus_stats::Recorder;
 use crate::wire::{Reader, Writer};
-use sim::map::TileMap;
 use sim::rng::VieRng;
-use sim::settings::{ArenaSettings, ShipKind};
+use sim::settings::ShipKind;
 use sim::ship::ENERGY_UNITS;
 use sim::world::{Event, World};
 
@@ -25,109 +27,6 @@ const LOOK: u32 = 60;
 pub const VERSION: u8 = 101;
 /// How long the result shows before everybody flies freely again (ticks).
 const RESULT_TIME: u32 = 500;
-
-/// The rules; times in seconds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VersusRules {
-    /// Pilots in each team.
-    pub size: u32,
-    pub lives: u32,
-    /// 0: no limit.
-    pub time_limit: u32,
-    /// 0: a draw when the time is up.
-    pub overtime: u32,
-    /// Points a team must be ahead when the time is up.
-    pub ahead: u32,
-    /// To turn or fire before a match begins.
-    pub ready: u32,
-    pub countdown: u32,
-    /// Between a death and the look at who has won.
-    pub result_delay: u32,
-    /// To come back before a seat is open to others.
-    pub come_back: u32,
-    /// Leaving so often, one can't come back.
-    pub outs: u32,
-    /// Who leaves before a match begins, or isn't ready in time, can't wait
-    /// for the next one so long (over a network).
-    pub left_wait: u32,
-    pub late_wait: u32,
-    pub change_time: u32,
-    pub changes: u32,
-    /// Whether bots take empty seats, and how long the first one waits
-    /// for people.
-    pub bots: bool,
-    pub bots_after: u32,
-}
-
-impl Default for VersusRules {
-    fn default() -> Self {
-        VersusRules {
-            size: 4,
-            lives: 3,
-            time_limit: 1800,
-            overtime: 300,
-            ahead: 2,
-            ready: 15,
-            countdown: 5,
-            result_delay: 2,
-            come_back: 30,
-            outs: 3,
-            left_wait: 300,
-            late_wait: 180,
-            change_time: 60,
-            changes: 2,
-            bots: true,
-            bots_after: 20,
-        }
-    }
-}
-
-impl VersusRules {
-    /// A line of a mode file, `None` if it isn't one of these.
-    pub fn set(&mut self, key: &str, value: &str) -> Option<Result<(), String>> {
-        if key == "bots" {
-            return Some(match &value.to_ascii_lowercase()[..] {
-                "yes" => {
-                    self.bots = true;
-                    Ok(())
-                }
-                "no" => {
-                    self.bots = false;
-                    Ok(())
-                }
-                _ => Err("bots must be yes or no".into()),
-            });
-        }
-        let day = 86_400;
-        let (field, least, most) = match key {
-            "pilots per team" => (&mut self.size, 1, 8),
-            "lives" => (&mut self.lives, 1, 99),
-            "time limit" => (&mut self.time_limit, 0, day),
-            "overtime" => (&mut self.overtime, 0, day),
-            "points ahead" => (&mut self.ahead, 1, 99),
-            "ready time" => (&mut self.ready, 1, 600),
-            "countdown" => (&mut self.countdown, 0, 60),
-            "result delay" => (&mut self.result_delay, 0, 60),
-            "time to come back" => (&mut self.come_back, 0, 600),
-            "times out" => (&mut self.outs, 1, 99),
-            "wait after leaving" => (&mut self.left_wait, 0, day),
-            "wait after being late" => (&mut self.late_wait, 0, day),
-            "ship change time" => (&mut self.change_time, 0, 600),
-            "ship changes" => (&mut self.changes, 0, 99),
-            "bots after" => (&mut self.bots_after, 0, 600),
-            _ => return None,
-        };
-        Some(match value.parse::<u32>() {
-            Ok(v) if (least..=most).contains(&v) => {
-                *field = v;
-                Ok(())
-            }
-            _ => Err(format!(
-                "{key} must be a whole number from {least} to {most}"
-            )),
-        })
-    }
-}
 
 /// "12:41" of ticks.
 pub fn clock(ticks: u32) -> String {
@@ -159,11 +58,6 @@ pub fn limit_items(w: &mut World, id: u16, most: &Items) {
     for (has, most) in all.into_iter().zip(most) {
         *has = (*has).min(*most);
     }
-}
-
-fn rating_of(all: &[(u16, Rating)], id: u16) -> Rating {
-    let known = all.iter().find(|r| r.0 == id);
-    known.map_or_else(Rating::default, |r| r.1)
 }
 
 fn alive(w: &World, id: u16) -> bool {
@@ -343,14 +237,12 @@ pub struct Versus {
     phase: Phase,
     /// Ticks since the arena began.
     now: u32,
-    queue: Queue<u16>,
-    groups: Groups<u16>,
-    /// People's ratings, where a record book keeps them.
-    ratings: Vec<(u16, Rating)>,
-    /// Who must wait before he may queue, by name, and until when.
-    barred: Vec<(String, u32)>,
-    /// Who goes back into the queue after each match.
-    again: Vec<u16>,
+    /// Who waits for a match, and everything else the copies of this arena
+    /// share; which of them this is.
+    hall: Hall,
+    arena: usize,
+    /// Who is on his way to a match here.
+    coming: Option<queue::Coming>,
     seats: Vec<Seat>,
     score: [u32; 2],
     /// Ticks of the match, and when the time is up.
@@ -363,12 +255,14 @@ pub struct Versus {
     empty: Option<u32>,
     /// Whom the match made spectators.
     benched: Vec<u16>,
-    starts: [(i64, i64); 2],
+    /// (By seat.)
+    starts: Vec<(i64, i64)>,
+    /// The map's start spots, once they were looked for: with the settings'
+    /// or without.
+    found: std::cell::OnceCell<(bool, Result<Starts, String>)>,
     pub stats: Recorder,
     /// Whose kill was the last.
     last_kill: Option<u16>,
-    /// Who left the arena before the match began, by name.
-    quit: Vec<String>,
     /// Somebody else's computer runs the match: how many wait there.
     waiting: Option<usize>,
 }
@@ -424,64 +318,15 @@ pub const COMMANDS: [&str; 15] = [
     "?freqinfo",
 ];
 
-/// Where the two teams may start: the map's regions `tv0_1`, `tv0_2`, ...
-/// and `tv1_1`, ... (their first tiles), else the teams' `[Spawn]` spots.
-pub fn start_spots(map: &TileMap, arena: &ArenaSettings) -> Result<[Vec<(i64, i64)>; 2], String> {
-    let mut spots = [Vec::new(), Vec::new()];
-    for r in map.regions() {
-        let name = r.name.to_ascii_lowercase();
-        let of = ["tv0_", "tv1_"].iter().position(|p| name.starts_with(p));
-        if let (Some(t), Some(s)) = (of, r.spans.first()) {
-            spots[t].push((i64::from(s.x0), i64::from(s.y)));
-        }
-    }
-    let marked = spots.iter().any(|s| !s.is_empty());
-    if !marked {
-        for (t, s) in arena.spawns.iter().take(2).enumerate() {
-            if (s.x, s.y, s.radius) != (0, 0, 0) {
-                let at = |v: i16| {
-                    if v < 0 {
-                        1024 + i64::from(v)
-                    } else {
-                        i64::from(v)
-                    }
-                };
-                let at = (at(s.x), at(s.y));
-                spots[t].push(if at == (0, 0) { (512, 512) } else { at });
-            }
-        }
-    }
-    if spots.iter().any(Vec::is_empty) {
-        return Err(if marked {
-            "the map marks start spots for one team only (regions tv0_1 and tv1_1 are needed)"
-        } else {
-            "Team versus needs a start spot for each team: map regions tv0_1 and tv1_1, or \
-             Team0 and Team1 under [Spawn] in the settings file"
-        }
-        .into());
-    }
-    let fits =
-        |&(x, y): &(i64, i64)| !(-1..=1).any(|a| (-1..=1).any(|b| map.is_solid(x + a, y + b)));
-    for (t, s) in spots.iter_mut().enumerate() {
-        s.retain(fits);
-        if s.is_empty() {
-            return Err(format!("the start spots of freq {t} are inside walls"));
-        }
-    }
-    Ok(spots)
-}
-
 impl Versus {
     pub fn new(rules: VersusRules) -> Versus {
         Versus {
             rules,
             phase: Phase::Free,
             now: 0,
-            queue: Queue::default(),
-            groups: Groups::default(),
-            ratings: Vec::new(),
-            barred: Vec::new(),
-            again: Vec::new(),
+            hall: Hall::new(&[(0, String::new())]),
+            arena: 0,
+            coming: None,
             seats: Vec::new(),
             score: [0, 0],
             ticks: 0,
@@ -490,10 +335,10 @@ impl Versus {
             look_at: None,
             empty: None,
             benched: Vec::new(),
-            starts: [(512, 512); 2],
+            starts: Vec::new(),
+            found: Default::default(),
             stats: Recorder::default(),
             last_kill: None,
-            quit: Vec::new(),
             waiting: None,
         }
     }
@@ -512,6 +357,20 @@ impl Versus {
     pub fn is_command(text: &str) -> bool {
         let word = text.split_whitespace().next().unwrap_or_default();
         COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(word))
+    }
+
+    /// Where the teams may start here. (The map is looked at once.)
+    fn spots(&mut self, world: &World) -> Result<Starts, String> {
+        let first = self.rules.settings_spots;
+        if self.found.get().is_some_and(|f| f.0 != first) {
+            self.found.take();
+        }
+        let look = || {
+            let ship = versus_spots::biggest(&world.ships);
+            let s = versus_spots::find(&world.map, &world.arena, ship, first);
+            (first, s)
+        };
+        self.found.get_or_init(look).1.clone()
     }
 
     fn seat_of(&self, id: u16) -> Option<usize> {
@@ -560,10 +419,9 @@ impl Versus {
         match &word[..] {
             "?next" => self.next(world, player, arg, name, &mut out),
             "?rating" => self.tell_rating(world, player, arg, name, &mut out),
-            "?group" => self.group(world, player, arg, name, &mut out),
+            "?group" => self.group(player, arg, name, &mut out),
             "?cancelnext" | "?cnext" => {
-                self.again.retain(|a| *a != player);
-                let had = self.queue.remove(&player);
+                let had = self.cancel_next(player, name);
                 out.push(tell(
                     player,
                     if had {
@@ -575,7 +433,8 @@ impl Versus {
             }
             "?return" => match self.left_seat(player) {
                 Some(i) => self.come_back(world, i, player, name, &mut out),
-                None => out.push(tell(player, "You have no seat in this match to return to.")),
+                None if self.elsewhere(player, Want::Return, name, &mut out) => {}
+                None => out.push(tell(player, "You have no seat in a match to return to.")),
             },
             "?sub" => self.sub(world, player, arg, name, &mut out),
             "?cancelsub" | "?csub" => {
@@ -615,243 +474,6 @@ impl Versus {
             _ => self.tell_match(player, name, &mut out),
         }
         Some(out)
-    }
-
-    fn next(&mut self, world: &World, id: u16, arg: &str, name: Name, out: &mut Vec<Out>) {
-        if matches!(arg, "-a" | "-auto") {
-            let on = !self.again.contains(&id);
-            self.again.retain(|a| *a != id);
-            if on {
-                self.again.push(id);
-            }
-            out.push(tell(
-                id,
-                if on {
-                    "After each match you wait for the next one."
-                } else {
-                    "After a match you no longer wait for the next one."
-                },
-            ));
-            if !on || self.queue.has(&id) || self.seat_of(id).is_some() {
-                return;
-            }
-        }
-        if self
-            .seat_of(id)
-            .is_some_and(|i| !self.seats[i].out_of_lives())
-            && self.on()
-        {
-            out.push(tell(id, "You are in this match already."));
-            return;
-        }
-        if let Err(e) = start_spots(&world.map, &world.arena) {
-            out.push(tell(id, format!("No match can be played here: {e}.")));
-            return;
-        }
-        if let Some(left) = self.must_wait(&name(id)) {
-            let text = "You left a match before it began, or weren't ready in time. You can wait \
-                        for the next one in";
-            out.push(tell(id, format!("{text} {}.", clock(left))));
-            return;
-        }
-        let who = match self.together(id, name) {
-            Ok(who) => who,
-            Err(text) => return out.push(tell(id, text)),
-        };
-        // (One of them may wait alone already.)
-        if who.len() > 1 && self.queue.place(&who[0]).is_none() {
-            for k in &who {
-                self.queue.remove(k);
-            }
-        }
-        let new = self.queue.add(&who, self.now);
-        for other in who.iter().filter(|w| new && **w != id) {
-            let text = format!("{} waits for a match with your group.", name(id));
-            out.push(tell(*other, text));
-        }
-        let need = 2 * self.rules.size as usize;
-        let mut text = format!(
-            "{} {} of {need} pilots waiting, you are number {}.",
-            if new {
-                "You wait for a match:"
-            } else {
-                "Still waiting:"
-            },
-            self.queue.len(),
-            self.queue.place(&id).unwrap_or(1)
-        );
-        if self.on() {
-            text += " A match is on.";
-            if self.free_seat(id, "", name).is_some() {
-                text += " It has a free seat: type ?sub to take it.";
-            }
-        } else if self.rules.bots && self.queue.len() < need {
-            let wait = self.wait_for_bots().div_ceil(100);
-            text += &format!(" Bots take the empty seats in {wait} s.");
-        }
-        out.push(tell(id, text));
-    }
-
-    /// Ticks until a pilot of that name may queue again.
-    fn must_wait(&self, who: &str) -> Option<u32> {
-        let b = self.barred.iter().find(|b| b.0 == who)?;
-        Some(b.1.wrapping_sub(self.now)).filter(|t| *t as i32 > 0)
-    }
-
-    /// He spoilt a match: no other one for so many seconds. (Not alone with
-    /// bots.)
-    fn bar(&mut self, world: &World, who: String, seconds: u32) {
-        // (Who was late is taken out of his seat after that.)
-        let had = self.must_wait(&who).is_some();
-        if world.role == sim::remote::Role::Alone || seconds == 0 || had {
-            return;
-        }
-        let now = self.now;
-        self.barred
-            .retain(|b| b.0 != who && b.1.wrapping_sub(now) as i32 > 0);
-        self.barred.push((who, now.wrapping_add(seconds * 100)));
-    }
-
-    /// Who queues when `id` does: he, or his group. `Err`: why it can't.
-    fn together(&self, id: u16, name: Name) -> Result<Vec<u16>, String> {
-        let Some(g) = self.groups.of(&id).filter(|g| g.members.len() > 1) else {
-            return Ok(vec![id]);
-        };
-        let (n, size) = (g.members.len(), self.rules.size as usize);
-        if g.members[0] != id {
-            return Err(format!(
-                "{} leads your group: only its leader types ?next. ?group leave to play alone.",
-                name(g.members[0])
-            ));
-        }
-        if n < size {
-            return Err(format!(
-                "Your group has {n} of the {size} pilots it takes: ?group invite NAME."
-            ));
-        }
-        if let Some(m) = (g.members.iter()).find(|m| self.must_wait(&name(**m)).is_some()) {
-            return Err(format!("{} can't play yet: he left a match.", name(*m)));
-        }
-        let plays = |m: &&u16| {
-            let i = self.seat_of(**m).or(self.left_seat(**m));
-            self.on() && i.is_some_and(|i| !self.seats[i].out_of_lives())
-        };
-        if let Some(m) = g.members.iter().find(plays) {
-            return Err(format!("{} is in this match still.", name(*m)));
-        }
-        Ok(g.members.clone())
-    }
-
-    fn group(&mut self, world: &World, id: u16, arg: &str, name: Name, out: &mut Vec<Out>) {
-        let mut words = arg.splitn(2, char::is_whitespace);
-        let what = words.next().unwrap_or_default().to_ascii_lowercase();
-        let who = words.next().unwrap_or_default().trim().to_lowercase();
-        let size = self.rules.size as usize;
-        // (Bots join nobody.)
-        let people = (world.players.iter())
-            .filter(|p| !p.left && p.id != id && p.remote.is_some())
-            .map(|p| p.id);
-        let find = |all: Vec<u16>| -> Option<u16> {
-            let named = |exact: bool| {
-                all.iter().copied().find(|p| {
-                    let n = name(*p).to_lowercase();
-                    n == who || !exact && !who.is_empty() && n.starts_with(&who)
-                })
-            };
-            named(true).or_else(|| named(false))
-        };
-        let mine = self.groups.of(&id).map(|g| g.members.clone());
-        let mates = mine.clone().unwrap_or_default();
-        let leads = mates.first() == Some(&id);
-        let tell_mates = |out: &mut Vec<Out>, text: String| {
-            for m in mates.iter().filter(|m| **m != id) {
-                out.push(tell(*m, text.clone()));
-            }
-        };
-        let me = name(id);
-        let text = match &what[..] {
-            "" => match self.groups.of(&id) {
-                Some(g) => {
-                    let names = |all: &[u16]| -> String {
-                        all.iter().map(|m| name(*m)).collect::<Vec<_>>().join(", ")
-                    };
-                    let mut t = format!("Your group ({size} make a team): {}", names(&g.members));
-                    if !g.invited.is_empty() {
-                        t += &format!(". Asked: {}", names(&g.invited));
-                    }
-                    t + "."
-                }
-                None => match self.groups.asked(&id).next() {
-                    Some(l) => format!("{0} asks you: ?group accept {0}.", name(l)),
-                    None => "You have no group. ?group invite NAME begins one.".into(),
-                },
-            },
-            "invite" | "accept" | "decline" | "kick" if who.is_empty() => {
-                format!("Whom? ?group {what} NAME.")
-            }
-            "invite" => match find(people.collect()) {
-                None => format!("There is no pilot \"{who}\" here."),
-                Some(p) if self.groups.invite(id, p, size) => {
-                    out.push(tell(
-                        p,
-                        format!("{me} asks you into a group: ?group accept {me}."),
-                    ));
-                    format!("{} is asked.", name(p))
-                }
-                Some(_) if mine.is_some() && !leads => "Only your group's leader asks.".into(),
-                Some(p) if mates.contains(&p) => format!("{} is in your group.", name(p)),
-                Some(_) => "Your group is full.".into(),
-            },
-            "accept" => match find(self.groups.asked(&id).collect()) {
-                Some(l) if self.groups.accept(id, l, size) => {
-                    self.queue.remove(&id);
-                    self.queue.remove(&l);
-                    out.push(tell(l, format!("{me} is in your group.")));
-                    format!("You are in {}'s group.", name(l))
-                }
-                Some(_) => "That group is full.".into(),
-                None => "Nobody of that name asked you.".into(),
-            },
-            "decline" => match find(self.groups.asked(&id).collect()) {
-                Some(l) if self.groups.decline(&id, &l) => {
-                    out.push(tell(l, format!("{me} doesn't want to join your group.")));
-                    "Declined.".into()
-                }
-                _ => "Nobody of that name asked you.".into(),
-            },
-            "leave" if mine.is_some() => {
-                self.queue.remove(&id);
-                self.groups.leave(&id);
-                tell_mates(out, format!("{me} left your group."));
-                "You left the group.".into()
-            }
-            "kick" if leads => match find(mates.clone()).filter(|p| *p != id) {
-                Some(p) => {
-                    self.queue.remove(&p);
-                    self.groups.leave(&p);
-                    out.push(tell(p, format!("{me} took you out of the group.")));
-                    format!("{} is out of your group.", name(p))
-                }
-                None => "Nobody of that name is in your group.".into(),
-            },
-            "disband" if leads => {
-                self.queue.remove(&id);
-                self.groups.disband(&id);
-                tell_mates(out, format!("{me} disbanded the group."));
-                "The group is no more.".into()
-            }
-            "kick" | "disband" if mine.is_some() => "Only your group's leader can do that.".into(),
-            "leave" | "kick" | "disband" => "You have no group.".into(),
-            _ => "?group invite, accept, decline, leave, kick or disband; ?group alone lists it."
-                .into(),
-        };
-        out.push(tell(id, text));
-    }
-
-    /// Ticks until bots fill up a match.
-    fn wait_for_bots(&self) -> u32 {
-        let waited = (self.queue.first_since()).map_or(0, |s| self.now.wrapping_sub(s));
-        (self.rules.bots_after * 100).saturating_sub(waited)
     }
 
     // ------------------------------------------------- seats and subs
@@ -919,6 +541,9 @@ impl Versus {
             return;
         }
         let Some(i) = self.free_seat(id, who, name) else {
+            if who.is_empty() && self.elsewhere(id, Want::Sub, name, out) {
+                return;
+            }
             out.push(tell(id, "There is no free seat now."));
             return;
         };
@@ -1001,11 +626,14 @@ impl Versus {
             s.owner_name = name(id);
             s.outs = 0;
         }
-        self.queue.remove(&id);
+        // (Before a match begins he shows again that he is ready.)
+        (s.place, s.looked, s.ready) = (self.phase != Phase::Playing, None, false);
+        let (team, ship) = (s.team, s.ship);
+        self.unqueue(id);
         self.benched.retain(|b| *b != id);
         world.spectate(id, false);
-        world.change_frequency(id, s.team);
-        world.change_ship(id, s.ship);
+        world.change_frequency(id, team);
+        world.change_ship(id, ship);
         world.order(id);
         self.say_who_sits(i, id, back, name, out);
     }
@@ -1258,16 +886,17 @@ impl Versus {
         if self.on() {
             self.newcomers(world, &mut out);
         }
+        self.errands(world, name, &mut out);
+        self.make_matches(world, &mut out);
         self.place(world);
         match self.phase {
             Phase::Free => self.free(world, name, &mut out),
             Phase::Ready(t) => self.get_ready(world, t, name, &mut out),
             Phase::Countdown(t) => {
-                if self.somebody_left(world, name, &mut out) {
-                    return out;
-                }
                 let t = t.saturating_sub(1);
-                if t == 0 {
+                if self.somebody_left(world, name, &mut out) {
+                    // (The match waits, or is no more.)
+                } else if t == 0 {
                     self.go(world, name, &mut out);
                 } else {
                     if t.is_multiple_of(100) {
@@ -1278,43 +907,23 @@ impl Versus {
             }
             Phase::Playing => self.play(world, name, &mut out),
             Phase::Over(t) if t > 1 => self.phase = Phase::Over(t - 1),
-            Phase::Over(_) => self.all_free(world, name, &mut out),
+            Phase::Over(_) => self.all_free(world, &mut out),
         }
         self.stats.settle();
+        self.publish();
         out
     }
 
-    fn free(&mut self, world: &mut World, name: Name, out: &mut Vec<Out>) {
-        let gone: Vec<u16> = (0..world.players.len() as u16)
-            .filter(|id| world.players[*id as usize].left)
-            .collect();
-        for id in gone {
-            self.queue.remove(&id);
-            self.again.retain(|a| *a != id);
-        }
-        if self.queue.is_empty() {
-            return;
-        }
-        let bots = (self.rules.bots && self.wait_for_bots() == 0).then_some(rating::START);
-        if bots.is_none() && self.queue.len() < 2 * self.rules.size as usize {
-            return;
-        }
-        let spots = match start_spots(&world.map, &world.arena) {
-            Ok(s) => s,
-            Err(e) => {
-                out.push(all(format!("No match can be played here: {e}.")));
-                self.queue = Queue::default();
-                return;
-            }
-        };
-        let mut rng = VieRng::new(VieRng::xorshift(world.tick ^ 0x7EA3_0F5B) as i32);
+    /// A match begins with these people, by team.
+    fn seat_all(
+        &mut self,
+        world: &mut World,
+        teams: [Vec<u16>; 2],
+        starts: [Vec<(i64, i64)>; 2],
+        name: Name,
+        out: &mut Vec<Out>,
+    ) {
         let size = self.rules.size as usize;
-        let ratings = &self.ratings;
-        let strength = |id: &u16| rating_of(ratings, *id).points;
-        let Some(teams) = self.queue.make(size, bots, &strength, &mut rng) else {
-            return;
-        };
-        self.starts = spots.map(|s| s[rng.next() as usize % s.len()]);
         self.seats.clear();
         for (t, people) in teams.iter().enumerate() {
             for i in 0..size {
@@ -1358,18 +967,21 @@ impl Versus {
                 n => format!(", {n} bots"),
             }
         )));
+        let mut next = starts.map(Vec::into_iter);
+        let place = |s: &Seat| next[s.team as usize].next().unwrap_or((512, 512));
+        self.starts = self.seats.iter().map(place).collect();
         self.phase = Phase::Ready(self.rules.ready * 100);
     }
 
     /// Ships that just appeared: to the start, or with what is left.
     fn place(&mut self, world: &mut World) {
-        for s in &mut self.seats {
+        for (s, start) in self.seats.iter_mut().zip(&self.starts) {
             let Some(id) = s.id().filter(|id| alive(world, *id)) else {
                 continue;
             };
             if s.place {
                 s.place = false;
-                let (x, y) = self.starts[s.team as usize];
+                let (x, y) = *start;
                 world.warp_to_tile(id, x, y, false);
                 let p = &world.players[id as usize];
                 match p.remote {
@@ -1394,6 +1006,9 @@ impl Versus {
                 continue;
             }
             self.bench(world, id);
+            if self.has_errand(id) {
+                continue;
+            }
             let mut text = "A match is on: you watch.".to_owned();
             text += match self.left_seat(id) {
                 Some(_) => " Your seat waits: type ?return.",
@@ -1403,75 +1018,10 @@ impl Versus {
         }
     }
 
-    /// Player `id` has this rating by the zone's record book.
-    pub fn rated(&mut self, id: u16, r: Rating) {
-        self.ratings.retain(|x| x.0 != id);
-        self.ratings.push((id, r));
-    }
-
-    /// `by` killed his enemy `dead`: if both are people, their ratings move.
-    fn rate(&mut self, world: &World, by: u16, dead: u16) {
-        let person = |id| self.seats.iter().any(|s| s.person() == Some(id));
-        if world.role == sim::remote::Role::Alone || !person(by) || !person(dead) {
-            return;
-        }
-        let (mut a, mut b) = (rating_of(&self.ratings, by), rating_of(&self.ratings, dead));
-        let n = rating::worth(a, b);
-        self.stats.rated(by, dead, n);
-        (a.points, b.points) = (a.points + i64::from(n), b.points - i64::from(n));
-        (a.seen, b.seen) = (a.seen + 1, b.seen + 1);
-        self.rated(by, a);
-        self.rated(dead, b);
-    }
-
-    fn tell_rating(&self, world: &World, id: u16, who: &str, name: Name, out: &mut Vec<Out>) {
-        if world.role == sim::remote::Role::Alone {
-            return out.push(tell(id, "Ratings are kept where people play together."));
-        }
-        let who = who.to_lowercase();
-        let of = match who.is_empty() {
-            true => Some(id),
-            false => (world.players.iter())
-                .filter(|p| !p.left && p.remote.is_some())
-                .map(|p| p.id)
-                .find(|p| name(*p).to_lowercase().starts_with(&who)),
-        };
-        out.push(tell(
-            id,
-            match of {
-                Some(p) => {
-                    let r = rating_of(&self.ratings, p);
-                    format!(
-                        "{}'s rating is {}, after {} kills and deaths between people.",
-                        name(p),
-                        r.points,
-                        r.seen
-                    )
-                }
-                None => format!("There is no pilot \"{who}\" here."),
-            },
-        ));
-    }
-
-    /// Player `id`, called `name`, came into the arena (over a network).
-    pub fn came(&mut self, id: u16, name: &str) -> Vec<Out> {
-        let his = |s: &&mut Seat| s.owner.is_none() && s.owner_name == name;
-        if let Some(s) = self.seats.iter_mut().find(his) {
-            s.owner = Some(id);
-        }
-        match self.on() {
-            true => Vec::new(), // (Told when he is benched.)
-            false => vec![tell(id, WELCOME)],
-        }
-    }
-
     /// Player `id` left it: somebody else may get his number.
     pub fn went(&mut self, id: u16, name: &str) -> Vec<Out> {
         let mut out = Vec::new();
-        self.queue.remove(&id);
-        self.groups.forget(&id);
-        self.ratings.retain(|r| r.0 != id);
-        self.again.retain(|a| *a != id);
+        self.hall.lock().went(self.arena, id);
         self.benched.retain(|b| *b != id);
         for i in 0..self.seats.len() {
             let s = &mut self.seats[i];
@@ -1482,9 +1032,7 @@ impl Versus {
                         self.leaves_seat(i, None, name, &mut out);
                     }
                     Phase::Ready(_) | Phase::Countdown(_) => {
-                        s.holder = Holder::Bot(None);
-                        s.owner_name.clear();
-                        self.quit.push(name.to_owned());
+                        self.leaves_early(i, name, &mut out);
                     }
                     _ => s.holder = Holder::Nobody(self.now),
                 }
@@ -1510,53 +1058,74 @@ impl Versus {
         self.phase == Phase::Playing && s.is_some_and(Seat::plays)
     }
 
-    /// Before the match begins: who isn't here any more. Bots take the
-    /// seats, or the match is called off. True if anybody left.
+    /// Before the match begins somebody goes: it waits for him.
+    fn leaves_early(&mut self, i: usize, who: &str, out: &mut Vec<Out>) {
+        let (now, wait) = (self.now, self.rules.come_back);
+        let s = &mut self.seats[i];
+        let id = s.person();
+        s.holder = Holder::Nobody(now);
+        s.outs += 1;
+        s.ready = false;
+        if s.outs >= self.rules.outs || wait == 0 {
+            return; // (He did that before.)
+        }
+        let what = if who == "You" { "left" } else { "is gone" };
+        out.push(all(format!(
+            "{who} {what}. The match waits {wait} s for {}: ?return.",
+            if who == "You" { "you" } else { "him" }
+        )));
+        if let Some(id) = id {
+            out.push(tell(id, "Type ?return, or take a ship, to come back."));
+        }
+    }
+
+    /// Before the match begins: who isn't here any more. It waits a while for
+    /// him; then bots take the seats, or the match is called off. True if it
+    /// doesn't go on yet.
     fn somebody_left(&mut self, world: &mut World, name: Name, out: &mut Vec<Out>) -> bool {
-        let mut gone = Vec::new();
-        let mut names = std::mem::take(&mut self.quit);
-        for s in &mut self.seats {
-            if let Some(id) = s.person() {
-                if !here(world, id) || world.players[id as usize].spectating {
-                    s.holder = Holder::Bot(None);
-                    s.owner = None;
-                    s.owner_name.clear();
-                    gone.push(id);
-                    names.push(name(id));
-                }
+        for i in 0..self.seats.len() {
+            let gone = |id: &u16| !here(world, *id) || world.players[*id as usize].spectating;
+            if let Some(id) = self.seats[i].person().filter(gone) {
+                self.leaves_early(i, &name(id), out);
             }
         }
-        for id in &gone {
-            self.again.retain(|a| a != id);
+        let mut waits = false;
+        let mut names = Vec::new();
+        for i in 0..self.seats.len() {
+            if !matches!(self.seats[i].holder, Holder::Nobody(_)) {
+                continue;
+            }
+            if !self.open(&self.seats[i]) {
+                waits = true;
+                continue;
+            }
+            let s = &mut self.seats[i];
+            s.holder = Holder::Bot(None);
+            s.owner = None;
+            names.push(std::mem::take(&mut s.owner_name));
         }
         let any = !names.is_empty();
         for n in names {
-            self.bar(world, n.clone(), self.rules.left_wait);
+            self.bar(world, &n, self.rules.left_wait);
             out.push(all(format!("{n} left before the match began.")));
         }
-        let nobody = self.seats.iter().all(|s| s.person().is_none());
+        let nobody = (self.seats.iter()).all(|s| matches!(s.holder, Holder::Bot(_)));
         if any && (nobody || !self.rules.bots) {
-            self.call_off(world, name, out);
+            self.call_off(world, out);
             return true;
         }
-        if any {
-            // The bots must come in first.
+        if any || waits {
+            // The bots must come in first, or he.
             self.phase = Phase::Ready(self.rules.ready * 100);
         }
-        any
+        any || waits
     }
 
-    fn call_off(&mut self, world: &mut World, name: Name, out: &mut Vec<Out>) {
+    fn call_off(&mut self, world: &mut World, out: &mut Vec<Out>) {
         out.push(all("The match was called off.".into()));
-        // The others are first in the line again.
         let people: Vec<u16> = self.seats.iter().filter_map(Seat::person).collect();
-        let early = self.now.wrapping_sub(self.rules.bots_after * 100);
-        for p in people {
-            // (A group as one, if it is whole still.)
-            let who = self.together(p, name).unwrap_or_default();
-            self.queue.add(&who, early);
-        }
-        self.all_free(world, name, out);
+        self.first_again(people);
+        self.all_free(world, out);
     }
 
     fn get_ready(&mut self, world: &mut World, t: u32, name: Name, out: &mut Vec<Out>) {
@@ -1587,19 +1156,36 @@ impl Versus {
         let late: Vec<u16> = (self.seats.iter().filter(|s| !s.ready))
             .filter_map(Seat::person)
             .collect();
+        let mut late_ones = false;
         for id in late {
             out.push(tell(
                 id,
                 "You didn't turn or fire in time, so you are out of this match. ?next waits for \
                  another.",
             ));
-            self.bar(world, name(id), self.rules.late_wait);
+            self.bar(world, &name(id), self.rules.late_wait);
+            // (Nobody waits for him.)
+            if let Some(i) = self.seat_of(id) {
+                let s = &mut self.seats[i];
+                s.holder = Holder::Bot(None);
+                s.owner = None;
+                s.owner_name.clear();
+                late_ones = true;
+            }
             self.bench(world, id);
+        }
+        if late_ones {
+            let nobody = (self.seats.iter()).all(|s| matches!(s.holder, Holder::Bot(_)));
+            if nobody || !self.rules.bots {
+                return self.call_off(world, out);
+            }
+            self.phase = Phase::Ready(self.rules.ready * 100);
+            return;
         }
         // (A bot that can't come in: called off, not waited for.)
         if (self.seats.iter()).any(|s| s.holder == Holder::Bot(None)) {
-            self.call_off(world, name, out);
-            self.queue = Queue::default();
+            self.call_off(world, out);
+            self.clear_queue();
             out.push(all("The bots couldn't come in.".into()));
         } else {
             self.phase = Phase::Ready(1);
@@ -1617,10 +1203,10 @@ impl Versus {
         self.empty = None;
         self.stats.begin();
         self.last_kill = None;
-        for s in &mut self.seats {
+        for (s, start) in self.seats.iter_mut().zip(&self.starts) {
             let Some(id) = s.id() else { continue };
             world.weapons.clear_owner(id);
-            let (x, y) = self.starts[s.team as usize];
+            let (x, y) = *start;
             if alive(world, id) {
                 world.warp_to_tile(id, x, y, true);
             } else {
@@ -1629,6 +1215,7 @@ impl Versus {
                 s.place = true;
             }
             s.change_until = 0;
+            s.outs = 0;
             self.stats.sits(id, &name(id), s.team);
         }
         out.push(Out::RoundStarted);
@@ -1948,7 +1535,7 @@ impl Versus {
     }
 
     /// Everybody may fly again; the bots go.
-    fn all_free(&mut self, world: &mut World, name: Name, out: &mut Vec<Out>) {
+    fn all_free(&mut self, world: &mut World, out: &mut Vec<Out>) {
         self.phase = Phase::Free;
         let seated: Vec<u16> = self.seats.iter().filter_map(Seat::person).collect();
         self.seats.clear();
@@ -1961,24 +1548,7 @@ impl Versus {
         for id in seated {
             world.send_to_start(id, true);
         }
-        let again: Vec<u16> = (self.again.iter().copied())
-            .filter(|id| here(world, *id))
-            .collect();
-        for id in again {
-            // (A group waits again when its leader does.)
-            let Ok(who) = self.together(id, name) else {
-                continue;
-            };
-            if self.queue.add(&who, self.now) {
-                out.push(tell(
-                    id,
-                    "You wait for the next match. (?cancelnext stops that.)",
-                ));
-            }
-        }
-        if self.queue.is_empty() {
-            out.push(all("Type ?next to play another match.".into()));
-        }
+        self.again(world, out);
     }
 
     // ------------------------------------------------- what players see
@@ -2054,10 +1624,6 @@ impl Versus {
             format!("{} left     {} left", left[0], left[1]),
             time,
         ])
-    }
-
-    fn queued(&self) -> usize {
-        self.waiting.unwrap_or(self.queue.len())
     }
 
     /// Whether player `id` may fly this ship on this team now, as his own
@@ -2218,6 +1784,9 @@ impl Versus {
 fn now_or(now: u32, wait: u32) -> u32 {
     now + wait.max(1)
 }
+
+#[path = "versus_queue.rs"]
+mod queue;
 
 #[cfg(test)]
 #[path = "versus_tests.rs"]

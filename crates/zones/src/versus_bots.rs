@@ -156,6 +156,15 @@ mod tests {
         panic!("never began: {:?}", g.mode_out);
     }
 
+    /// Each side's start spots.
+    fn spots(g: &Game) -> [Vec<(i64, i64)>; 2] {
+        let ship = modes::versus_spots::biggest(&g.world.ships);
+        let s = modes::versus_spots::find(&g.world.map, &g.world.arena, ship, false).unwrap();
+        assert_eq!(s.from, modes::versus_spots::From::Regions);
+        let side = |i: usize| s.pairs.iter().map(|p| (p.spots[i].x, p.spots[i].y));
+        [side(0).collect(), side(1).collect()]
+    }
+
     fn in_play(g: &Game) -> usize {
         g.bots.lineup.in_play()
     }
@@ -163,7 +172,7 @@ mod tests {
     #[test]
     fn the_built_in_map_and_file_fit() {
         let g = zone();
-        let spots = modes::versus::start_spots(&g.world.map, &g.world.arena).unwrap();
+        let spots = spots(&g);
         assert_eq!((spots[0].len(), spots[1].len()), (2, 2));
         assert!(g.world.flags_off && !g.world.warp_off);
         // Every ship reaches every spot, and starts with the items promised.
@@ -276,7 +285,7 @@ mod tests {
         let me = g.me;
         let team = g.world.players[me as usize].frequency;
         // Far away from all, on the other start spot of our side.
-        let spots = modes::versus::start_spots(&g.world.map, &g.world.arena).unwrap();
+        let spots = spots(&g);
         let here = g.world.players[me as usize].ship.x / sim::UNITS_PER_TILE;
         let far = |s: &&(i64, i64)| (s.0 - here).abs() > 40;
         let (x, y) = *spots[team as usize].iter().find(far).unwrap();

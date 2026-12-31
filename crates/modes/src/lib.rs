@@ -18,6 +18,9 @@ pub mod runner;
 pub mod stats;
 pub mod turf;
 pub mod versus;
+pub mod versus_hall;
+pub mod versus_rules;
+pub mod versus_spots;
 pub mod versus_stats;
 pub mod wasp;
 mod wire;
@@ -90,6 +93,7 @@ impl ModeKind {
         match self {
             Self::BaseDuel(r) => of!(r),
             Self::KillerWasp(r) => of!(r),
+            Self::TeamVersus(r) if !r.map.is_empty() => of!(r),
             _ => None,
         }
     }
@@ -564,7 +568,19 @@ pub fn parse(text: &str) -> Result<Mode, String> {
             ..wasp
         }),
         Some("turf") => ModeKind::Turf(turf),
-        Some("team versus") => ModeKind::TeamVersus(versus),
+        Some("team versus") => ModeKind::TeamVersus(match bd_map {
+            // (It may go with any map.)
+            None => versus,
+            Some(map) => versus::VersusRules {
+                map,
+                map_size: bd_size.ok_or("missing \"map size = ...\"")?,
+                map_check: bd_check.ok_or("missing \"map check = ...\"")?,
+                map_folder: bd_map_folder,
+                settings_folder: bd_settings_folder,
+                settings_file: bd_settings,
+                ..versus
+            },
+        }),
         Some("carry") => ModeKind::Carry,
         Some("warzone") => ModeKind::Warzone,
         Some("turf flags") => ModeKind::TurfFlags,

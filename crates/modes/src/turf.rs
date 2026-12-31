@@ -105,6 +105,11 @@ pub enum Out {
         points: i64,
     },
     /// A message for one player only.
+    /// Player `player` goes to the zone's arena `arena` (Team versus).
+    Go {
+        player: u16,
+        arena: usize,
+    },
     Private {
         player: u16,
         text: String,
