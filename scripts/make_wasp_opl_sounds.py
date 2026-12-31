@@ -18,7 +18,7 @@ import wave
 
 import numpy as np
 
-from loudness import PRIZE
+from loudness import PRIZE, level
 from make_round_start_opl import BASS, CHUNK, CRASH, GUITAR, KICK, RATE, SNARE, Card
 
 STEP = 1 / 280  # how often voices are bent and faded
@@ -28,7 +28,6 @@ STEP = 1 / 280  # how often voices are bent and faded
 HUM = ((0x21, 0x14, 0xF0, 0x05, 0), (0x21, 0x00, 0xF0, 0x05, 0), 0x0A)
 BUZZ = ((0x21, 0x0E, 0xF0, 0x08, 0), (0x21, 0x00, 0xF0, 0x08, 1), 0x08)
 AIR = ((0x2C, 0x00, 0xF0, 0x0A, 0), (0x22, 0x00, 0xF0, 0x0A, 0), 0x0E)
-ARC = ((0x21, 0x12, 0xF0, 0x08, 0), (0x21, 0x00, 0xF0, 0x08, 1), 0x0A)
 ZAP = ((0x21, 0x0A, 0xF0, 0x08, 0), (0x21, 0x00, 0xF0, 0x08, 0), 0x0A)
 STEEL = ((0x01, 0x1A, 0xF4, 0xF5, 0), (0x01, 0x00, 0xF4, 0xF5, 0), 0x08)
 CLINK = ((0x01, 0x18, 0xF9, 0xF9, 0), (0x01, 0x00, 0xF9, 0xF9, 0), 0x08)
@@ -144,92 +143,6 @@ def swell(s, mid, wide, deep):
     return deep * min(1, abs(s - mid) / wide)
 
 
-def swing(s):
-    """The blade goes by: 0, 1 in the middle of the swing, 0."""
-    return math.exp(-(((s - 0.2) / 0.11) ** 2))
-
-
-def sword():
-    """A blade of electricity: a low buzz (owner: no whoosh)."""
-    p = Player(0.46)
-    hz = lambda s: 58 + 16 * swing(s)
-    # It flickers, as a loose contact does.
-    rng = np.random.default_rng(4)
-    flick = rng.integers(0, 9, 200)
-    jump = lambda s, k=0: int(flick[int(s * 55 + k) % 200])
-    for ratio, i, q in ((1, ARC, 0), (1.006, ARC, 2), (2, ARC, 3), (3.01, ARC, 9)):
-        p.note(0, 0.44, i, lambda s, r=ratio: r * hz(s), lambda s, q=q, k=ratio: q + 10 * (1 - swing(s)) + 0.8 * jump(s, 7 * k))
-    p.note(0, 0.44, AIR, lambda s: 2 * hz(s), lambda s: 27 + 14 * (1 - swing(s)) + 2 * jump(s, 50))
-    return p.play(), PRIZE - 0.5
-
-
-def arc_sword():
-    """The same without the chip: a real arc. Mains hum with sharp edges, and in
-    every half wave the air breaks down with a burst of crackle."""
-    n = int(0.46 * RATE)
-    rng = np.random.default_rng(9)
-    t = np.arange(n) / RATE
-    by = np.exp(-(((t - 0.2) / 0.11) ** 2))
-    p = np.cumsum(58 + 16 * by) / RATE
-    # Its overtones make the buzz: strongest from 120 to 700 Hz.
-    hum = np.zeros(n)
-    for k in range(1, 40):
-        at = 60 * k
-        gain = min(1, at / 170) ** 1.5 / (1 + (at / 620) ** 2) * (1 if k % 2 == 0 else 0.7)
-        hum += gain * np.sin(2 * np.pi * k * p + 0.4 * k * k)
-    hum /= hum.std()
-    # The bursts: just after each half wave begins, no two alike.
-    half = (2 * p) % 1
-    each = rng.uniform(0.35, 1, int(2 * p[-1]) + 2)[(2 * p).astype(int)]
-    f = np.fft.rfftfreq(n, 1 / RATE)
-    hiss = np.fft.irfft(np.fft.rfft(rng.normal(size=n)) * (np.exp(-(((f - 1900) / 1300) ** 2)) + 0.4 * np.exp(-(((f - 4800) / 1700) ** 2))), n)
-    crackle = hiss / hiss.std() * np.exp(-half * 5.5) * each
-    # A few loud snaps.
-    for at in (0.05, 0.14, 0.19, 0.235, 0.31):
-        i, m = int(at * RATE), int(0.008 * RATE)
-        crackle[i : i + m] += rng.normal(size=m) * np.linspace(1, 0, m) ** 2 * 3
-    out = (hum * (0.75 + 0.25 * each) + 0.42 * crackle) * (0.22 + 0.78 * by) * np.minimum(1, t / 0.01) * np.minimum(1, (0.46 - t) / 0.07)
-    return out, PRIZE - 0.5
-
-
-def live_sword(kind="wire"):
-    """Electricity that buzzes slowly, faintly, for the whole swoop (0.4
-    seconds). Nothing in it may knock or ring out, or it sounds like wood on
-    wood (owner of a first try): the hum never stops, and only the sizzle on it
-    swells and sinks. "wire": a live wire, hum and sizzle. "plasma": a blade of
-    light, two hums that beat against each other."""
-    long = 0.48
-    n = int(long * RATE)
-    rng = np.random.default_rng(21)
-    t = np.arange(n) / RATE
-    f = np.fft.rfftfreq(n, 1 / RATE)
-    by = np.exp(-(((t - 0.21) / 0.13) ** 2))
-    band = lambda mid, wide: (lambda z: z / z.std())(
-        np.fft.irfft(np.fft.rfft(rng.normal(size=n)) * np.exp(-(((f - mid) / wide) ** 2)), n))
-
-    def hum(hz, bright):
-        """Mains hum: its even overtones, sharp ones too, and all of them in
-        step, which is what makes it sting."""
-        p = np.cumsum(hz * (1 + 0.10 * by)) / RATE
-        x = sum(min(1, k * hz / 200) / (1 + (k * hz / bright) ** 1.6) * np.sin(2 * np.pi * k * p) * (1 if k % 2 == 0 else 0.45)
-                for k in range(1, int(7000 / hz)))
-        return x / x.std()
-
-    if kind == "wire":
-        slow = np.cumsum(19 + 5 * by) / RATE
-        # The current swells over most of each beat and only then lets go.
-        swell_ = np.clip(0.5 + 0.9 * np.sin(2 * np.pi * slow), 0, 1) ** 1.4
-        fizz = band(3600, 1700) + 0.7 * band(6500, 2200)
-        # Sizzle isn't smooth: it breaks up a few hundred times a second, in
-        # step with the hum.
-        chop = 0.35 + 0.65 * (np.cumsum(120 * (1 + 0.10 * by)) / RATE % 1 < 0.45)
-        x = 0.55 * hum(60, 1500) * (0.7 + 0.3 * swell_) + 0.75 * fizz * chop * swell_
-    else:
-        x = hum(55, 1100) + 0.9 * hum(63.5, 1500) + 0.5 * hum(110.7, 2400)
-        x = np.tanh(0.55 * x) + 0.16 * band(4200, 1900) * (0.6 + 0.4 * np.abs(x) / np.abs(x).max())
-    return x * (0.5 + 0.5 * by) * np.minimum(1, t / 0.025) * np.minimum(1, (long - t) / 0.09), PRIZE - 8
-
-
 def saber(arcs=0.5, base=46):
     """A Tesla coil mixed with a light sabre, low (owner): a thick hum that
     bends as the blade goes by, and arcs that fire in step with it. `arcs`: how
@@ -262,6 +175,14 @@ def saber(arcs=0.5, base=46):
     x = blade / blade.std() + arcs * tear / tear.std() * (0.55 + 0.45 * by)
     x = np.tanh(0.6 * x)
     return x * (0.34 + 0.66 * by) * np.minimum(1, t / 0.03) * np.minimum(1, (long - t) / 0.1), PRIZE - 6.5
+
+
+def sword():
+    """The owner's mix (2026-12-30): the one with more coil at full volume, the
+    one with more sabre a tenth as strong under it."""
+    (coil, loud), (blade, _) = saber(1.0, 41), saber()
+    even = lambda x: level(x / np.abs(x).max(), RATE, -20)
+    return even(coil) + 0.10 * even(blade), loud
 
 
 def mace():
