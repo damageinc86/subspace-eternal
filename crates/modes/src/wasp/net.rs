@@ -569,3 +569,94 @@ impl Wasp {
         fits && matches!(self.phase, Phase::Playing(_))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::rules::WaspRules;
+    use super::super::testing::{arena, step};
+    use super::super::WORKER;
+    use super::*;
+
+    fn game() -> (World, Wasp) {
+        let at = [
+            (0, QUEEN, 50, 120),
+            (1, QUEEN, 54, 120),
+            (0, WORKER, 58, 120),
+            (1, WORKER, 62, 120),
+        ];
+        let (mut w, _) = arena(&at);
+        w.arena.ship_count = 9;
+        let g = Wasp::new(WaspRules::default(), &w.map);
+        (w, g)
+    }
+
+    /// A match some way into its round, as told and as heard.
+    fn round() -> (World, Wasp) {
+        let (mut w, mut g) = game();
+        let name = |id: u16| format!("P{id}");
+        g.command(&mut w, 0, ".startkw", &name).unwrap();
+        step(&mut w, &[]);
+        g.tick(&mut w, &name);
+        for id in 0..4u16 {
+            let c = format!(".kwpick {} {}", id % 2, id / 2);
+            g.command(&mut w, id, &c, &name).unwrap();
+        }
+        let mut left = 5000;
+        while !matches!(g.phase, Phase::Playing(300..)) {
+            step(&mut w, &[]);
+            g.tick(&mut w, &name);
+            left -= 1;
+            assert!(left > 0, "{:?}", g.phase);
+        }
+        (w, g)
+    }
+
+    #[test]
+    fn what_is_told_is_what_is_heard() {
+        let (w, g) = round();
+        let (mut w2, mut g2) = game();
+        let data = g.told(&w, false);
+        g2.hear(&mut w2, &data, &|id| Some(id));
+        assert_eq!(g2.told(&w, false), data);
+        assert_eq!(g2.view().seats, g.view().seats);
+        // The clock alone is no news.
+        let (still, mut later) = (g.told(&w, true), g.clone());
+        if let Phase::Playing(t) = &mut later.phase {
+            *t += 50;
+        }
+        assert_eq!(later.told(&w, true), still);
+        // Somebody we don't know (yet) has no place here.
+        g2.hear(&mut w2, &data, &|id| (id != 2).then_some(id));
+        assert_eq!(g2.view().seats[0][1], None);
+    }
+
+    #[test]
+    fn nonsense_changes_nothing_and_breaks_nothing() {
+        let (w, g) = round();
+        let (mut w2, mut g2) = game();
+        let good = g.told(&w, false);
+        g2.hear(&mut w2, &good, &|id| Some(id));
+        let before = g2.told(&w2, false);
+        for n in 0..good.len() {
+            g2.hear(&mut w2, &good[..n], &|id| Some(id));
+            assert_eq!(g2.told(&w2, false), before, "cut at {n}");
+        }
+        // Any byte wrong: taken or not, the game goes on.
+        let mut seed = 7u32;
+        for _ in 0..4000 {
+            let mut bad = good.clone();
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let i = (seed >> 8) as usize % bad.len();
+                bad[i] = (seed >> 20) as u8;
+            }
+            let mut g3 = g2.clone();
+            g3.hear(&mut w2, &bad, &|id| Some(id));
+            for _ in 0..3 {
+                g3.watch(&mut w2);
+                w2.step(&[]);
+            }
+            g3.view();
+        }
+    }
+}

@@ -1456,4 +1456,80 @@ mod tests {
         w.remove_player(0);
         assert!(w.duties.is_empty());
     }
+
+    /// Two computers: 0 is flown there, 1 here.
+    fn apart(at: &[(u16, i64, i64)]) -> World {
+        let mut w = world(at);
+        w.role = Role::Member;
+        w.players[0].remote = Some(Default::default());
+        for d in w.duties.iter_mut().flatten() {
+            d.protected = false;
+        }
+        w
+    }
+
+    fn told(kind: StrikeKind, x: i64, y: i64, direction: u8) -> ToldStrike {
+        ToldStrike {
+            player: 0,
+            kind,
+            x: x * T / UNITS_PER_PIXEL,
+            y: y * T / UNITS_PER_PIXEL,
+            direction,
+            ready_in: 0,
+            tick: 0,
+        }
+    }
+
+    #[test]
+    fn a_dash_told_kills_who_is_in_its_way() {
+        // Whatever the last news of the dasher's place was.
+        for shown in [512, 509, 520] {
+            let mut w = apart(&[(0, 512, 512), (1, 516, 512)]);
+            place(&mut w, 0, shown * T, 512 * T);
+            assert!(w.strike_remote(&told(StrikeKind::Dash, 512, 512, 10), 9));
+            run(&mut w, 60);
+            assert!(dead(&w, 1), "{shown}");
+            assert!((w.sent.iter()).any(|s| matches!(s, Sent::Died { killer: 0, .. })));
+        }
+        // Not who is beside it, or behind a wall.
+        let mut w = apart(&[(0, 512, 512), (1, 516, 516)]);
+        w.strike_remote(&told(StrikeKind::Dash, 512, 512, 10), 0);
+        run(&mut w, 60);
+        assert!(!dead(&w, 1));
+    }
+
+    #[test]
+    fn a_shield_here_stops_a_dash_from_there_and_says_so() {
+        let mut w = apart(&[(0, 512, 512), (1, 516, 512)]);
+        face(&mut w, 1, 30);
+        w.duty_mut(1).unwrap().shield = 4;
+        w.strike_remote(&told(StrikeKind::Dash, 512, 512, 10), 0);
+        run(&mut w, 60);
+        assert!(!dead(&w, 1));
+        assert_eq!(w.duty(1).unwrap().shield, 3);
+        let said = |s: &Sent| {
+            matches!(
+                s,
+                Sent::Shield {
+                    player: 1,
+                    by: 0,
+                    left: 3
+                }
+            )
+        };
+        assert_eq!(w.sent.iter().filter(|s| said(s)).count(), 1);
+    }
+
+    #[test]
+    fn nobody_strikes_for_a_ship_flown_here_or_a_dead_one() {
+        let mut w = apart(&[(0, 512, 512), (1, 516, 512)]);
+        let mut s = told(StrikeKind::Sword, 512, 512, 10);
+        s.player = 1;
+        assert!(!w.strike_remote(&s, 0));
+        s.player = 77;
+        assert!(!w.strike_remote(&s, 0));
+        w.kill(0, 1);
+        s.player = 0;
+        assert!(!w.strike_remote(&s, 0));
+    }
 }
