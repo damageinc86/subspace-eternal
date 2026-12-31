@@ -385,6 +385,10 @@ that it still happens before fixing it.
   into bays, catch throws, and do what a teammate types on team chat; step 4, polish. To ask him: is Normal too easy or too hard, is the push of 45 seconds
   too fast, is the laser too strong on the open map; does he like bots filling up the ready-made zone from the start.
 
+- **L55. Killer Wasp's own numbers in the records and `?stats`** (2026-12-31; his rule of 2026-12-30: a mode isn't finished before they are): kills, deaths,
+  rounds, matches and time are kept; pods home, thrown in, claims, upgrades, pushing and blocks are only in the stats window. They need new
+  names in `server::records::Number`, which every directory must know first.
+
 **Team versus** (2026-12-30; numbers left free for other branches before these)
 
 - **L60. The league version and captains picking teams** (idea K5): rosters, `?allowsub`, burned items. Left out by agreement.

@@ -1023,9 +1023,8 @@ impl Wasp {
                     let seats = &mut self.seats[f as usize];
                     // (The queen's comes last: she is chosen below.)
                     let free = (1..seats.len()).chain([0]).find(|&s| seats[s].is_none());
-                    match free {
-                        Some(s) => seats[s] = Some(id),
-                        None => {}
+                    if let Some(s) = free {
+                        seats[s] = Some(id);
                     }
                 }
             }
