@@ -78,6 +78,8 @@ pub struct Game {
     versus_bots: crate::versus_bots::VersusBots,
     /// What the session log last said about its match.
     versus_logged: String,
+    /// Killer Wasp: we want to come into the match that is on.
+    pub wants_role: bool,
     /// The zone crate this game came from and its file name, if any (in
     /// a built-in arena of a zone of several arenas: that built-in crate).
     pub zone: Option<(String, crate::zonecrate::ZoneCrate)>,
@@ -390,6 +392,7 @@ impl Game {
             mode_out: Vec::new(),
             versus_bots: Default::default(),
             versus_logged: String::new(),
+            wants_role: false,
             zone: None,
             zone_arenas: None,
             carried: None,
@@ -633,6 +636,14 @@ impl Game {
         if trace {
             eprintln!("perf tick={tick} mode_begin");
         }
+        // Killer Wasp must know its bots before its turn: people who come into a
+        // match watch, bots don't.
+        if let Some(w) = self.mode.wasp_mut() {
+            if !member {
+                w.bots = self.bots.ids();
+            }
+            self.world.yielding.clone_from(&w.bots);
+        }
         // The game mode runs on this tick's events.
         let (bots, names) = (&self.bots, &self.names);
         let me = self.me;
@@ -647,10 +658,6 @@ impl Game {
         };
         let log = self.log_name();
         if let Some(w) = self.mode.wasp_mut() {
-            if !member {
-                w.bots = self.bots.ids();
-            }
-            self.world.yielding.clone_from(&w.bots);
             for line in w.take_log() {
                 crate::freeze_log::event(format_args!("{log}killer wasp: {line}"));
             }
@@ -713,9 +720,13 @@ impl Game {
                 .push("That ship is not enabled in this arena's settings.".into());
             return;
         }
-        if !self.spectating() && self.mode.wasp().is_some_and(|w| !w.may_change_ship()) {
-            self.bot_notices
-                .push("Your role decides your ship: pick it when a match starts.".into());
+        // Killer Wasp: roles decide the ships, always (owner, 2026-12-31).
+        if self.mode.wasp().is_some() {
+            if self.spectating() {
+                self.toggle_spectate();
+            } else {
+                self.tell_me("No ship changes in Killer Wasp: your role decides your ship.");
+            }
             return;
         }
         if self.versus_ship(kind) {
@@ -921,10 +932,11 @@ impl Game {
         true
     }
 
-    /// Whether players may change their team now (not during a Team versus
-    /// match).
+    /// Whether players may change their team now (not during a Team versus or
+    /// Killer Wasp match).
     pub fn may_change_team(&self) -> bool {
         self.mode.versus().is_none_or(|v| v.may_change_team())
+            && self.mode.wasp().is_none_or(|w| w.may_enter())
     }
 
     /// The energy to show beside player `id`'s ship, and how much it is of
@@ -1433,6 +1445,10 @@ impl Game {
             self.watched = None;
         } else if self.versus_ship(self.kind()) {
             return;
+        } else if self.mode.wasp().is_some_and(|w| !w.may_enter()) {
+            // Not into a match that is on: the window with the places opens.
+            self.wants_role = true;
+            return;
         }
         self.world.spectate(self.me, on);
     }
@@ -1847,11 +1863,10 @@ mod tests {
         assert!(g.world.flag_game.flags.is_empty());
     }
 
-    /// Killer Wasp knows nothing of the full energy that changing ship and
-    /// watching need elsewhere (owner, 2026-12-31): hurt or dead, he picks
-    /// roles and watches as he likes.
+    /// Killer Wasp (owner, 2026-12-31): nobody changes ship, ever; roles and
+    /// watching ask for no energy, as they do elsewhere.
     #[test]
-    fn killer_wasp_asks_for_no_energy() {
+    fn killer_wasp_asks_for_no_energy_and_has_no_ship_changes() {
         use sim::world::Event;
         let mut g = from_builtin("killer-wasp");
         // (Bots would take the free places as soon as he has picked.)
@@ -1871,54 +1886,56 @@ mod tests {
             g.world.players[me].ship.energy = 1;
             assert!(!g.ship().is_max_energy());
         };
-        run(&mut g, 300);
-        // Between matches: another ship, and out to watch and back.
-        let other = match g.kind() {
-            ShipKind::Spider => modes::wasp::QUEEN,
-            _ => ShipKind::Spider,
+        let no_other_ship = |g: &mut Game| {
+            let kind = g.kind();
+            for k in [ShipKind::Nightwasp, ShipKind::Spider, ShipKind::Shark] {
+                g.change_ship(k);
+                assert_eq!(g.kind(), kind);
+            }
+            g.events.clear();
         };
-        hurt(&mut g);
-        g.change_ship(other);
-        assert_eq!(g.kind(), other);
-        run(&mut g, 3);
+        run(&mut g, 300);
+        // Between matches: a worker; out to watch and back.
+        assert_eq!(g.kind(), ShipKind::Spider);
+        no_other_ship(&mut g);
         hurt(&mut g);
         g.toggle_spectate();
         assert!(g.spectating());
-        g.toggle_spectate();
+        g.change_ship(ShipKind::Shark);
         run(&mut g, 300);
-        assert!(!g.spectating());
+        assert!(!g.spectating() && g.kind() == ShipKind::Spider);
         // Roles: the queen's, a worker's of the other team, the queen's again,
         // and a worker's; hurt each time.
         assert!(g.mode_command(".startkw"));
         run(&mut g, 5);
-        let seat = |g: &Game, team: usize, s: usize| {
-            g.mode.wasp().unwrap().view().seats[team][s] == Some(g.me)
-        };
         for (team, s) in [(0, 0), (1, 3), (1, 0), (0, 2)] {
             hurt(&mut g);
             assert!(g.mode_command(&format!(".kwpick {team} {s}")));
             run(&mut g, 2);
-            assert!(seat(&g, team, s), "{team} {s}");
+            let seat = g.mode.wasp().unwrap().view().seats[team][s];
+            assert_eq!(seat, Some(g.me), "{team} {s}");
             assert_eq!(g.player().frequency, team as u16);
         }
-        let playing = |g: &Game| {
-            matches!(
-                g.mode.wasp().unwrap().view().phase,
-                modes::wasp::game::Phase::Playing(_)
-            )
-        };
-        let mut left = 6000;
-        while !playing(&g) {
+        let mut left = 12_000;
+        while !g.mode.wasp().unwrap().playing() {
             run(&mut g, 1);
             left -= 1;
             assert!(left > 0);
         }
-        // In the round: hurt, and then dead, he may watch.
+        // In the round: hurt, or dead, he may watch. Coming back asks for a role.
         run(&mut g, 100);
+        no_other_ship(&mut g);
+        assert!(!g.may_change_team());
         hurt(&mut g);
         g.toggle_spectate();
         assert!(g.spectating());
-        g.toggle_spectate();
+        for back in [Game::toggle_spectate, |g: &mut Game| {
+            g.change_ship(ShipKind::Spider)
+        }] {
+            back(&mut g);
+            assert!(g.spectating() && std::mem::take(&mut g.wants_role));
+        }
+        assert!(g.mode_command(".kwjoin 0 2"));
         run(&mut g, 300);
         assert!(!g.spectating() && g.mode_command(".kw die"));
         run(&mut g, 2);

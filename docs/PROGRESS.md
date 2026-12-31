@@ -2528,3 +2528,12 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Pull request #33. Its checks found an older fault, also on `main`: when a zone closed, its door cut the connections after 0.7 s though
   the arena may wait 0.8 s for the last signatures, so players could read "Connection to server lost" instead of why. The door now
   waits for the arenas (`ARENAS_END`; test `a_slow_arena_still_says_goodbye`).
+
+## 2026-12-31 — Team versus merged into the Killer Wasp branch; no ship changes and `.join` (owner)
+
+- He tested the online build: "it works". Normal merge of `main` (34e6b4f), both sides kept; before it: branch `backup-killer-wasp-before-versus`. Network version 22.
+  The stats window has one list of whose stats it shows (`stats_window::Source`): Base Duel, Killer Wasp, Team versus. SVS, King and Team versus bots: files as on `main`.
+- His decision: the full-energy rule isn't for Killer Wasp. Then: no ship changes there at all, newcomers watch, `.join` (`modes::wasp::join`).
+- The state of a match as told has a new form (`VERSION` 2 in `modes/wasp/net.rs`) while the network version stays 22 as he wants: everybody needs this build.
+- Next: his test; the merge into `main` is his.
+

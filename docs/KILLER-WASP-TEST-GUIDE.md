@@ -9,11 +9,14 @@
 3. Press **Esc**, click **Local VS.**, click your zone's line and enter it.
 4. **Friends in your house:** **Local VS.**, then the zone's line. **Friends elsewhere:** as with every other zone of yours: export the
    beacon and run it in Zone Host (`ZONE-HOST-TEST-GUIDE.md`), or list it online; they join from there.
-5. Ten bots come in, one every three seconds. When a friend joins, a bot makes room for him; when he leaves, one comes back. Without bots:
+5. Ten bots come in, one every three seconds. When a friend comes before the match, a bot makes room for him; when he leaves, one comes back. Without bots:
    Zone Admin, Bots, **Recall all**.
 6. Anybody types `.startkw`. The role window opens on every screen; each clicks a role. (Clicking a role of the other team moves you there.)
 7. Play. After the match the stats show for five seconds; the button **Stats for last match** (left of the energy bar) opens them any time, with
    the tabs Last match, This match and Last round. **Records** keeps the matches.
+
+**Coming into a match that is on:** he watches first. He types `.join` (or presses F11), and the window shows who is a person ("taken") and who is a bot. He
+clicks a bot, and has its place once that bot has died and its wait is over, or when the next round begins. Clicking outside the window closes it.
 
 Worth trying: two queens dash at each other; one dashes into the other's shield; a friend joins in the middle of a round; the queen's player
 leaves in the middle of a round (another one must take over); throw a pod to a friend; block a friend at the freighter.

@@ -2351,6 +2351,16 @@ async fn main() {
                 }
                 continue;
             }
+            // Killer Wasp: the places of the match that is on.
+            if line.kind == chat::Kind::Public
+                && wasp::is_join(&line.text)
+                && game.mode.wasp().is_some()
+            {
+                if let Some(e) = wasp.join(&mut game) {
+                    chat.add(chat::Kind::Notice, "", e);
+                }
+                continue;
+            }
             if let Some(s) = &mut lan.session {
                 // Between pilots it goes over the database, whatever zone
                 // they are in, and is kept in Chats.
@@ -2758,6 +2768,9 @@ async fn main() {
                 perf_start.elapsed().as_secs_f64() * 1000.0
             );
         }
+        if std::mem::take(&mut game.wants_role) {
+            wasp.join(&mut game);
+        }
         wasp.update(&game, &art, &mut sounds);
         freeze_log.stage("render", game.tick);
         // Picture.
@@ -3088,6 +3101,19 @@ async fn main() {
                 (stats_window.open, stats_window.tab) = (true, tab.min(2));
             }
             for line in asked.say {
+                if wasp::is_join(&line) {
+                    wasp.join(&mut game);
+                    continue;
+                }
+                if let Some((x, y)) = line.strip_prefix("click ").and_then(|p| p.split_once(' ')) {
+                    let at = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+                    let Some(line) = wasp.click(at) else { continue };
+                    match &mut lan.session {
+                        Some(s) => s.command(&line),
+                        None => drop(game.mode_command(&line)),
+                    }
+                    continue;
+                }
                 match &mut lan.session {
                     Some(s) => s.command(&line),
                     None => drop(game.mode_command(&line)),

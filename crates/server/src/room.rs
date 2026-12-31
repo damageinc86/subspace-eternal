@@ -1955,7 +1955,8 @@ impl Room {
                 }
                 .encode();
                 // (A click in the role window of Killer Wasp isn't talk.)
-                let quiet = kind == ChatKind::Public && text.starts_with(".kwpick ");
+                let quiet = kind == ChatKind::Public
+                    && (text.starts_with(".kwpick ") || text.starts_with(".kwjoin "));
                 for o in &mut self.players {
                     let hears = o.id != id
                         && !quiet

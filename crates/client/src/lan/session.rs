@@ -562,7 +562,9 @@ impl Session {
                 let (me, p) = (game.me, *game.player());
                 if f.spectating && !p.spectating {
                     game.world.outside(|w| w.spectate(me, true));
-                } else if !f.spectating && !p.spectating && p.frequency != f.freq {
+                } else if !f.spectating && p.spectating {
+                    game.world.outside(|w| w.enter(me, f.freq));
+                } else if !f.spectating && p.frequency != f.freq {
                     game.world.outside(|w| w.change_frequency(me, f.freq));
                 }
             }
@@ -4109,8 +4111,40 @@ mod tests {
         l.run(200, &[]);
         assert_eq!(teams(&l), [5, 5]);
         let cy = l.id(2);
-        assert!(wasp_view(&l).seats.iter().flatten().any(|s| *s == Some(cy)));
-        assert!(!l.pilots[2].game.player().spectating);
+        let watches = |l: &Lan| l.pilots[2].game.player().spectating;
+        assert!(watches(&l), "he watches until he joins");
+        assert!(!wasp_view(&l).seats.iter().flatten().any(|s| *s == Some(cy)));
+        // F11 doesn't bring him in: it asks which role.
+        l.pilots[2].game.toggle_spectate();
+        assert!(watches(&l) && l.pilots[2].game.wants_role);
+        // A person's place isn't to be had; the bot queen's is, once she died.
+        l.pilots[2].session.command(".kwjoin 0 3");
+        l.run(60, &[]);
+        assert!(wasp_view(&l).claims.is_empty());
+        l.pilots[2].session.command(".kwjoin 0 0");
+        l.run(60, &[]);
+        let v = wasp_view(&l);
+        assert_eq!(v.claims.len(), 1);
+        let bot = v.seats[0][0].unwrap();
+        for p in &l.pilots {
+            let v = p.game.mode.wasp().unwrap().view();
+            assert_eq!(v.claims.len(), 1);
+            assert!(v.bots.contains(&v.seats[0][0].unwrap()));
+        }
+        assert!(watches(&l) && !l.host.0.borrow().game.world.players[bot as usize].is_dead());
+        let by = v.seats[1][2].unwrap();
+        l.host.0.borrow_mut().game.world.kill(bot as usize, by);
+        l.run(100, &[]);
+        assert!(watches(&l), "her wait isn't over");
+        let since = l.now;
+        while wasp_view(&l).seats[0][0] != Some(cy) {
+            l.tick(&[]);
+            assert!(l.now < since + 1500);
+        }
+        l.run(100, &[]);
+        assert!(!watches(&l) && l.pilots[2].game.kind().index() == 8);
+        assert_eq!(l.pilots[2].game.player().frequency, 0);
+        assert_eq!(teams(&l), [5, 5]);
         wasps_agree(&l);
         // The queen's computer goes; the round goes on with another one.
         let ann = l.pilots.remove(0);

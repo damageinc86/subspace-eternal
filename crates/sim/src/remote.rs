@@ -240,6 +240,12 @@ impl World {
         self.order(id);
     }
 
+    /// It takes him, who watched, into play on team `frequency`.
+    pub fn enter(&mut self, id: u16, frequency: u16) {
+        self.players[id as usize].spectating = false;
+        self.assign(id, frequency);
+    }
+
     /// It takes him out of play: he watches.
     pub fn bench(&mut self, id: u16) {
         self.spectate(id, true);

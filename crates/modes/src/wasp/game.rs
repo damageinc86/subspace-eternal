@@ -142,6 +142,9 @@ pub struct View {
     pub gear: Vec<Gear>,
     /// Who sits where, by team; the first seat is the queen's.
     pub seats: [Vec<Option<u16>>; 2],
+    /// Who waits for a bot's place.
+    pub claims: Vec<super::join::Claim>,
+    pub bots: Vec<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -187,6 +190,8 @@ pub struct Wasp {
     /// A player's own computer: what holds his ship, and how many shields it
     /// knows of ([`Wasp::watch`]).
     pub(super) own: super::net::Own,
+    /// Who waits for a bot's place.
+    pub(super) claims: Vec<super::join::Claim>,
     /// What everybody did.
     pub stats: super::stats::Recorder,
 }
@@ -285,6 +290,7 @@ impl Wasp {
             log: Vec::new(),
             given: Vec::new(),
             own: Default::default(),
+            claims: Vec::new(),
             stats: Default::default(),
         };
         if let Some(l) = &w.layout {
@@ -307,11 +313,6 @@ impl Wasp {
 
     pub fn layout(&self) -> Option<&Layout> {
         self.layout.as_ref()
-    }
-
-    /// Whether a player may take another ship now.
-    pub fn may_change_ship(&self) -> bool {
-        self.phase == Phase::Idle
     }
 
     pub fn take_log(&mut self) -> Vec<String> {
@@ -376,6 +377,8 @@ impl Wasp {
             roles: self.roles.clone(),
             gear: self.gear.clone(),
             seats: self.seats.clone(),
+            claims: self.claims.clone(),
+            bots: self.bots.clone(),
         }
     }
 
@@ -562,6 +565,10 @@ impl Wasp {
                 let (team, seat) = (team.parse().ok()?, seat.parse().ok()?);
                 Some(self.pick(world, player, team, seat, name))
             }
+            [".kwjoin", team, seat] => {
+                let place = (team.parse().ok()?, seat.parse().ok()?);
+                Some(self.claim(world, player, place, name))
+            }
             [".kw", ref rest @ ..] if world.role == Computer::Alone => {
                 Some(vec![self.practise(world, player, rest)])
             }
@@ -604,7 +611,9 @@ impl Wasp {
     pub fn too_many(&self, world: &World) -> Option<u16> {
         let size = self.rules.team_size as usize;
         (0..2u16).find_map(|f| {
-            let all = team(world, f);
+            // (Who comes into a match is about to watch.)
+            let mut all = team(world, f);
+            all.retain(|&id| self.may_enter() || self.bots.contains(&id) || self.seated(id));
             let busy = |id: u16| {
                 let role = self.roles.get(id as usize).copied().unwrap_or(Role::Worker);
                 (
@@ -620,7 +629,7 @@ impl Wasp {
         })
     }
 
-    fn unseat(&mut self, id: u16) {
+    pub(super) fn unseat(&mut self, id: u16) {
         for seat in self.seats.iter_mut().flatten() {
             if *seat == Some(id) {
                 *seat = None;
@@ -635,7 +644,7 @@ impl Wasp {
             .unwrap_or(id as usize / 2)
     }
 
-    fn seated(&self, id: u16) -> bool {
+    pub(super) fn seated(&self, id: u16) -> bool {
         self.seats.iter().flatten().any(|s| *s == Some(id))
     }
 
@@ -652,10 +661,11 @@ impl Wasp {
             return Vec::new();
         }
         let p = &world.players[id as usize];
-        if p.left || p.spectating {
-            return vec![say("Enter a ship first, then pick your role.")];
+        if p.left {
+            return Vec::new();
         }
-        let from = p.frequency;
+        // (Who watches comes in with his pick.)
+        let from = (!p.spectating).then_some(p.frequency);
         match self.seats.get(team).and_then(|t| t.get(seat)).copied() {
             None => return Vec::new(),
             Some(Some(who)) if who == id => {
@@ -667,8 +677,11 @@ impl Wasp {
             }
             Some(None) => {}
         }
-        if from != team as u16 {
-            world.assign(id, team as u16);
+        if from != Some(team as u16) {
+            match from {
+                Some(_) => world.assign(id, team as u16),
+                None => world.enter(id, team as u16),
+            }
             if let Some(t) = self.teams.get_mut(id as usize) {
                 *t = Some(team as u16);
             }
@@ -878,6 +891,7 @@ impl Wasp {
         if self.phase == Phase::Idle && world.map.doors_closed != 0 {
             world.set_doors(0);
         }
+        self.settle_claims(world, name, &mut out);
         self.crew(world, &mut out);
         if self.phase != Phase::Idle {
             let dummy = self.dummy;
@@ -1000,21 +1014,24 @@ impl Wasp {
                         world.warp_to_tile(id, x, y, true);
                     }
                 }
-                // Who comes into a running match takes a free place.
-                if let (Some(f), true, false) = (f, on, matches!(self.phase, Phase::Choosing(_))) {
+                // A bot who comes into a running match takes a free place; a
+                // person watches until he joins.
+                let person = !self.bots.contains(&id) && self.dummy != Some(id);
+                if let (Some(_), false, true) = (f, self.may_enter(), person) {
+                    crowd.push(id);
+                } else if let (Some(f), false) = (f, self.may_enter()) {
                     let seats = &mut self.seats[f as usize];
                     // (The queen's comes last: she is chosen below.)
                     let free = (1..seats.len()).chain([0]).find(|&s| seats[s].is_none());
                     match free {
                         Some(s) => seats[s] = Some(id),
-                        None if self.bots.contains(&id) => {}
-                        None => crowd.push(id),
+                        None => {}
                     }
                 }
             }
             let p = &world.players[i];
             let far = p.frequency >= 2 && !p.left && !p.spectating && p.in_game;
-            if far && on && !matches!(self.phase, Phase::Choosing(_)) {
+            if far && !self.may_enter() && !crowd.contains(&id) {
                 crowd.push(id);
             }
             let tight = matches!(self.roles[i], Role::Worker);
@@ -1033,7 +1050,7 @@ impl Wasp {
         for id in crowd {
             world.events.push(Event::Notice {
                 player: id,
-                text: "Your team is full: you watch until there is room.".into(),
+                text: super::join::WATCH.into(),
             });
             world.bench(id);
         }
@@ -1080,27 +1097,11 @@ impl Wasp {
                     }
                 }
             } else {
-                // Between rounds the ship picked decides.
-                let seat = &mut self.queen[f as usize];
-                if seat.is_some_and(|q| world.players[q as usize].kind != QUEEN) {
-                    *seat = None;
-                }
+                // Between matches everybody is a worker (owner, 2026-12-31: no
+                // ship changes): roles come with the match.
+                self.queen[f as usize] = None;
                 for &id in &all {
                     self.roles[id as usize] = Role::Worker;
-                    if world.players[id as usize].kind != QUEEN {
-                        continue;
-                    }
-                    if self.queen[f as usize].is_none() {
-                        self.queen[f as usize] = Some(id);
-                    } else if self.queen[f as usize] != Some(id) && alive(world, id) {
-                        world.events.push(Event::Notice {
-                            player: id,
-                            text: format!("{} has a queen already.", TEAMS[f as usize]),
-                        });
-                    }
-                }
-                if let Some(q) = self.queen[f as usize] {
-                    self.roles[q as usize] = Role::Queen;
                 }
             }
         }
@@ -1213,7 +1214,7 @@ impl Wasp {
     }
 
     /// Nothing holds, drives or protects this ship any more.
-    fn release(&self, world: &mut World, id: u16) {
+    pub(super) fn release(&self, world: &mut World, id: u16) {
         if let Some(d) = world.duty_mut(id) {
             d.clear();
         }
@@ -1530,7 +1531,6 @@ impl Wasp {
                 *r = Role::Worker;
             }
         }
-        // The queens keep their ships and seats until they pick another.
         self.phase = Phase::Between(RESULT);
     }
 
@@ -1834,16 +1834,16 @@ mod tests {
     }
 
     #[test]
-    fn who_changes_team_or_comes_in_starts_in_his_own_hive() {
+    fn who_changes_team_watches_and_a_bot_starts_in_its_hive() {
         let mut t = begin();
         t.go();
         t.w.change_frequency(2, 1);
         let new = t.w.add_player(WORKER, 0);
+        t.g.bots = vec![new];
         t.run(300, &[]);
+        assert!(t.w.players[2].spectating);
         let l = t.g.layout().unwrap().clone();
-        for (id, f) in [(2, 1), (new, 0)] {
-            assert!(has(&l.bases[f], tile_of(place(&t.w, id))), "{id}");
-        }
+        assert!(has(&l.bases[0], tile_of(place(&t.w, new))));
     }
 
     #[test]
@@ -1884,12 +1884,16 @@ mod tests {
     }
 
     #[test]
-    fn who_watches_is_told_how_to_pick() {
+    fn who_watches_comes_in_with_his_pick() {
         let mut t = begin();
         t.w.spectate(2, true);
         t.type_(0, ".startkw").unwrap();
         t.run(1, &[]);
-        assert!(t.type_(2, ".kwpick 0 1").unwrap().contains("Enter a ship"));
+        assert_eq!(t.type_(2, ".kwpick 1 2"), None);
+        t.run(3, &[]);
+        let p = &t.w.players[2];
+        assert!(!p.spectating && p.frequency == 1);
+        assert_eq!(t.g.seats[1][2], Some(2));
     }
 
     #[test]
@@ -2011,36 +2015,167 @@ mod tests {
     }
 
     #[test]
-    fn the_queen_is_who_flies_the_nightwasp() {
+    fn between_matches_everybody_is_a_worker() {
         let mut t = begin();
-        t.w.refit(2, QUEEN);
-        step(&mut t.w, &[]);
-        t.g.tick(&mut t.w, &name);
-        assert_eq!((t.kind(0), t.kind(2)), (QUEEN, WORKER));
-        assert!(t.w.events.contains(&Event::Notice {
-            player: 2,
-            text: "Orange has a queen already.".into()
-        }));
-        // She takes another ship: the seat is free.
-        t.w.change_ship(0, ShipKind::Shark);
         t.run(3, &[]);
-        assert_eq!(t.kind(0), WORKER);
-        t.w.change_ship(2, QUEEN);
+        assert!((0..4).all(|id| t.kind(id) == WORKER));
+        // Whatever he takes.
+        t.w.change_ship(0, QUEEN);
+        t.w.change_ship(1, ShipKind::Shark);
         t.run(3, &[]);
-        assert_eq!((t.g.queen[0], t.kind(2)), (Some(2), QUEEN));
-        // Nobody wants to be: the round appoints one.
-        t.w.change_ship(2, WORKER);
-        t.go();
+        assert!((0..4).all(|id| t.kind(id) == WORKER) && t.g.queen == [None, None]);
+        // Nobody wants to be queen: the match appoints one.
+        t.type_(0, ".startkw").unwrap();
+        t.run(1, &[]);
+        t.type_(0, ".kwpick 0 1");
+        t.run(CHOOSE + CONFIRMED + FIRST_COUNTDOWN + 10, &[]);
         let q = t.g.queen[0].unwrap();
         assert_eq!(t.kind(q), QUEEN);
+        // Over: workers again.
+        let mut out = Vec::new();
+        t.g.abandon(&mut t.w, &mut out);
+        t.run(2, &[]);
+        assert_eq!(t.kind(q), WORKER);
+    }
+
+    /// Three on each team, the last ones bots, in a round.
+    fn with_bots() -> Test {
+        let mut t = begin_with(
+            WaspRules {
+                team_size: 3,
+                ..WaspRules::default()
+            },
+            &[QUEEN, QUEEN, WORKER, WORKER, WORKER, WORKER],
+        );
+        t.g.bots = vec![1, 4, 5];
+        t.go();
+        assert!(t.g.seats.iter().flatten().all(Option::is_some));
+        t
+    }
+
+    /// Somebody comes into the arena.
+    fn comer(t: &mut Test, f: u16) -> u16 {
+        let id = t.w.add_player(ShipKind::Shark, f);
+        t.run(3, &[]);
+        id
+    }
+
+    #[test]
+    fn who_comes_into_a_match_watches() {
+        let mut t = with_bots();
+        let id = comer(&mut t, 0);
+        assert!(t.w.players[id as usize].spectating && !t.g.seated(id));
+        // And no bot makes room for him.
+        assert_eq!(t.g.too_many(&t.w), None);
+        // A free place isn't his either before he joins.
+        t.w.remove_player(4);
+        t.run(2, &[]);
+        assert!(t.w.players[id as usize].spectating);
+        let free = t.g.seats[0].iter().position(Option::is_none).unwrap();
+        t.g.command(&mut t.w, id, &format!(".kwjoin 0 {free}"), &name);
+        t.run(3, &[]);
+        assert_eq!(t.g.seats[0][free], Some(id));
+        assert!(!t.w.players[id as usize].spectating && t.kind(id) == WORKER);
+        assert_eq!(t.w.players[id as usize].frequency, 0);
+    }
+
+    #[test]
+    fn a_bots_place_is_his_after_its_next_death() {
+        for queen in [false, true] {
+            let mut t = with_bots();
+            let id = comer(&mut t, 0);
+            let bot = if queen { 1 } else { 5 };
+            let seat = t.g.seats[1].iter().position(|s| *s == Some(bot)).unwrap();
+            let c = format!(".kwjoin 1 {seat}");
+            t.g.command(&mut t.w, id, &c, &name).unwrap();
+            t.run(500, &[]);
+            assert!(t.w.players[id as usize].spectating, "the bot lives");
+            t.w.kill(bot as usize, 0);
+            let wait = t.w.arena.enter_delay as u32 + sim::player::EXPLOSION_TICKS;
+            t.run(wait - 5, &[]);
+            assert!(t.w.players[id as usize].spectating, "it still waits");
+            t.run(10, &[]);
+            assert!(alive(&t.w, id));
+            assert_eq!(t.w.players[id as usize].frequency, 1);
+            assert_eq!(t.g.seats[1][seat], Some(id));
+            assert_eq!(t.kind(id), if queen { QUEEN } else { WORKER });
+            assert_eq!(t.g.queen[1] == Some(id), queen);
+            assert!(t.w.duty(id).unwrap().protected);
+            assert_eq!(t.g.lives[1], if queen { 2 } else { 3 });
+            // The bot is the one that is too many now.
+            assert_eq!(t.g.too_many(&t.w), Some(bot));
+            t.w.remove_player(bot);
+            t.run(5, &[]);
+            assert_eq!(t.g.too_many(&t.w), None);
+            assert!(t.g.claims.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_queen_who_waited_comes_out_of_the_pod() {
+        let mut t = with_pods();
+        t.g.bots = vec![1];
+        let id = comer(&mut t, 0);
+        t.g.command(&mut t.w, id, ".kwjoin 1 0", &name).unwrap();
+        t.w.kill(1, 0);
+        let wait = t.w.arena.enter_delay as u32 + sim::player::EXPLOSION_TICKS;
+        t.run(wait + 5, &[]);
+        let at = t.g.nest_seat(1).unwrap();
+        assert_eq!(tile_of(place(&t.w, id)), at);
+        assert_eq!(t.kind(id), QUEEN);
+    }
+
+    #[test]
+    fn between_rounds_nobody_waits() {
+        let mut t = with_bots();
+        let id = comer(&mut t, 0);
+        t.g.command(&mut t.w, id, ".kwjoin 1 0", &name).unwrap();
+        let mut out = Vec::new();
+        t.g.win(&mut t.w, 0, "won", &mut out);
+        t.run(2, &[]);
+        assert_eq!((t.g.seats[1][0], t.g.queen[1]), (Some(id), Some(id)));
+        t.w.remove_player(1);
+        t.run(RESULT + NEXT_COUNTDOWN + 5, &[]);
+        assert!(t.g.playing() && t.kind(id) == QUEEN && alive(&t.w, id));
+    }
+
+    #[test]
+    fn a_place_is_waited_for_by_one_and_given_up() {
+        let mut t = with_bots();
+        let (a, b) = (comer(&mut t, 0), comer(&mut t, 1));
+        let ask = |t: &mut Test, id, c: &str| {
+            let out = t.g.command(&mut t.w, id, c, &name).unwrap();
+            match out.first() {
+                Some(Out::Private { player, text }) if *player == id => text.clone(),
+                o => panic!("{o:?}"),
+            }
+        };
+        // A person's, by one who flies already, and one that isn't there.
+        let of = |t: &Test, who| t.g.seats[0].iter().position(|s| *s == Some(who)).unwrap();
+        let taken = format!(".kwjoin 0 {}", of(&t, 0));
+        assert!(ask(&mut t, a, &taken).contains("has that place"));
+        assert!(ask(&mut t, 0, ".kwjoin 1 0").contains("a role already"));
+        assert_eq!(t.g.command(&mut t.w, a, ".kwjoin 9 9", &name), Some(vec![]));
+        assert!(ask(&mut t, a, ".kwjoin 1 0").contains("after its next death"));
+        assert!(ask(&mut t, b, ".kwjoin 1 0").contains("waits for that place"));
+        // Another place instead; then clicked again: none.
+        let bots = format!(".kwjoin 0 {}", of(&t, 4));
+        ask(&mut t, a, &bots);
+        assert_eq!(t.g.claims.len(), 1);
+        assert!(ask(&mut t, a, &bots).contains("no longer"));
+        // Gone, or the match is over: forgotten.
+        ask(&mut t, a, ".kwjoin 1 0");
+        t.w.remove_player(a);
+        t.run(2, &[]);
+        assert!(t.g.claims.is_empty());
+        t.g.phase = Phase::Idle;
+        assert!(ask(&mut t, b, ".kwjoin 1 0").contains("No match is on"));
     }
 
     #[test]
     fn in_a_round_nobody_changes_role() {
         let mut t = begin();
-        assert!(t.g.may_change_ship());
         t.go();
-        assert!(!t.g.may_change_ship());
         t.w.change_ship(2, QUEEN);
         t.run(3, &[]);
         assert_eq!(t.kind(2), WORKER);
@@ -2049,6 +2184,7 @@ mod tests {
         t.w.remove_player(0);
         let id = t.w.add_player(WORKER, 0);
         assert_eq!(id, 0);
+        t.g.bots = vec![id];
         t.run(3, &[]);
         assert!(t.said("Orange has a new queen."));
         assert_eq!(t.g.lives[0], 2);

@@ -6,23 +6,21 @@
 use super::cargo::Place;
 use super::freighter::State;
 use super::game::{Phase, Role, Wasp, SAFE};
+use super::join::Claim;
 use super::scan::Upgrade;
 use super::station::{speed_up, station_centre, Inside, OUT, PUSH, SHIELD};
 use super::track::direction_of;
 use super::{alive, has, middle, place, tile_of, QUEEN};
 use sim::duty::{Hold, StrikeKind};
-use sim::settings::ShipKind;
 use sim::trig::scaled;
 use sim::world::{Event, World};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const NOBODY: u16 = u16::MAX;
 
 /// What a player's own computer keeps about his ship.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Own {
-    /// The ship he has, and for how long.
-    ship: (Option<ShipKind>, u32),
     held: Held,
     shields: u8,
     was_dead: bool,
@@ -137,9 +135,6 @@ struct Pilot {
     given: u8,
 }
 
-/// Ticks until the host's answer to a new ship must have come.
-const HEARD: u32 = 200;
-
 impl Wasp {
     /// The match for everybody else. With `still`, clocks and whatever moves
     /// by itself are left at nothing: two such are the same as long as nothing
@@ -249,6 +244,12 @@ impl Wasp {
             w.u8(role_byte(role) | u8::from(speed) << 4);
             w.u8(world.duty(id).map_or(0, |d| d.shield));
             w.u8(self.given.get(i).copied().unwrap_or(0));
+        }
+        w.u8(self.claims.len() as u8);
+        for c in &self.claims {
+            w.u16(c.id);
+            w.u8(c.team as u8);
+            w.u8(c.seat);
         }
         w.0
     }
@@ -378,7 +379,7 @@ impl Wasp {
             };
         }
         let n = r.u16()?;
-        (0..n)
+        let pilots = (0..n)
             .map(|_| {
                 let id = r.id()?;
                 let b = r.u8()?;
@@ -390,7 +391,13 @@ impl Wasp {
                     given: r.u8()?,
                 })
             })
-            .collect()
+            .collect::<Option<_>>()?;
+        self.claims.clear();
+        for _ in 0..r.u8()? {
+            let (id, team, seat) = (r.id()?, r.team()?, r.u8()?);
+            self.claims.extend(id.map(|id| Claim { id, team, seat }));
+        }
+        Some(pilots)
     }
 
     /// One tick on a computer that only watches the match.
@@ -461,19 +468,8 @@ impl Wasp {
             return;
         };
         let on = self.phase != Phase::Idle;
-        if on && world.players[i].kind != self.roles[i].kind() {
+        if world.players[i].kind != self.roles[i].kind() {
             world.refit(id, self.roles[i].kind());
-        }
-        // Between matches the ship he picks decides, once the host has heard
-        // of it.
-        let kind = world.players[i].kind;
-        self.own.ship = match self.own.ship {
-            (Some(k), t) if k == kind => (Some(k), t + 1),
-            _ => (Some(kind), 0),
-        };
-        let wanted = self.roles[i].kind();
-        if !on && kind != wanted && (kind != QUEEN || self.own.ship.1 > HEARD) {
-            world.refit(id, wanted);
         }
         let most = world.ships[world.players[i].kind.index()].maximum_speed;
         if on && self.gear[i].speed && world.players[i].ship.speed != most {

@@ -426,7 +426,7 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - The host tells the whole state of the match when something in it changes, and once a second in a round (`modes/wasp/net.rs`, `told` and `hear`); between two
   such words every computer runs clocks, freighter and flights on by itself (`watch`).
 - **Bots make room** [call]: a team of five with a bot in it is not full for a person. The bot without a place goes first, then a worker, the queen last. A bot comes
-  back when he leaves. In the middle of a round he takes the bot's place at once.
+  back when he leaves. (In the middle of a match: section 23.)
 - When the mode moves a person to another team or out to watch, the host tells his computer (`Sent::Order`) and doesn't listen to older news of his team
   meanwhile. Clicks in the role window aren't shown in the others' chat.
 - **Stats** [call: which numbers]: kills, queens among them, deaths, pods home, thrown in, upgrades, claims, time pushing, blocks, time; the best of each below. In the window
@@ -434,3 +434,14 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - **A zone ready to use** [call]: "Killer Wasp", as King of the Hill has one: map, settings, mode and bots built in. After a change of the map run
   `cargo run -p zones --example wasp_mode_file`.
 - Arena packs and zone crates take the mode; it brings its map and settings along, as Base Duel does.
+
+## 23. No ship changes, and `.join` (owner, 2026-12-31)
+
+- **Nobody changes ship**, in a match or between matches: roles come from the window where they are picked. Between matches everybody is a worker.
+- Picking a role and going to watch (F11) ask for no energy, alone and online, unlike every other mode.
+- **Who comes into a match that is on watches.** `.join` opens the window with the places: people "(taken)", bots "Bot: name". F11 or a ship while watching
+  opens it too [call]. He may just watch as long as he likes.
+- **A bot's place** is his when that bot has died and its wait is over; he comes in where it would have. An empty place is his at once. Between two rounds
+  nobody has to wait: he comes in with the next one [call]. One waits for each place; another click gives it up; a yellow line says what he waits for.
+- While roles are being picked before a match, who watches may click a role as well and comes in with it [call].
+- Who goes to watch in a match gives his place up (a bot takes it) and comes back with `.join`. Nobody changes team in a match.

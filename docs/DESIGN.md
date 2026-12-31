@@ -3335,8 +3335,10 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
 - Changing ship and becoming a spectator need full energy in every arena, as in Continuum (owner, 2026-12-30), but not in the
   ship settings editor. Picking the ship you already fly does nothing, as in Continuum. Changing arena does **not** need full
   energy, unlike Continuum: the menu bar does it too, and that is to be seamless (owner, 2026-12-30).
-- **Not in Killer Wasp** (owner, 2026-12-31): there picking and changing roles or ships, and going to watch, need no energy, alone and online.
-  Every other mode and arena keeps the rule (`Game::low_on_energy`). Picking your own ship does nothing there either, which never stands in the way
-  of picking a role: roles go to the match and not through the Ships menu.
+- **Not in Killer Wasp** (owner, 2026-12-31): there picking and changing roles, and going to watch, need no energy, alone and online.
+  Every other mode and arena keeps the rule (`Game::low_on_energy`). Roles go to the match and not through the Ships menu,
+  so the rule about one's own ship never stands in their way.
+- **Killer Wasp has no ship changes at all** (owner, 2026-12-31), in a match or between matches. Who comes into a match that is on watches; `.join` shows him
+  the places, and he takes a bot's after its next death (section 23 of the mode's design).
 - Team versus bots search long ways greedily (`Mover::go_far`); zero's own search gives up on this map.
 - The session log has a line `versus: ...` whenever a seat, the score or the course of a match changes.

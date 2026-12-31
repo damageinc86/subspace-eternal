@@ -7,6 +7,7 @@
 pub mod cargo;
 pub mod freighter;
 pub mod game;
+pub mod join;
 pub mod net;
 pub mod rules;
 pub mod scan;

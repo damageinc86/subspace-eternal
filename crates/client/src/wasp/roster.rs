@@ -1,7 +1,8 @@
 //! The window where everybody picks a role before a match (owner, 2026-12-29,
 //! after Killer Queen Black's): a queen and her workers for each team. Click
 //! a place and your ship and name stand there; when the roster is complete
-//! the music plays and the window fades away.
+//! the music plays and the window fades away. `.join` shows it in a match that
+//! is on (owner, 2026-12-31): who is a person, and which places are bots'.
 
 use super::art::{team_name, WaspArt};
 use super::{faded, NAME, TEAM};
@@ -23,6 +24,29 @@ pub fn shown(p: Phase) -> bool {
 /// Whether places can still be picked.
 pub fn open(p: Phase) -> bool {
     matches!(p, Phase::Choosing(_))
+}
+
+/// What a place is to somebody who wants to come into a match that is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Empty,
+    Bot,
+    /// A person's.
+    Taken,
+    /// We wait for it, or somebody else does.
+    Mine,
+    Waited(u16),
+}
+
+pub fn spot(v: &View, me: u16, team: usize, seat: usize) -> Spot {
+    let here = |c: &&modes::wasp::join::Claim| (c.team as usize, c.seat as usize) == (team, seat);
+    match (v.seats[team][seat], v.claims.iter().find(here)) {
+        (Some(w), _) if !v.bots.contains(&w) => Spot::Taken,
+        (_, Some(c)) if c.id == me => Spot::Mine,
+        (_, Some(c)) => Spot::Waited(c.id),
+        (Some(_), None) => Spot::Bot,
+        (None, None) => Spot::Empty,
+    }
 }
 
 pub struct Places {
@@ -79,7 +103,8 @@ pub fn layout(w: f32, h: f32, size: usize) -> Places {
     Places { panel, seats }
 }
 
-pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
+/// `joining`: opened by `.join` in a match that is on.
+pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont, joining: bool) {
     let l = layout(crate::view::ui_w(), crate::view::ui_h(), v.seats[0].len());
     let a = match v.phase {
         Phase::Confirmed(t) => (t as f32 / FADE).min(1.0),
@@ -94,11 +119,15 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
     };
     centre("K I L L E R   W A S P", r.y + 10.0, TextColour::Yellow);
     match v.phase {
+        _ if joining => {
+            let text = "Click a bot's place, or an empty one. (Click outside to close.)";
+            centre(text, r.y + 26.0, TextColour::White);
+        }
         Phase::Choosing(t) => {
             let mine = v.seats.iter().flatten().any(|s| *s == Some(game.me));
             let text = if game.spectating() {
                 format!(
-                    "You are watching: enter a ship to pick. {:02}",
+                    "Click a role to play, or just watch. {:02}",
                     t.div_ceil(100)
                 )
             } else if mine {
@@ -119,12 +148,17 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
         }
         for (i, seat) in l.seats[t].iter().enumerate() {
             let who = v.seats[t][i];
-            let mine = who == Some(game.me);
-            let lit = open(v.phase)
-                && !game.spectating()
-                && (who.is_none() || mine)
-                && widgets::hovered(*seat, mouse);
-            let fill = match (who.is_some(), lit) {
+            let spot = spot(v, game.me, t, i);
+            let mine = who == Some(game.me) || joining && spot == Spot::Mine;
+            let free = if joining {
+                matches!(spot, Spot::Empty | Spot::Bot | Spot::Mine)
+            } else {
+                open(v.phase) && (who.is_none() || mine)
+            };
+            let lit = free && widgets::hovered(*seat, mouse);
+            // People stand out against bots, who can be relieved.
+            let solid = who.is_some() && (!joining || spot == Spot::Taken);
+            let fill = match (solid, lit) {
                 (true, _) => 0.26,
                 (false, true) => 0.18,
                 _ => 0.06,
@@ -139,7 +173,7 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
                 (Role::Worker, WORKER.index(), "Worker")
             };
             // Taken places turn slowly in full colour, open ones wait dimly.
-            let (turn, bright) = if who.is_some() {
+            let (turn, bright) = if solid {
                 ((game.tick / 6 % 40) as u32, 1.0)
             } else {
                 (0, if lit { 0.75 } else { 0.32 })
@@ -150,6 +184,14 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
             let label = match who {
                 Some(id) => game.player_name(id).to_string(),
                 None => name.to_owned(),
+            };
+            let label = match (joining, spot) {
+                (false, _) => label,
+                (_, Spot::Taken) => format!("{label} (taken)"),
+                (_, Spot::Bot) => format!("Bot: {label}"),
+                (_, Spot::Empty) => format!("{name} (free)"),
+                (_, Spot::Mine) => format!("Yours after {label}"),
+                (_, Spot::Waited(id)) => format!("{} waits", game.player_name(id)),
             };
             let label = crate::ui::fit_text(&label, seat.w - 8.0);
             let x = seat.x + (seat.w - BitmapFont::width(label)) / 2.0;
@@ -166,6 +208,24 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_may_be_relieved() {
+        use modes::wasp::join::Claim;
+        let claim = |id, team, seat| Claim { id, team, seat };
+        let v = View {
+            seats: [vec![Some(1), Some(2), None], vec![Some(3), Some(4), None]],
+            bots: vec![2, 3, 4],
+            claims: vec![claim(8, 1, 0), claim(9, 1, 1)],
+            ..View::default()
+        };
+        let is = |t, s| spot(&v, 9, t, s);
+        assert_eq!(
+            [is(0, 0), is(0, 1), is(0, 2)],
+            [Spot::Taken, Spot::Bot, Spot::Empty]
+        );
+        assert_eq!([is(1, 0), is(1, 1)], [Spot::Waited(8), Spot::Mine]);
+    }
 
     #[test]
     fn every_place_fits_and_is_hit() {
