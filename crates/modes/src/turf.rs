@@ -87,6 +87,13 @@ pub enum Out {
     MatchWon {
         team: u16,
     },
+    /// Team versus: nobody won it.
+    MatchDrawn,
+    /// For one player only.
+    Tell {
+        player: u16,
+        text: String,
+    },
 }
 
 /// Continuum arena sound numbers the plugin used.

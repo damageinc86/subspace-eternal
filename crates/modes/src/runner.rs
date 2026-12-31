@@ -2,6 +2,7 @@
 
 use crate::duel::Duel;
 use crate::turf::{self, Out};
+use crate::versus::Versus;
 use sim::world::World;
 
 /// A running mode.
@@ -9,6 +10,7 @@ use sim::world::World;
 pub struct Runner {
     turf: turf::Runner,
     duel: Option<Duel>,
+    versus: Option<Versus>,
     /// Base Duel's stats.
     stats: Option<crate::stats::Recorder>,
 }
@@ -23,12 +25,28 @@ impl Runner {
             turf: turf::Runner::new(mode),
             stats: duel.as_ref().map(|_| crate::stats::Recorder::default()),
             duel,
+            versus: match &mode.kind {
+                crate::ModeKind::TeamVersus(r) => Some(Versus::new(r.clone())),
+                _ => None,
+            },
         }
+    }
+
+    /// Team versus, where it is played.
+    pub fn versus(&self) -> Option<&Versus> {
+        self.versus.as_ref()
+    }
+
+    pub fn versus_mut(&mut self) -> Option<&mut Versus> {
+        self.versus.as_mut()
     }
 
     /// Run with this tick's world events (once per world tick, after
     /// `World::step`).
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
+        if let Some(v) = &mut self.versus {
+            return v.tick(world, name);
+        }
         match &mut self.duel {
             Some(d) => {
                 let out = d.tick(world, name);
@@ -50,6 +68,9 @@ impl Runner {
         text: &str,
         name: &dyn Fn(u16) -> String,
     ) -> Option<Vec<Out>> {
+        if let Some(v) = &mut self.versus {
+            return v.command(world, player, text, name);
+        }
         self.duel.as_mut()?.command(world, player, text, name)
     }
 
@@ -131,6 +152,9 @@ impl Runner {
 
     /// One line for `?time` and the screen.
     pub fn status(&self) -> String {
+        if let Some(v) = &self.versus {
+            return v.status();
+        }
         match &self.duel {
             Some(d) => d.status(),
             None => self.turf.status(),
