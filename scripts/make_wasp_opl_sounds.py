@@ -192,31 +192,42 @@ def arc_sword():
     return out, PRIZE - 0.5
 
 
-def saw_sword(slow=25):
-    """A very slow buzz saw, faint, as long as the whole swoop (0.4 seconds):
-    so slow that its teeth can nearly be counted (owner)."""
-    long = 0.46
+def live_sword(kind="wire"):
+    """Electricity that buzzes slowly, faintly, for the whole swoop (0.4
+    seconds). Nothing in it may knock or ring out, or it sounds like wood on
+    wood (owner of a first try): the hum never stops, and only the sizzle on it
+    swells and sinks. "wire": a live wire, hum and sizzle. "plasma": a blade of
+    light, two hums that beat against each other."""
+    long = 0.48
     n = int(long * RATE)
-    rng = np.random.default_rng(5)
+    rng = np.random.default_rng(21)
     t = np.arange(n) / RATE
-    by = np.exp(-(((t - 0.2) / 0.13) ** 2))
-    p = np.cumsum(slow * (0.9 + 0.25 * by)) / RATE
-    tooth, here = p.astype(int), p % 1
-    each = rng.uniform(0.75, 1, tooth[-1] + 1)[tooth]
-    # A tooth bites: an edge, whose ring is low and rough, and gone before the
-    # next one.
     f = np.fft.rfftfreq(n, 1 / RATE)
-    edge = np.zeros(n)
-    edge[np.flatnonzero(np.diff(tooth)) + 1] = 1
-    edge[0] = 1
-    ring = np.zeros(int(0.05 * RATE))
-    s = np.arange(len(ring)) / RATE
-    for hz, gain, gone in ((118, 1.0, 45), (236, 0.9, 55), (410, 0.7, 75), (690, 0.5, 95), (1130, 0.3, 130), (1870, 0.16, 170)):
-        ring += gain * np.sin(2 * np.pi * hz * s) * np.exp(-s * gone)
-    x = np.convolve(edge, ring)[:n]
-    grit = np.fft.irfft(np.fft.rfft(rng.normal(size=n)) * np.exp(-(((f - 1500) / 900) ** 2)), n)
-    x = (x / np.abs(x).max() + 0.10 * grit / grit.std() * np.exp(-here * 5)) * each
-    return x * (0.6 + 0.4 * by) * np.minimum(1, t / 0.006) * np.minimum(1, (long - t) / 0.06), PRIZE - 9
+    by = np.exp(-(((t - 0.21) / 0.13) ** 2))
+    band = lambda mid, wide: (lambda z: z / z.std())(
+        np.fft.irfft(np.fft.rfft(rng.normal(size=n)) * np.exp(-(((f - mid) / wide) ** 2)), n))
+
+    def hum(hz, bright):
+        """Mains hum: its even overtones, sharp ones too, and all of them in
+        step, which is what makes it sting."""
+        p = np.cumsum(hz * (1 + 0.10 * by)) / RATE
+        x = sum(min(1, k * hz / 200) / (1 + (k * hz / bright) ** 1.6) * np.sin(2 * np.pi * k * p) * (1 if k % 2 == 0 else 0.45)
+                for k in range(1, int(7000 / hz)))
+        return x / x.std()
+
+    if kind == "wire":
+        slow = np.cumsum(19 + 5 * by) / RATE
+        # The current swells over most of each beat and only then lets go.
+        swell_ = np.clip(0.5 + 0.9 * np.sin(2 * np.pi * slow), 0, 1) ** 1.4
+        fizz = band(3600, 1700) + 0.7 * band(6500, 2200)
+        # Sizzle isn't smooth: it breaks up a few hundred times a second, in
+        # step with the hum.
+        chop = 0.35 + 0.65 * (np.cumsum(120 * (1 + 0.10 * by)) / RATE % 1 < 0.45)
+        x = 0.55 * hum(60, 1500) * (0.7 + 0.3 * swell_) + 0.75 * fizz * chop * swell_
+    else:
+        x = hum(55, 1100) + 0.9 * hum(63.5, 1500) + 0.5 * hum(110.7, 2400)
+        x = np.tanh(0.55 * x) + 0.16 * band(4200, 1900) * (0.6 + 0.4 * np.abs(x) / np.abs(x).max())
+    return x * (0.5 + 0.5 * by) * np.minimum(1, t / 0.025) * np.minimum(1, (long - t) / 0.09), PRIZE - 8
 
 
 def mace():
