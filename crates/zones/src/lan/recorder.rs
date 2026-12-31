@@ -835,6 +835,10 @@ pub fn wasp_number(s: modes::wasp::stats::Stat) -> Number {
     Number::KwMatchesWon.row(s as usize)
 }
 
+fn kills_of(e: &Entrant) -> u64 {
+    e.stats.get(Number::KillsPeople) + e.stats.get(Number::KillsBots)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -847,8 +851,4 @@ mod tests {
             assert_eq!(name, format!("tv-{}", n.replace(' ', "-")));
         }
     }
-}
-
-fn kills_of(e: &Entrant) -> u64 {
-    e.stats.get(Number::KillsPeople) + e.stats.get(Number::KillsBots)
 }

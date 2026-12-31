@@ -658,3 +658,80 @@ fn commands_from_other_computers() {
     let out = a.v.command(&mut a.w, 0, ".tv ship 12", &|_| String::new());
     assert_eq!(out, None);
 }
+
+/// Everybody but nobody at this computer, as in a zone.
+fn zone(people: usize, rules: VersusRules) -> Arena {
+    let mut a = Arena::new(0, rules);
+    a.w.role = sim::remote::Role::Host;
+    for i in 0..people {
+        a.w.add_remote(ShipKind::Warbird, i as u16 % 2);
+    }
+    a
+}
+
+fn told(a: &Arena, id: u16, what: &str) -> bool {
+    let is = |o: &Out| matches!(o, Out::Private { player, text } if *player == id && text.contains(what));
+    a.out.iter().any(is)
+}
+
+#[test]
+fn a_group_plays_as_one_team() {
+    let r = VersusRules { size: 2, ..rules() };
+    let mut a = zone(4, r);
+    a.say(1, "?group");
+    assert!(told(&a, 1, "no group"));
+    a.say(1, "?group invite cid");
+    assert!(told(&a, 2, "?group accept Bob"));
+    a.say(2, "?group accept Bob");
+    assert!(told(&a, 1, "Cid is in your group"));
+    a.say(3, "?group accept Bob");
+    assert!(told(&a, 3, "Nobody of that name"));
+    a.say(2, "?next");
+    assert!(told(&a, 2, "Bob leads your group"));
+    a.say(3, "?next");
+    a.say(1, "?next");
+    assert!(told(&a, 1, "3 of 4") && told(&a, 2, "with your group"));
+    a.run(2100);
+    assert!(a.v.on());
+    let team = |id| a.seat(id).team;
+    assert_eq!(team(1), team(2));
+    assert_ne!(team(1), team(3));
+    // Too few, or one who left: no group to queue with.
+    let mut a = zone(4, rules());
+    a.say(1, "?group invite cid");
+    a.say(2, "?group accept b");
+    a.say(1, "?next");
+    assert!(told(&a, 1, "2 of the 4"));
+    a.say(2, "?group kick Bob");
+    assert!(told(&a, 2, "Only your group's leader"));
+    a.v.went(2, "Cid");
+    a.say(1, "?next");
+    assert!(told(&a, 1, "You wait for a match"));
+}
+
+#[test]
+fn who_spoils_a_match_waits() {
+    let mut a = zone(3, people_only());
+    a.say(1, "?next");
+    a.say(2, "?next");
+    a.run(3);
+    assert!(a.v.on());
+    a.v.went(2, "Cid");
+    a.w.remove_player(2);
+    a.run(2);
+    assert!(a.said("Cid left before") && a.said("called off"));
+    assert!(a.v.queue.has(&1));
+    // Back again, by whatever number.
+    a.w.add_remote(ShipKind::Warbird, 0);
+    a.say(2, "?next");
+    assert!(told(&a, 2, "in 4:59"), "{:?}", a.out);
+    a.run(30_100);
+    a.say(2, "?next");
+    assert!(told(&a, 2, "You wait"));
+    // Too late with his keys: three minutes.
+    a.run(3);
+    assert!(a.v.on());
+    a.run(1600);
+    a.say(2, "?next");
+    assert!(told(&a, 2, "in 2:5"), "{:?}", a.out);
+}

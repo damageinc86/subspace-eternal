@@ -187,6 +187,11 @@ pub const ALL: &[(&str, Kind, &str)] = &[
         Versus,
         "waits for a match; ?next -a: again after each match",
     ),
+    (
+        "?group",
+        Versus,
+        "?group invite NAME: play as one team; also accept, leave, kick",
+    ),
     ("?cancelnext", Versus, "no longer waits for a match"),
     ("?cnext", Versus, "the same as ?cancelnext"),
     ("?return", Versus, "takes back the seat you left"),

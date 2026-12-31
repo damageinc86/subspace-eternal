@@ -1349,7 +1349,7 @@ impl Arena for Host {
                                 weapon,
                             });
                             // (Team versus counts hits, too.)
-                            for _ in 1..h.hits.min(50).max(1) {
+                            for _ in 1..h.hits.clamp(1, 50) {
                                 if versus {
                                     w.events.push(sim::world::Event::Damaged {
                                         player: id,

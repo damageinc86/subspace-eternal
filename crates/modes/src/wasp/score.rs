@@ -124,7 +124,7 @@ impl Wasp {
             r.0 = 0;
         }
         if role == Role::Queen {
-            self.tally.queen_by[his as usize] = Some(killer).filter(|_| enemy);
+            self.tally.queen_by[his as usize] = enemy.then_some(killer);
         }
         if !enemy {
             return;

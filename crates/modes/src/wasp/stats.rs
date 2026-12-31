@@ -177,6 +177,9 @@ impl Stat {
     }
 }
 
+/// Won so, lost so; decided it so, and had a part in it.
+pub type Results = (Stat, Stat, Option<(Stat, Stat)>);
+
 /// How a round ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -218,8 +221,7 @@ impl How {
         }
     }
 
-    /// Won so, lost so, decided it, had a part in it.
-    pub fn stats(self) -> Option<(Stat, Stat, Option<(Stat, Stat)>)> {
+    pub fn stats(self) -> Option<Results> {
         use Stat::*;
         Some(match self {
             How::Queen => (WonQueen, LostQueen, Some((DecidedQueen, PartQueen))),
@@ -707,7 +709,7 @@ mod tests {
     fn every_number_has_its_place() {
         let n: usize = Stat::GROUPS.iter().map(|g| g.1.len()).sum();
         assert_eq!((n, Stat::TEXTS.len()), (COUNT, COUNT));
-        assert!(COUNT < 256);
+        const { assert!(COUNT < 256) };
         let mut names: Vec<String> = Stat::ALL.iter().map(|s| s.name()).collect();
         names.sort();
         names.dedup();

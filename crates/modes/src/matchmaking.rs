@@ -187,9 +187,150 @@ impl<K: Copy + PartialEq> Queue<K> {
     }
 }
 
+/// Pilots who want to be on one team, the leader first; and whom he asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group<K> {
+    pub members: Vec<K>,
+    pub invited: Vec<K>,
+}
+
+/// All ready-made groups. Nobody is in two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Groups<K> {
+    all: Vec<Group<K>>,
+}
+
+impl<K> Default for Groups<K> {
+    fn default() -> Self {
+        Groups { all: Vec::new() }
+    }
+}
+
+impl<K: Copy + PartialEq> Groups<K> {
+    pub fn of(&self, k: &K) -> Option<&Group<K>> {
+        self.all.iter().find(|g| g.members.contains(k))
+    }
+
+    /// Who leads the group that asked him in.
+    pub fn asked(&self, k: &K) -> impl Iterator<Item = K> + '_ {
+        let k = *k;
+        let asks = move |g: &&Group<K>| g.invited.contains(&k);
+        self.all.iter().filter(asks).map(|g| g.members[0])
+    }
+
+    /// `by` asks `whom`; a new group, if he has none. False: he doesn't
+    /// lead his, it is full, or `whom` is in it.
+    pub fn invite(&mut self, by: K, whom: K, size: usize) -> bool {
+        if by == whom {
+            return false;
+        }
+        let i = match self.all.iter().position(|g| g.members.contains(&by)) {
+            Some(i) => i,
+            None => {
+                self.all.push(Group {
+                    members: vec![by],
+                    invited: Vec::new(),
+                });
+                self.all.len() - 1
+            }
+        };
+        let g = &mut self.all[i];
+        if g.members[0] != by || g.members.contains(&whom) || g.members.len() >= size {
+            return false;
+        }
+        if !g.invited.contains(&whom) {
+            g.invited.push(whom);
+        }
+        true
+    }
+
+    /// `k` joins the group `leader` asked him into, and leaves his own.
+    /// False: he wasn't asked, or it is full.
+    pub fn accept(&mut self, k: K, leader: K, size: usize) -> bool {
+        let fits = |g: &Group<K>| {
+            g.members[0] == leader && g.invited.contains(&k) && g.members.len() < size
+        };
+        if !self.all.iter().any(fits) {
+            return false;
+        }
+        self.leave(&k);
+        if let Some(g) = self.all.iter_mut().find(|g| g.members[0] == leader) {
+            g.invited.retain(|i| *i != k);
+            g.members.push(k);
+        }
+        true
+    }
+
+    pub fn decline(&mut self, k: &K, leader: &K) -> bool {
+        let of = |g: &&mut Group<K>| g.members[0] == *leader && g.invited.contains(k);
+        match self.all.iter_mut().find(of) {
+            Some(g) => {
+                g.invited.retain(|i| i != k);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The next one leads when the leader goes. A group of one that asks
+    /// nobody is none.
+    pub fn leave(&mut self, k: &K) -> bool {
+        let was = self.of(k).is_some();
+        for g in &mut self.all {
+            g.members.retain(|m| m != k);
+        }
+        self.tidy();
+        was
+    }
+
+    pub fn disband(&mut self, leader: &K) -> bool {
+        let n = self.all.len();
+        self.all.retain(|g| g.members[0] != *leader);
+        self.all.len() != n
+    }
+
+    /// He is gone: no group knows him any more.
+    pub fn forget(&mut self, k: &K) {
+        for g in &mut self.all {
+            g.invited.retain(|i| i != k);
+        }
+        self.leave(k);
+    }
+
+    fn tidy(&mut self) {
+        let some =
+            |g: &Group<K>| g.members.len() > 1 || g.members.len() == 1 && !g.invited.is_empty();
+        self.all.retain(some);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups() {
+        let mut g: Groups<u16> = Groups::default();
+        assert!(!g.invite(1, 1, 4) && g.of(&1).is_none());
+        assert!(g.invite(1, 2, 3) && g.invite(1, 3, 3) && g.invite(1, 4, 3));
+        assert!(!g.accept(5, 1, 3), "not asked");
+        assert!(g.accept(2, 1, 3) && g.accept(3, 1, 3));
+        assert!(!g.accept(4, 1, 3), "full");
+        assert!(!g.invite(2, 9, 4), "only the leader asks");
+        assert_eq!(g.of(&3).unwrap().members, [1, 2, 3]);
+        assert_eq!(g.asked(&4).collect::<Vec<_>>(), [1]);
+        // The leader goes: the next one leads.
+        assert!(g.leave(&1));
+        assert!(g.accept(4, 2, 3));
+        assert_eq!(g.of(&4).unwrap().members, [2, 3, 4]);
+        // Into another one: out of this.
+        assert!(g.invite(8, 4, 3) && g.accept(4, 8, 3));
+        assert_eq!(g.of(&2).unwrap().members, [2, 3]);
+        g.forget(&2);
+        assert!(g.of(&3).is_none(), "nobody is a group alone");
+        assert!(g.disband(&8) && !g.disband(&8) && g.of(&4).is_none());
+        assert!(g.invite(1, 2, 3) && g.decline(&2, &1) && !g.accept(2, 1, 3));
+    }
 
     fn queue(entries: &[&[u16]]) -> Queue<u16> {
         let mut q = Queue::default();

@@ -1277,9 +1277,8 @@ impl Wasp {
                 }
                 Event::Clash { a, b } => self.log.push(format!("{a} and {b} clashed")),
                 Event::Trigger { player, .. } => {
-                    if self.attack(world, player) {
-                        self.gain(player, Stat::Attacks, 1, name);
-                    }
+                    let did = self.attack(world, player);
+                    self.gain(player, Stat::Attacks, did.into(), name);
                 }
                 _ => {}
             }
