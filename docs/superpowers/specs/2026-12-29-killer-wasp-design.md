@@ -380,3 +380,17 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
   of the original's engine, a little deeper (the chip's version was "just a synth note"), with faint scrapes of steel on steel.
 - **Loudness** (owner: ours were all lower than the original's, jarring next to the green's pickup): `scripts/loudness.py` brings every sound of ours to the pickup's
   loudness as ears hear it, peaks held back; the dash 2.5 dB under it, the left/right blip 5. The freighter is played louder, too. New sounds of ours go through it.
+
+## 20. Bots, step 2 (owner, 2026-12-30: "design the killer wasp bot set so that I can play against them locally first")
+
+- They press the keys a player has (`sim::Input`); nothing is easier for them. Everybody's place is known to them, as KQB shows the whole board [call].
+- `crates/bots/src/wasp/`: `view` (what the mode tells them each tick; `zones` fills it in), `field` (one flood over the map from a ship gives the way and the
+  distance to everything; molasses and the neighbourhood of enemy fighters cost more), `team` (a captain for each team hands out jobs four times a second),
+  `pilot` (one bot: goal, way, weapon, getting out of the way). `Behaviour::KillerWasp`; the set is "Killer Wasp bots".
+- **A plan for the team** [call]: cargo, fight or freighter, drawn at a round's start and again after a while; it says how many of the workers should become
+  fighters and whether one pushes. What is urgent goes before the plan: an enemy one step from a win, an own win within reach.
+- **Humans count:** where one pushes, no bot is sent to push.
+- **Blocking** only with a friend near who can kill the pusher, or when the freighter is close to the enemy's finish.
+- **Skill:** how soon they react, how well they aim, how often they get out of the way.
+- **Seats:** people pick; bots take what is left when the last person has picked. Only bots on both teams: the match starts by itself.
+- Measured with `crates/zones/examples/wasp_match.rs`, bots against bots. Aim (section 11): each win 15 to 60%, no round without an end.
