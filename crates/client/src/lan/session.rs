@@ -4117,33 +4117,34 @@ mod tests {
         // F11 doesn't bring him in: it asks which role.
         l.pilots[2].game.toggle_spectate();
         assert!(watches(&l) && l.pilots[2].game.wants_role);
-        // A person's place isn't to be had; the bot queen's is, once she died.
+        // A person's place isn't to be had; the bot queen's is, at once.
         l.pilots[2].session.command(".kwjoin 0 3");
         l.run(60, &[]);
-        assert!(wasp_view(&l).claims.is_empty());
-        l.pilots[2].session.command(".kwjoin 0 0");
-        l.run(60, &[]);
-        let v = wasp_view(&l);
-        assert_eq!(v.claims.len(), 1);
-        let bot = v.seats[0][0].unwrap();
+        assert!(watches(&l));
+        let bot = wasp_view(&l).seats[0][0].unwrap();
         for p in &l.pilots {
             let v = p.game.mode.wasp().unwrap().view();
-            assert_eq!(v.claims.len(), 1);
             assert!(v.bots.contains(&v.seats[0][0].unwrap()));
         }
-        assert!(watches(&l) && !l.host.0.borrow().game.world.players[bot as usize].is_dead());
-        let by = v.seats[1][2].unwrap();
-        l.host.0.borrow_mut().game.world.kill(bot as usize, by);
-        l.run(100, &[]);
-        assert!(watches(&l), "her wait isn't over");
-        let since = l.now;
-        while wasp_view(&l).seats[0][0] != Some(cy) {
-            l.tick(&[]);
-            assert!(l.now < since + 1500);
-        }
-        l.run(100, &[]);
-        assert!(!watches(&l) && l.pilots[2].game.kind().index() == 8);
+        l.pilots[2].session.command(".kwjoin 0 0");
+        l.run(20, &[]);
+        assert!(!watches(&l), "in play at once");
+        l.run(10, &[]);
+        let v = wasp_view(&l);
+        assert_eq!(v.seats[0][0], Some(cy));
+        assert_ne!(cy, bot);
+        assert_eq!(l.pilots[2].game.kind().index(), 8);
         assert_eq!(l.pilots[2].game.player().frequency, 0);
+        // Just outside the first pod, on his screen and for the others.
+        let (px, py) = (v.nests[0][0].x, v.nests[0][0].y);
+        let s = *l.pilots[2].game.ship();
+        assert!(
+            (s.x - px).abs() < 16_000 * 3 && s.y > py + 16_000 * 4,
+            "{s:?} {px} {py}"
+        );
+        let h = l.host.0.borrow().game.world.players[cy as usize].ship;
+        assert!((h.x - s.x).abs() + (h.y - s.y).abs() < 16_000 * 4);
+        l.run(100, &[]);
         assert_eq!(teams(&l), [5, 5]);
         wasps_agree(&l);
         // The queen's computer goes; the round goes on with another one.

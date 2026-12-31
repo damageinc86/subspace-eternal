@@ -6,7 +6,6 @@
 use super::cargo::Place;
 use super::freighter::State;
 use super::game::{Phase, Role, Wasp, SAFE};
-use super::join::Claim;
 use super::scan::Upgrade;
 use super::station::{speed_up, station_centre, Inside, OUT, PUSH, SHIELD};
 use super::track::direction_of;
@@ -15,7 +14,7 @@ use sim::duty::{Hold, StrikeKind};
 use sim::trig::scaled;
 use sim::world::{Event, World};
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const NOBODY: u16 = u16::MAX;
 
 /// What a player's own computer keeps about his ship.
@@ -245,11 +244,9 @@ impl Wasp {
             w.u8(world.duty(id).map_or(0, |d| d.shield));
             w.u8(self.given.get(i).copied().unwrap_or(0));
         }
-        w.u8(self.claims.len() as u8);
-        for c in &self.claims {
-            w.u16(c.id);
-            w.u8(c.team as u8);
-            w.u8(c.seat);
+        w.u8(self.comes.len() as u8);
+        for c in &self.comes {
+            w.u16(c.0);
         }
         w.0
     }
@@ -392,10 +389,10 @@ impl Wasp {
                 })
             })
             .collect::<Option<_>>()?;
-        self.claims.clear();
+        self.comes.clear();
         for _ in 0..r.u8()? {
-            let (id, team, seat) = (r.id()?, r.team()?, r.u8()?);
-            self.claims.extend(id.map(|id| Claim { id, team, seat }));
+            let id = r.id()?;
+            self.comes.extend(id.map(|id| (id, u32::MAX)));
         }
         Some(pilots)
     }

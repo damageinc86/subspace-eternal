@@ -454,6 +454,8 @@ impl Host {
                     frequency,
                     watch,
                 } => {
+                    // (His computer must know his role before he appears.)
+                    self.tell_wasp();
                     if let Some(p) = self.people.iter_mut().find(|p| p.id == player) {
                         p.ordered = Some((frequency, watch, now.wrapping_add(ANSWER)));
                     }

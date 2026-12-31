@@ -12,7 +12,7 @@ mod station;
 
 use crate::game::Game;
 use crate::sound::{Sfx, Sounds};
-use crate::ui::{BitmapFont, TextColour};
+use crate::ui::BitmapFont;
 use macroquad::prelude::*;
 use modes::wasp::game::{Phase, PodView, View};
 use sim::duty::StrikeKind;
@@ -99,8 +99,6 @@ pub struct Screen {
     sparks: Vec<art::Spark>,
     /// `.join`: the window with the places is open in a match that is on.
     joining: bool,
-    /// Our player id.
-    me: u16,
 }
 
 /// The line that opens it.
@@ -130,7 +128,6 @@ impl Screen {
         }
         let new = w.view();
         let seated = new.seats.iter().flatten().any(|s| *s == Some(game.me));
-        self.me = game.me;
         self.joining &= !w.may_enter() && !seated;
         if let Some(old) = &self.view {
             for sfx in news(old, &new, game.me) {
@@ -270,17 +267,6 @@ impl Screen {
             hud::draw(v, a, game, font);
             if self.joining {
                 roster::draw(v, a, game, font, true);
-            } else if let Some(c) = v.claims.iter().find(|c| c.id == game.me) {
-                let who = v.seats[c.team as usize].get(c.seat as usize).copied();
-                let who = who
-                    .flatten()
-                    .map_or("a bot".into(), |id| game.player_name(id));
-                let text = format!(
-                    "You take {who}'s place for {} after its next death. (.join: another place)",
-                    modes::wasp::game::TEAMS[c.team as usize % 2]
-                );
-                let x = (crate::view::ui_w() - BitmapFont::width(&text)) / 2.0;
-                font.draw(&text, x.round(), 104.0, TextColour::Yellow);
             }
         }
     }
@@ -347,12 +333,8 @@ impl Screen {
         let v = self.view.as_ref()?;
         let l = roster::layout(crate::view::ui_w(), crate::view::ui_h(), v.seats[0].len());
         if self.joining {
-            use roster::Spot;
             let hit = l.hit(mouse);
-            let free = hit.filter(|&(t, s)| {
-                let spot = roster::spot(v, self.me, t, s);
-                matches!(spot, Spot::Empty | Spot::Bot | Spot::Mine)
-            });
+            let free = hit.filter(|&(t, s)| roster::spot(v, t, s) != roster::Spot::Taken);
             // (Outside the window: closed.)
             self.joining = l.panel.contains(vec2(mouse.0, mouse.1)) && free.is_none();
             return free.map(|(t, s)| format!(".kwjoin {t} {s}"));

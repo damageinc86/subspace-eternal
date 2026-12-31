@@ -33,19 +33,13 @@ pub enum Spot {
     Bot,
     /// A person's.
     Taken,
-    /// We wait for it, or somebody else does.
-    Mine,
-    Waited(u16),
 }
 
-pub fn spot(v: &View, me: u16, team: usize, seat: usize) -> Spot {
-    let here = |c: &&modes::wasp::join::Claim| (c.team as usize, c.seat as usize) == (team, seat);
-    match (v.seats[team][seat], v.claims.iter().find(here)) {
-        (Some(w), _) if !v.bots.contains(&w) => Spot::Taken,
-        (_, Some(c)) if c.id == me => Spot::Mine,
-        (_, Some(c)) => Spot::Waited(c.id),
-        (Some(_), None) => Spot::Bot,
-        (None, None) => Spot::Empty,
+pub fn spot(v: &View, team: usize, seat: usize) -> Spot {
+    match v.seats[team][seat] {
+        Some(w) if v.bots.contains(&w) => Spot::Bot,
+        Some(_) => Spot::Taken,
+        None => Spot::Empty,
     }
 }
 
@@ -148,10 +142,10 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont, joining: bo
         }
         for (i, seat) in l.seats[t].iter().enumerate() {
             let who = v.seats[t][i];
-            let spot = spot(v, game.me, t, i);
-            let mine = who == Some(game.me) || joining && spot == Spot::Mine;
+            let spot = spot(v, t, i);
+            let mine = who == Some(game.me);
             let free = if joining {
-                matches!(spot, Spot::Empty | Spot::Bot | Spot::Mine)
+                spot != Spot::Taken
             } else {
                 open(v.phase) && (who.is_none() || mine)
             };
@@ -190,8 +184,6 @@ pub fn draw(v: &View, art: &WaspArt, game: &Game, font: &BitmapFont, joining: bo
                 (_, Spot::Taken) => format!("{label} (taken)"),
                 (_, Spot::Bot) => format!("Bot: {label}"),
                 (_, Spot::Empty) => format!("{name} (free)"),
-                (_, Spot::Mine) => format!("Yours after {label}"),
-                (_, Spot::Waited(id)) => format!("{} waits", game.player_name(id)),
             };
             let label = crate::ui::fit_text(&label, seat.w - 8.0);
             let x = seat.x + (seat.w - BitmapFont::width(label)) / 2.0;
@@ -211,20 +203,13 @@ mod tests {
 
     #[test]
     fn who_may_be_relieved() {
-        use modes::wasp::join::Claim;
-        let claim = |id, team, seat| Claim { id, team, seat };
         let v = View {
-            seats: [vec![Some(1), Some(2), None], vec![Some(3), Some(4), None]],
-            bots: vec![2, 3, 4],
-            claims: vec![claim(8, 1, 0), claim(9, 1, 1)],
+            seats: [vec![Some(1), Some(2), None], vec![]],
+            bots: vec![2],
             ..View::default()
         };
-        let is = |t, s| spot(&v, 9, t, s);
-        assert_eq!(
-            [is(0, 0), is(0, 1), is(0, 2)],
-            [Spot::Taken, Spot::Bot, Spot::Empty]
-        );
-        assert_eq!([is(1, 0), is(1, 1)], [Spot::Waited(8), Spot::Mine]);
+        let is = [spot(&v, 0, 0), spot(&v, 0, 1), spot(&v, 0, 2)];
+        assert_eq!(is, [Spot::Taken, Spot::Bot, Spot::Empty]);
     }
 
     #[test]
