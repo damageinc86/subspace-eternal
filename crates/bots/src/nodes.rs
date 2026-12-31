@@ -294,13 +294,20 @@ pub(crate) fn path_to(c: &mut Ctx, goal: (i64, i64)) -> Status {
     let target = to_tiles(goal.0, goal.1);
     let map = ZMap::new(&c.world.map);
     let tick = c.world.tick;
+    // (Zero's search as it is gives up on Team versus' wide open map.)
+    let far = c.cache.versus.is_some();
+    let may = c.cache.may_search(tick);
     let (graph, search) = c.cache.zero_graph(&c.world.map, radius_px);
+    search.begin();
     let mut st = Steering::default();
-    if c.bb
-        .mover
-        .go_to(&m, map, graph, search, target, tick, &mut st)
-        .is_none()
-    {
+    let mover = &mut c.bb.mover;
+    let went = if far {
+        mover.go_far(&m, map, graph, search, target, tick, may, &mut st)
+    } else {
+        mover.go_to(&m, map, graph, search, target, tick, &mut st)
+    };
+    c.cache.worked(tick);
+    if went.is_none() {
         return Failure;
     }
     // The steering stands unless a later node asks to fly elsewhere.

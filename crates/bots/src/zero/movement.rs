@@ -10,7 +10,7 @@
 
 use super::map::ZMap;
 use super::math::*;
-use super::path::{find_path, Graph, Path, Search};
+use super::path::{find_path, find_path_with, Effort, Graph, Path, Search};
 use super::steering::{Me, Steering};
 use sim::world::World;
 
@@ -24,6 +24,15 @@ pub const STUCK_TICK_MAX_DURATION: u32 = 400;
 /// A jump of more than this many tiles in one tick is a warp, portal or
 /// respawn (zero hears `TeleportEvent`).
 const TELEPORT_TILES: f32 = 4.0;
+
+/// See [`Mover::go_far`].
+const SEARCH_AGAIN: i32 = 15;
+/// After a search that found nothing.
+const NONE_AGAIN: i32 = 100;
+const FAR: Effort = Effort {
+    greed: 2.0,
+    most: 30_000,
+};
 
 /// `TICK_DIFF`.
 fn tick_diff(a: u32, b: u32) -> i32 {
@@ -48,6 +57,8 @@ pub struct Mover {
     player_last_bounce_tick: u32,
     // What was seen last tick, to notice the controller's events.
     seen: Option<Seen>,
+    /// [`Self::go_far`]: from when it may search again.
+    search_at: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +152,46 @@ impl Mover {
             if !new_path.is_empty() {
                 self.path = new_path;
             }
+        }
+        self.follow(me, map, tick, steering)
+    }
+
+    /// [`Self::go_to`] for wide open maps and goals that never stand still
+    /// (Team versus): a greedy search, not for every small move of a goal
+    /// far away, at most every [`SEARCH_AGAIN`] ticks, and only when there
+    /// is time for one (`may_search`). Until then the old path will do.
+    #[allow(clippy::too_many_arguments)]
+    pub fn go_far(
+        &mut self,
+        me: &Me,
+        map: ZMap,
+        graph: &mut Graph,
+        search: &mut Search,
+        target: Vector2f,
+        tick: u32,
+        may_search: bool,
+        steering: &mut Steering,
+    ) -> Option<()> {
+        let freq = me.frequency as u32;
+        let near_enough = (target.distance(me.position) * 0.15).max(3.0);
+        let mut build = true;
+        if !self.path.is_empty() && target.distance(self.path.goal()) <= near_enough {
+            let sees = |p: &Path| !map.cast_ship(me.position, freq, me.radius, p.current()).hit;
+            while !sees(&self.path) && self.path.index > 0 {
+                self.path.index -= 1;
+            }
+            build = !sees(&self.path);
+        }
+        let rested = (self.search_at).is_none_or(|t| tick_diff(tick, t) >= 0);
+        if build && rested && may_search {
+            let new_path = find_path_with(graph, search, map, me.position, target, freq, FAR);
+            let wait = if new_path.is_empty() {
+                NONE_AGAIN
+            } else {
+                self.path = new_path;
+                SEARCH_AGAIN
+            };
+            self.search_at = Some(tick.wrapping_add(wait as u32));
         }
         self.follow(me, map, tick, steering)
     }

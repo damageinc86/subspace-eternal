@@ -197,6 +197,10 @@ impl Game {
             .into_iter()
             .map(|p| format!("Zone crate: {p}"))
             .collect();
+        // While loading, not at "GO!" (0.6 s in the owner's log, 2026-12-30).
+        if g.mode.versus().is_some() {
+            g.bots.prepare_ways(&g.world);
+        }
         g.zone = Some((file.to_owned(), c.clone()));
         Ok(g)
     }

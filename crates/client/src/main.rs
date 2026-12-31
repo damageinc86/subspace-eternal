@@ -1602,6 +1602,7 @@ async fn main() {
                         sounds.play(sound::Sfx::Bounce);
                     }
                     let engine = h.engine();
+                    sounds.hold(sound::Sfx::Rocket2, false);
                     sounds.hold(sound::Sfx::Reverse, engine == Some(sound::Sfx::Reverse));
                     sounds.hold(sound::Sfx::Thrust, engine == Some(sound::Sfx::Thrust));
                     h.draw_scene();
@@ -1629,6 +1630,7 @@ async fn main() {
                     }
                 }
                 Screen::Joining(j, behind) => {
+                    sounds.hold(sound::Sfx::Rocket2, false);
                     sounds.hold(sound::Sfx::Reverse, false);
                     sounds.hold(sound::Sfx::Thrust, true);
                     // The loading screen fades in over the hangar.

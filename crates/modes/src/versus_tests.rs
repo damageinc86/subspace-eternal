@@ -441,6 +441,23 @@ impl Arena {
     }
 }
 
+/// A bot who is out leaves, and the next one to come gets his number: it
+/// belongs to the new seat only.
+#[test]
+fn a_number_used_again_belongs_to_the_new_seat() {
+    let mut a = Arena::begin(&[0], 1, rules());
+    let bots: Vec<usize> = (0..8)
+        .filter(|i| a.v.seats[*i].person().is_none())
+        .collect();
+    let (old, new) = (bots[0], bots[6]);
+    let id = a.v.seats[old].id().unwrap();
+    a.v.seats[old].lives = 0;
+    a.v.seats[new].holder = Holder::Bot(None);
+    let out = a.v.bot_came(&a.w, new, id, &name);
+    assert!(!out.is_empty());
+    assert_eq!(a.v.seat_of(id), Some(new));
+}
+
 #[test]
 fn a_latecomer_takes_a_bots_seat() {
     let mut a = Arena::begin(&[0], 2, rules());

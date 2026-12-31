@@ -59,13 +59,25 @@ impl Runner {
     /// Work out beforehand what the bots must know of the map, for every
     /// ship: else the arena stands still when the first ones come in.
     pub fn prepare(&mut self, world: &World) {
+        self.prepare_ways(world);
+        for s in &world.ships {
+            self.cache.md_graph(&world.map, s.radius_pixels());
+        }
+        self.cache.flag_room(&world.map);
+    }
+
+    /// Only what [`crate::nodes::path_to`] needs.
+    pub fn prepare_ways(&mut self, world: &World) {
         for s in &world.ships {
             let r = s.radius_pixels();
             self.cache.zero_tw(world, r);
             self.cache.for_radius(&world.map, r);
-            self.cache.md_graph(&world.map, r);
         }
-        self.cache.flag_room(&world.map);
+    }
+
+    /// The most route search work of one tick so far (see [`MapCache`]).
+    pub fn most_work(&self) -> usize {
+        self.cache.most_work
     }
 
     fn brain_mut(&mut self, id: u16) -> &mut Option<Brain> {

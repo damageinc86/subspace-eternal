@@ -287,12 +287,13 @@ impl Effects {
             }
         }
         // The rocket's sustain loop runs after the ignition until it ends.
-        let rocket_on = game.ship().rocket_ticks > 0
+        let burns = rocket_burns(game);
+        let rocket_on = burns
             && self
                 .rocket_start
                 .is_some_and(|t| tick >= t + ROCKET_IGNITION_TICKS);
         sounds.hold(Sfx::Rocket2, rocket_on);
-        if game.ship().rocket_ticks == 0 {
+        if !burns {
             self.rocket_start = None;
         }
         self.add_trails(game);
@@ -978,8 +979,37 @@ fn flag_claim_sound(game: &Game, e: &sim::world::Event) -> bool {
     player == viewer
 }
 
+/// Whether our rocket is burning. The timer of a wreck, or of a ship left to
+/// watch, stands still: it doesn't count (owner, 2026-12-30: the sound went
+/// on until the next ship).
+fn rocket_burns(game: &Game) -> bool {
+    let p = game.player();
+    p.in_game && !p.is_dead() && !p.spectating && p.ship.rocket_ticks > 0
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rocket_ends_with_its_ship() {
+        let mut g = crate::game::Game::new(sim::map::TileMap::empty());
+        let me = g.me as usize;
+        let burning = |g: &mut crate::game::Game| {
+            let p = &mut g.world.players[me];
+            p.in_game = true;
+            p.enter_delay = 0;
+            p.ship.rocket_ticks = 500;
+        };
+        burning(&mut g);
+        assert!(super::rocket_burns(&g));
+        // Killed.
+        g.world.players[me].enter_delay = 300;
+        assert!(!super::rocket_burns(&g));
+        // Watching, as after the last life of a Team versus match.
+        burning(&mut g);
+        g.toggle_spectate();
+        assert!(g.ship().rocket_ticks > 0 && !super::rocket_burns(&g));
+    }
+
     #[test]
     fn claiming_a_turf_flag_plays_the_flag_sound() {
         use sim::world::Event;

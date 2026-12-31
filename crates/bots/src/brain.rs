@@ -1053,6 +1053,8 @@ const ROUTE_RECHECK_MOVE_TILES: i32 = 4;
 /// (2026-12-08). Past the budget, bots keep their last answer a little
 /// longer and take turns, so no tick pays for more than about one.
 const ROUTE_WORK_PER_TICK: usize = 50_000;
+/// The same for the ways of Team versus bots, about 2 ms.
+const FAR_WORK_PER_TICK: usize = 10_000;
 #[cfg(test)]
 const MAX_ONE_SEARCH: usize = 100_000;
 
@@ -1074,6 +1076,10 @@ pub struct MapCache {
     /// The tick `route_work` counts for, and the search work spent in it.
     route_tick: u32,
     route_work: usize,
+    /// The most search work [`crate::nodes::path_to`] did in one tick, for
+    /// tests: a tick has 10 ms, and 100,000 nodes take 20.
+    pub most_work: usize,
+    work_tick: (u32, usize),
     entries: Vec<(i64, Reach, Pathfinder)>,
     /// The flag room, worked out once (`None` inside: the map has none).
     flag_room: Option<Option<FlagRoom>>,
@@ -1172,6 +1178,22 @@ impl MapCache {
             },
         );
         path
+    }
+
+    /// Whether [`crate::nodes::path_to`] may still search this tick (Team
+    /// versus; the bots take turns).
+    pub(crate) fn may_search(&self, tick: u32) -> bool {
+        self.work_tick.0 != tick || self.work_tick.1 < FAR_WORK_PER_TICK
+    }
+
+    /// Note what a search of [`crate::nodes::path_to`] cost.
+    pub(crate) fn worked(&mut self, tick: u32) {
+        let n = self.search.as_ref().map_or(0, |s| s.last_expansions());
+        if self.work_tick.0 != tick {
+            self.work_tick = (tick, 0);
+        }
+        self.work_tick.1 += n;
+        self.most_work = self.most_work.max(self.work_tick.1);
     }
 
     /// The Base Duel (Marvin) path graph for ships of `radius_px`,

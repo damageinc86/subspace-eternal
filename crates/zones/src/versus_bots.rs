@@ -244,6 +244,41 @@ mod tests {
         assert!(!g.may_change_team());
     }
 
+    /// From either pair of start spots, and with a pilot who stays at his:
+    /// the search for the way never makes a tick late (owner's log,
+    /// 2026-12-30: 10 frames a second from the second pair).
+    #[test]
+    fn no_tick_waits_for_the_search_for_a_way() {
+        let mut seen = [false; 2];
+        for run in 0..12 {
+            let mut g = zone();
+            for _ in 0..run * 37 {
+                g.run_tick(Input::NONE);
+            }
+            assert!(g.mode_command("?next"));
+            while !g.mode_out.contains(&Out::RoundStarted) {
+                g.run_tick(turn());
+            }
+            let me = &g.world.players[g.me as usize].ship;
+            let y = me.y / sim::UNITS_PER_TILE;
+            let pair = usize::from(!(480..545).contains(&y));
+            if std::mem::replace(&mut seen[pair], true) {
+                continue;
+            }
+            let began = std::time::Instant::now();
+            for _ in 0..3000 {
+                g.run_tick(Input::NONE);
+            }
+            let most = g.bots.most_work();
+            println!("pair {pair}: most {most}, {:?} for 30 s", began.elapsed());
+            assert!(
+                most < 40_000,
+                "pair {pair}: {most} tiles searched in one tick"
+            );
+        }
+        assert_eq!(seen, [true; 2], "both pairs tried");
+    }
+
     /// Whole matches, bots against bots: `cargo test --release -p zones
     /// matches_report -- --ignored --nocapture`.
     #[test]
@@ -260,12 +295,15 @@ mod tests {
             let began = std::time::Instant::now();
             let mut still = 0;
             let mut ticks = 0u32;
+            let mut longest = std::time::Duration::ZERO;
             while g
                 .mode
                 .versus()
                 .is_some_and(|v| v.stats.last_match.is_none())
             {
+                let one = std::time::Instant::now();
                 g.run_tick(Input::NONE);
+                longest = longest.max(one.elapsed());
                 ticks += 1;
                 assert!(ticks < 230_000);
                 if ticks.is_multiple_of(100) {
@@ -278,11 +316,12 @@ mod tests {
             }
             let t = g.mode.versus().unwrap().stats.last_match.clone().unwrap();
             println!(
-                "match {run}: {} score {:?} winner {:?}, {:.2} ms/tick, {:.1} pilots still",
+                "match {run}: {} score {:?} winner {:?}, {:.2} ms/tick, longest {longest:?}, most searched {}, {:.1} pilots still",
                 modes::versus::clock(t.ticks),
                 t.score,
                 t.winner,
                 began.elapsed().as_secs_f64() * 1000.0 / f64::from(ticks),
+                g.bots.most_work(),
                 f64::from(still as u32) / f64::from(ticks / 100),
             );
             for l in &t.lines {

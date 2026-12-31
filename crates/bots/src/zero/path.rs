@@ -446,6 +446,7 @@ struct LimitedQuery {
     goal: (u16, u16),
     radius: u32,
     frequency: u32,
+    greed: u32,
 }
 
 pub struct Search {
@@ -496,6 +497,11 @@ impl Search {
     /// [`MAX_SEARCH_EXPANSIONS`] for a search that gave up.
     pub fn last_expansions(&self) -> usize {
         self.last_expansions
+    }
+
+    /// Before a call that may do without a search: it cost nothing so far.
+    pub fn begin(&mut self) {
+        self.last_expansions = 0;
     }
 
     fn refresh_limited_map(&mut self, map: &sim::map::TileMap) {
@@ -612,6 +618,34 @@ pub fn find_path(
     to: Vector2f,
     frequency: u32,
 ) -> Path {
+    let as_zero = Effort {
+        greed: 1.0,
+        most: MAX_SEARCH_EXPANSIONS,
+    };
+    find_path_with(graph, search, map, from, to, frequency, as_zero)
+}
+
+/// How hard [`find_path_with`] looks for a way.
+#[derive(Clone, Copy, Debug)]
+pub struct Effort {
+    /// How many times the distance still to go counts: above 1 (zero's)
+    /// the way may be a little longer, but far fewer tiles are looked at.
+    /// For wide open maps, where zero's search gives up.
+    pub greed: f32,
+    /// Give up after this many tiles.
+    pub most: usize,
+}
+
+/// [`find_path`] with another [`Effort`] than zero's.
+pub fn find_path_with(
+    graph: &mut Graph,
+    search: &mut Search,
+    map: ZMap,
+    from: Vector2f,
+    to: Vector2f,
+    frequency: u32,
+    effort: Effort,
+) -> Path {
     let mut timer = crate::perf::SearchTimer::new();
     let radius = graph.radius;
     let mut path = Path::default();
@@ -654,6 +688,7 @@ pub fn find_path(
         goal,
         radius: radius.to_bits(),
         frequency,
+        greed: effort.greed.to_bits(),
     };
     if search.limited_queries.contains(&query) {
         return path;
@@ -675,7 +710,7 @@ pub fn find_path(
 
     let mut expansions = 0;
     while !search.open.is_empty() {
-        if expansions == MAX_SEARCH_EXPANSIONS {
+        if expansions == effort.most {
             timer.limited();
             // An identical deterministic search on unchanged geometry will
             // exhaust the same budget. Bound the negative cache per lane.
@@ -730,7 +765,7 @@ pub fn find_path(
             let h = ((dx * dx + dy * dy) as f32).sqrt();
             if cost < search.g[e] || search.sflags[e] & TOUCHED == 0 {
                 search.g[e] = cost;
-                search.f[e] = cost + h;
+                search.f[e] = cost + h * effort.greed;
                 search.parent[e] = node as u32;
                 search.sflags[e] |= TOUCHED;
                 if search.sflags[e] & OPENSET == 0 {

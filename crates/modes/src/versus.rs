@@ -925,6 +925,13 @@ impl Versus {
             return out;
         }
         s.holder = Holder::Bot(Some(id));
+        // (He may have had the number of one who is out, or be the same.)
+        for (i, s) in self.seats.iter_mut().enumerate() {
+            if i != seat && s.holder == Holder::Bot(Some(id)) {
+                s.holder = Holder::Bot(None);
+            }
+        }
+        let s = &mut self.seats[seat];
         if playing {
             self.say_who_sits(seat, id, false, name, &mut out);
         } else {
@@ -1364,7 +1371,11 @@ impl Versus {
             let wait = self.rules.come_back;
             let who = name(id);
             let what = if here(world, id) {
-                "now watches"
+                if who == "You" {
+                    "now watch"
+                } else {
+                    "now watches"
+                }
             } else {
                 "left the arena"
             };

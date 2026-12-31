@@ -119,6 +119,10 @@ impl Recorder {
         let Some(t) = &mut self.this_match else {
             return;
         };
+        // (A number may be somebody else's by now.)
+        for l in t.lines.iter_mut().filter(|l| l.id == id) {
+            l.gone = true;
+        }
         // Back in his seat: his line goes on.
         let same = |l: &&mut Line| l.id == id && l.name == name && l.team == team;
         if let Some(l) = t.lines.iter_mut().find(same) {

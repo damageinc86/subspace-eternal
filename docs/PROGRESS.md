@@ -2411,3 +2411,12 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Next: his test of this build, then the plan of part 2 (`PROTOCOL` 22: the King of the Hill branch has 21).
 - In a match, changing ship and watching need full energy, as in Continuum; elsewhere they don't yet (question Q50).
   Part 2 must see to it that leaving the arena or the game doesn't save a damaged ship either.
+- His first test (2026-12-30): leaving, a bot in the seat and `?return` work. Found: the rocket's sound went on after the
+  last death until the next ship. Fixed for every mode: it ends with the ship, on watching and on going to the hangar.
+- Q50 (full energy to change ship or watch, everywhere) is still waiting for his answer.
+- His second round ran at 10 frames a second (log of 19:26): from the diagonal start spots zero's way search met its limit of
+  100,000 tiles, 20 ms each time, for every bot again and again. Team versus bots now search greedily (`Mover::go_far`,
+  30,000 tiles at most, not again at once, 10,000 a tick shared). Test: `no_tick_waits_for_the_search_for_a_way`, from both pairs.
+  Whole bot matches: 0.14 ms a tick, longest 7 ms here. Other modes keep zero's search exactly.
+- Also from that log: the bots learn the map while loading (0.6 s freeze at "GO!"); a bot who got the number of one who was
+  out could be counted on the old seat; "You now watches".
