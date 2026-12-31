@@ -13,7 +13,7 @@ const FORCED: u32 = 150;
 
 /// The numbers of a line in this order ([`Line::numbers`]); the zone's record
 /// book keeps them under these names ("tv-...", times in ticks).
-pub const NUMBERS: [&str; 19] = [
+pub const NUMBERS: [&str; 23] = [
     "matches won",
     "matches lost",
     "matches drawn",
@@ -33,6 +33,10 @@ pub const NUMBERS: [&str; 19] = [
     "times left",
     "seats taken over",
     "seat time",
+    "rated kills",
+    "rated deaths",
+    "rating won",
+    "rating lost",
 ];
 pub const COUNT: usize = NUMBERS.len();
 
@@ -71,6 +75,10 @@ pub struct Line {
     pub alive: bool,
     /// He took over a seat in a match that was on.
     pub subbed: bool,
+    /// Kills between people: his, and of him; what they won and cost him
+    /// ([`crate::rating`]).
+    pub rated: [u32; 2],
+    pub rating: [u32; 2],
 }
 
 impl Line {
@@ -96,6 +104,10 @@ impl Line {
             self.outs.into(),
             self.subbed.into(),
             self.ticks.into(),
+            self.rated[0].into(),
+            self.rated[1].into(),
+            self.rating[0].into(),
+            self.rating[1].into(),
         ]
     }
 
@@ -146,6 +158,10 @@ impl Table {
                 t.hits[i] += l.hits[i];
             }
             t.outs += l.outs;
+            for i in 0..2 {
+                t.rated[i] += l.rated[i];
+                t.rating[i] += l.rating[i];
+            }
             t.ticks += l.ticks;
         }
         t
@@ -191,6 +207,10 @@ impl Table {
                 l.hits[1],
                 l.outs,
                 l.ticks,
+                l.rated[0],
+                l.rated[1],
+                l.rating[0],
+                l.rating[1],
             ] {
                 w.u32(n);
             }
@@ -234,6 +254,8 @@ impl Table {
             l.shots = [r.u32()?, r.u32()?];
             l.hits = [r.u32()?, r.u32()?];
             (l.outs, l.ticks) = (r.u32()?, r.u32()?);
+            l.rated = [r.u32()?, r.u32()?];
+            l.rating = [r.u32()?, r.u32()?];
             t.lines.push(l);
         }
         r.left.is_empty().then_some(t)
@@ -283,6 +305,16 @@ impl Recorder {
     /// Player `id` had his last life.
     pub fn knocked_out(&mut self, id: u16) {
         self.each(id, |l| l.out = true);
+    }
+
+    /// A person killed a person, for so many points of rating.
+    pub fn rated(&mut self, by: u16, dead: u16, points: u32) {
+        for (id, i) in [(by, 0), (dead, 1)] {
+            self.each(id, |l| {
+                l.rated[i] += 1;
+                l.rating[i] += points;
+            });
+        }
     }
 
     pub fn took_over(&mut self, id: u16) {
@@ -562,6 +594,8 @@ mod tests {
             shots: [5, 6],
             hits: [1, 2],
             outs: 2,
+            rated: [2, 1],
+            rating: [15, 7],
             ticks: 900,
             decided: true,
             alive: true,

@@ -188,6 +188,11 @@ pub const ALL: &[(&str, Kind, &str)] = &[
         "waits for a match; ?next -a: again after each match",
     ),
     (
+        "?rating",
+        Versus,
+        "your Team versus rating; ?rating NAME: another pilot's",
+    ),
+    (
         "?group",
         Versus,
         "?group invite NAME: play as one team; also accept, leave, kick",

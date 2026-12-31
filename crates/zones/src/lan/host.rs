@@ -1032,6 +1032,14 @@ impl Arena for Host {
         self.recorder.known(id, key);
     }
 
+    fn past(&mut self, id: u16, s: &Stats) {
+        if let Some(v) = self.game.mode.versus_mut() {
+            let seen = s.get(Number::TvRatedKills) + s.get(Number::TvRatedDeaths);
+            let (won, lost) = (s.get(Number::TvRatingWon), s.get(Number::TvRatingLost));
+            v.rated(id, modes::rating::Rating::new(won, lost, seen));
+        }
+    }
+
     fn take_news(&mut self, all: bool) -> Vec<server::arena::News> {
         self.recorder.take(all)
     }

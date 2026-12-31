@@ -364,6 +364,9 @@ fn pilot_lines(p: &Pilot, r: &Record<String>, sure: [(u64, u64); 2]) -> Vec<Line
         if !all.is_empty() {
             out.push(line(String::new()));
             out.push(heading(&format!("{mode} ====")));
+            if mode == VERSUS {
+                out.push(line(format!("  Rating {}", rating(p))));
+            }
             out.extend(all);
         }
     }
@@ -439,6 +442,18 @@ fn mode_numbers(mode: &str, s: &Stats, team: Option<&Stats>) -> Vec<Line> {
         }));
     }
     out
+}
+
+/// His Team versus rating: the highest, if he has one in several arenas.
+fn rating(p: &Pilot) -> i64 {
+    let of = |r: &Record<String>| {
+        let n = |x| r.stats.get(x);
+        let seen = n(Number::TvRatedKills) + n(Number::TvRatedDeaths);
+        let r = modes::rating::Rating::new(n(Number::TvRatingWon), n(Number::TvRatingLost), seen);
+        (seen > 0).then_some(r.points)
+    };
+    let all = p.all.values().filter_map(of).max();
+    all.unwrap_or(modes::rating::START)
 }
 
 /// How sure a match is: in a list, and in words.

@@ -217,6 +217,9 @@ pub trait Arena {
     fn pilot(&mut self, _id: u16, _pilot: Id) {}
     fn known(&mut self, _id: u16, _key: Option<Id>) {}
 
+    /// What he did in this arena so far, by the record book.
+    fn past(&mut self, _id: u16, _stats: &Stats) {}
+
     /// What player `id` did since he came in, for `?stats`: for those who
     /// have no record of their own, and for the game being played.
     fn stats(&self, _id: u16, _period: Period) -> Stats {

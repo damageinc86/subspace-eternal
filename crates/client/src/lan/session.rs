@@ -1218,6 +1218,9 @@ mod tests {
         fn known(&mut self, id: u16, key: Option<net::player::Id>) {
             self.0.borrow_mut().known(id, key)
         }
+        fn past(&mut self, id: u16, s: &server::records::Stats) {
+            self.0.borrow_mut().past(id, s)
+        }
         fn take_news(&mut self, all: bool) -> Vec<server::arena::News> {
             // (A host whose game writes down more than happened.)
             let mut news = self.0.borrow_mut().take_news(all);
@@ -3964,6 +3967,25 @@ mod tests {
         assert_eq!(n("Bob", Number::TvOut), 1);
         assert_eq!(n("Bob", Number::TvLeft), 1);
         assert_eq!(n("Cy", Number::TvSubbed), 1);
+        // Ann killed people: what she won, they lost.
+        let sum = |x| ["Ann", "Bob", "Cy"].iter().map(|w| n(w, x)).sum::<u64>();
+        assert!(n("Ann", Number::TvRatingWon) >= 20);
+        assert_eq!(sum(Number::TvRatingWon), sum(Number::TvRatingLost));
+        assert_eq!(sum(Number::TvRatedKills), sum(Number::TvRatedDeaths));
+        let rating = 1500 + n("Ann", Number::TvRatingWon);
+        // It is hers still when she comes again another time.
+        l.pilots.remove(0);
+        l.run(3100, &[]);
+        let again = l.join("Ann", 9);
+        l.run(slow, &[]);
+        ask(&mut l, again, "?rating");
+        assert!(
+            heard(&l, again, &format!("rating is {rating},")),
+            "{rating} {:?}",
+            l.pilots[again].chat.messages.last().map(|m| &m.text)
+        );
+        ask(&mut l, 0, "?rating ann");
+        assert!(heard(&l, 0, &format!("rating is {rating},")));
         assert!(n("Ann", Number::TvKills) >= 2);
         assert_eq!(n("Ann", Number::KingRounds) > 0, delay == 0);
         let m = v.matches.iter().find(|m| m.kind == "Team versus").unwrap();

@@ -2129,7 +2129,7 @@ mod tests {
             assert!(Instant::now() < end, "not found");
             l.frame(true);
             let lists = l.lists(vec!["Mine".into()]);
-            assert!(lists.deploy.len() == 5 && lists.deploy.iter().all(|r| r.on));
+            assert!(lists.deploy.len() == 1 + BUILT_IN.len() && lists.deploy.iter().all(|r| r.on));
             assert!(lists.deploy[0].text == "Mine", "own crates first");
             assert_eq!(lists.beacons.len(), 1);
             let i = l

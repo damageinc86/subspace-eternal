@@ -217,6 +217,10 @@ numbers! {
     TvLeft = "tv-times-left",
     TvSubbed = "tv-seats-taken-over",
     TvSeatTime = "tv-seat-time",
+    TvRatedKills = "tv-rated-kills",
+    TvRatedDeaths = "tv-rated-deaths",
+    TvRatingWon = "tv-rating-won",
+    TvRatingLost = "tv-rating-lost",
 }
 
 const COUNT: usize = ALL.len();

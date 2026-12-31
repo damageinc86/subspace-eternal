@@ -9,6 +9,7 @@
 
 use crate::baseduel::GraphicSlot;
 use crate::matchmaking::{Groups, Queue};
+use crate::rating::{self, Rating};
 use crate::turf::{Out, SOUND_GOAL, SOUND_VICTORY_BELL};
 use crate::versus_stats::Recorder;
 use crate::wire::{Reader, Writer};
@@ -24,8 +25,6 @@ const LOOK: u32 = 60;
 pub const VERSION: u8 = 101;
 /// How long the result shows before everybody flies freely again (ticks).
 const RESULT_TIME: u32 = 500;
-/// Everybody's strength until there are ratings, bots' too.
-const STRENGTH: i64 = 1500;
 
 /// The rules; times in seconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +159,11 @@ pub fn limit_items(w: &mut World, id: u16, most: &Items) {
     for (has, most) in all.into_iter().zip(most) {
         *has = (*has).min(*most);
     }
+}
+
+fn rating_of(all: &[(u16, Rating)], id: u16) -> Rating {
+    let known = all.iter().find(|r| r.0 == id);
+    known.map_or_else(Rating::default, |r| r.1)
 }
 
 fn alive(w: &World, id: u16) -> bool {
@@ -341,6 +345,8 @@ pub struct Versus {
     now: u32,
     queue: Queue<u16>,
     groups: Groups<u16>,
+    /// People's ratings, where a record book keeps them.
+    ratings: Vec<(u16, Rating)>,
     /// Who must wait before he may queue, by name, and until when.
     barred: Vec<(String, u32)>,
     /// Who goes back into the queue after each match.
@@ -400,7 +406,8 @@ const TOLD: &str = ".tv ";
 const SHIP: &str = "?ship ";
 
 /// The chat lines the match answers.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 15] = [
+    "?rating",
     "?next",
     "?group",
     "?cancelnext",
@@ -472,6 +479,7 @@ impl Versus {
             now: 0,
             queue: Queue::default(),
             groups: Groups::default(),
+            ratings: Vec::new(),
             barred: Vec::new(),
             again: Vec::new(),
             seats: Vec::new(),
@@ -551,6 +559,7 @@ impl Versus {
         let mut out = Vec::new();
         match &word[..] {
             "?next" => self.next(world, player, arg, name, &mut out),
+            "?rating" => self.tell_rating(world, player, arg, name, &mut out),
             "?group" => self.group(world, player, arg, name, &mut out),
             "?cancelnext" | "?cnext" => {
                 self.again.retain(|a| *a != player);
@@ -1286,7 +1295,7 @@ impl Versus {
         if self.queue.is_empty() {
             return;
         }
-        let bots = (self.rules.bots && self.wait_for_bots() == 0).then_some(STRENGTH);
+        let bots = (self.rules.bots && self.wait_for_bots() == 0).then_some(rating::START);
         if bots.is_none() && self.queue.len() < 2 * self.rules.size as usize {
             return;
         }
@@ -1300,7 +1309,9 @@ impl Versus {
         };
         let mut rng = VieRng::new(VieRng::xorshift(world.tick ^ 0x7EA3_0F5B) as i32);
         let size = self.rules.size as usize;
-        let Some(teams) = self.queue.make(size, bots, &|_| STRENGTH, &mut rng) else {
+        let ratings = &self.ratings;
+        let strength = |id: &u16| rating_of(ratings, *id).points;
+        let Some(teams) = self.queue.make(size, bots, &strength, &mut rng) else {
             return;
         };
         self.starts = spots.map(|s| s[rng.next() as usize % s.len()]);
@@ -1392,6 +1403,56 @@ impl Versus {
         }
     }
 
+    /// Player `id` has this rating by the zone's record book.
+    pub fn rated(&mut self, id: u16, r: Rating) {
+        self.ratings.retain(|x| x.0 != id);
+        self.ratings.push((id, r));
+    }
+
+    /// `by` killed his enemy `dead`: if both are people, their ratings move.
+    fn rate(&mut self, world: &World, by: u16, dead: u16) {
+        let person = |id| self.seats.iter().any(|s| s.person() == Some(id));
+        if world.role == sim::remote::Role::Alone || !person(by) || !person(dead) {
+            return;
+        }
+        let (mut a, mut b) = (rating_of(&self.ratings, by), rating_of(&self.ratings, dead));
+        let n = rating::worth(a, b);
+        self.stats.rated(by, dead, n);
+        (a.points, b.points) = (a.points + i64::from(n), b.points - i64::from(n));
+        (a.seen, b.seen) = (a.seen + 1, b.seen + 1);
+        self.rated(by, a);
+        self.rated(dead, b);
+    }
+
+    fn tell_rating(&self, world: &World, id: u16, who: &str, name: Name, out: &mut Vec<Out>) {
+        if world.role == sim::remote::Role::Alone {
+            return out.push(tell(id, "Ratings are kept where people play together."));
+        }
+        let who = who.to_lowercase();
+        let of = match who.is_empty() {
+            true => Some(id),
+            false => (world.players.iter())
+                .filter(|p| !p.left && p.remote.is_some())
+                .map(|p| p.id)
+                .find(|p| name(*p).to_lowercase().starts_with(&who)),
+        };
+        out.push(tell(
+            id,
+            match of {
+                Some(p) => {
+                    let r = rating_of(&self.ratings, p);
+                    format!(
+                        "{}'s rating is {}, after {} kills and deaths between people.",
+                        name(p),
+                        r.points,
+                        r.seen
+                    )
+                }
+                None => format!("There is no pilot \"{who}\" here."),
+            },
+        ));
+    }
+
     /// Player `id`, called `name`, came into the arena (over a network).
     pub fn came(&mut self, id: u16, name: &str) -> Vec<Out> {
         let his = |s: &&mut Seat| s.owner.is_none() && s.owner_name == name;
@@ -1409,6 +1470,7 @@ impl Versus {
         let mut out = Vec::new();
         self.queue.remove(&id);
         self.groups.forget(&id);
+        self.ratings.retain(|r| r.0 != id);
         self.again.retain(|a| *a != id);
         self.benched.retain(|b| *b != id);
         for i in 0..self.seats.len() {
@@ -1633,6 +1695,9 @@ impl Versus {
         let enemy = self
             .seat_of(by)
             .is_some_and(|k| self.seats[k].team == other);
+        if enemy {
+            self.rate(world, by, dead);
+        }
         self.last_kill = enemy.then_some(by);
         // A teammate's kill, or one's own, is the others' point.
         self.score[other as usize] += 1;

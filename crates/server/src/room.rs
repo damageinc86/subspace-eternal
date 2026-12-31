@@ -1563,6 +1563,9 @@ impl Room {
             self.arena.pilot(id, key);
         }
         self.arena.known(id, mine.then_some(key));
+        if let (Some((b, place)), true) = (&c.book, mine) {
+            self.arena.past(id, &b.stats(&key, *place, true));
+        }
         let mut new = Player {
             id,
             key: mine.then_some(key),

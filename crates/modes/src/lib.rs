@@ -13,6 +13,7 @@ pub mod duel;
 pub mod king;
 pub mod matchmaking;
 pub mod pack;
+pub mod rating;
 pub mod runner;
 pub mod stats;
 pub mod turf;
