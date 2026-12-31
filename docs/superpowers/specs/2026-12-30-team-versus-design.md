@@ -1,7 +1,7 @@
 # Team versus: design
 
 *Owner: damageinc86, 2026-12-30. Branch: `kill-game-K4-Team-versus`, from `main`.
-Waiting for the owner's approval; nothing is built.*
+Approved by the owner on 2026-12-30 ("i approve"). Built in three parts; see `docs/PROGRESS.md`.*
 
 Marks: **[owner]** he decided it. **[Gigamon]** a rule or value of Gigamon's
 `TeamVersusMatch`, `MatchmakingQueues`, `PlayerGroups`, `TeamVersusStats` and

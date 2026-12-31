@@ -4869,11 +4869,12 @@ mod tests {
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone, Sniper 1996"
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, Team versus test zone, \
+             Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
-        assert_eq!(find_zone(&zones, "sniper"), Some(2));
+        assert_eq!(find_zone(&zones, "sniper"), Some(3));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -4905,7 +4906,8 @@ mod tests {
         let zones = zone_crates(&lib);
         assert_eq!(welcome_for(&zones, 0), Some(WELCOME));
         assert_eq!(welcome_for(&zones, 1), Some(WELCOME));
-        assert_eq!(welcome_for(&zones, 2), None, "a zone the player made");
+        assert_eq!(welcome_for(&zones, 2), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 3), None, "a zone the player made");
         assert_eq!(welcome_for(&zones, 9), None);
         assert_eq!(
             WELCOME,
@@ -4922,7 +4924,7 @@ mod tests {
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, true, true],
+            [false, false, false, true, true],
             "the original built-in zones always stay; Sniper is removable"
         );
     }
@@ -4933,9 +4935,9 @@ mod tests {
         let zones = zone_crates(&lib);
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(names, ["svs", "trench", "versus", "aaa", "sniper-1996"]);
-        let c = zones[2].1.as_ref().unwrap();
+        let c = zones[3].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
-        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 1, &lib, ShipKind::Warbird, None);
         assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
     }
 
@@ -4949,23 +4951,23 @@ mod tests {
         assert_eq!(bar.open, Some(ui::Menu::Zones));
         assert!(bar.zones_open);
         assert_eq!(
-            bar.zone_line, 3,
-            "the group line, SVS, Trench Wars, then it"
+            bar.zone_line, 4,
+            "the group line, SVS, Trench Wars, Team versus, then it"
         );
-        assert!(bar.visible_zone_rows().contains(&3));
+        assert!(bar.visible_zone_rows().contains(&4));
     }
 
     #[test]
     fn the_zone_we_are_in_is_found_again_after_a_reload() {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
-        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 1, &lib, ShipKind::Warbird, None);
         let mut lib2 = zone_lib();
         lib2.zone_files
             .insert("aa0".into(), lib2.zone_files["aaa"].clone());
         let reloaded = zone_crates(&lib2);
-        assert_eq!(reloaded[2].0, "aa0", "a new zone sorts in before ours");
-        assert_eq!(zone_index_of(&reloaded, &g, 2), 3);
+        assert_eq!(reloaded[3].0, "aa0", "a new zone sorts in before ours");
+        assert_eq!(zone_index_of(&reloaded, &g, 3), 4);
         let plain = new_game(&zones, 1, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(zone_index_of(&reloaded, &plain, 0), 1, "Trench Wars");
     }
@@ -4975,7 +4977,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let entries = zone_entries(&zones);
-        let g = new_game(&zones, 2, 0, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 0, &lib, ShipKind::Warbird, None);
         let n = g.world.players.len();
         assert_eq!(arena_list_text(&g), format!("Arenas: svs ({n}), mine (0)"));
         assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
@@ -4991,7 +4993,7 @@ mod tests {
         let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(
             go_target(&plain, &entries, "mine"),
-            Some(GoTo::Zone(2)),
+            Some(GoTo::Zone(3)),
             "no arenas here: the zone \"All mine\""
         );
     }

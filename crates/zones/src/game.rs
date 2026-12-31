@@ -74,6 +74,8 @@ pub struct Game {
     pub mode_out: Vec<modes::Out>,
     /// Team versus: its bots in their seats.
     versus_bots: crate::versus_bots::VersusBots,
+    /// What the session log last said about its match.
+    versus_logged: String,
     /// The zone crate this game came from and its file name, if any (in
     /// a built-in arena of a zone of several arenas: that built-in crate).
     pub zone: Option<(String, crate::zonecrate::ZoneCrate)>,
@@ -358,6 +360,7 @@ impl Game {
             mode: modes::Runner::new(&modes::Mode::none()),
             mode_out: Vec::new(),
             versus_bots: Default::default(),
+            versus_logged: String::new(),
             zone: None,
             zone_arenas: None,
             carried: None,
@@ -581,6 +584,7 @@ impl Game {
             self.mode.tick(&mut self.world, &name)
         };
         tick_stage(5, tick);
+        self.log_versus(&out);
         self.mode_out.extend(out);
         let mut events = std::mem::take(&mut self.world.events);
         self.region_events(&events);
@@ -686,6 +690,25 @@ impl Game {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Team versus in the session log: how the match stands whenever that
+    /// changes, and in a beacon's log what it says (ours is in the chat).
+    fn log_versus(&mut self, out: &[modes::Out]) {
+        let Some(v) = self.mode.versus() else {
+            return;
+        };
+        let line = v.log_line();
+        let log = self.log_name();
+        for o in out.iter().filter(|_| !log.is_empty()) {
+            if let modes::Out::Message { text, .. } = o {
+                crate::freeze_log::event(format_args!("{log}versus says: {text}"));
+            }
+        }
+        if line != self.versus_logged {
+            crate::freeze_log::event(format_args!("{log}versus: {line}"));
+            self.versus_logged = line;
         }
     }
 

@@ -375,6 +375,12 @@ that it still happens before fixing it.
   `docs/DESIGN.md`, "Walls as solid as they look". (Numbered after L43, the last one on
   the `internet-multiplayer` branch.)
 
+**Team versus** (2026-12-30; numbers left free for other branches before these)
+
+- **L60. The league version and captains picking teams** (idea K5): rosters, `?allowsub`, burned items. Left out by agreement.
+- **L61. Team versus bots and their rockets**: they seldom use them, so most are lost with the ship.
+- **L62. The arena builder doesn't check the start spots** a Team versus map needs; `?next` says what is missing.
+
 ## Settled
 
 - **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.

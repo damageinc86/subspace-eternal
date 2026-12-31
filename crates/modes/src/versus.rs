@@ -331,6 +331,23 @@ fn has(name: &str) -> &'static str {
     }
 }
 
+/// The chat lines the match answers.
+pub const COMMANDS: [&str; 13] = [
+    "?next",
+    "?cancelnext",
+    "?cnext",
+    "?return",
+    "?sub",
+    "?cancelsub",
+    "?csub",
+    "?requestsub",
+    "?rsub",
+    "?sc",
+    "?items",
+    "?matchinfo",
+    "?freqinfo",
+];
+
 /// Where the two teams may start: the map's regions `tv0_1`, `tv0_2`, ...
 /// and `tv1_1`, ... (their first tiles), else the teams' `[Spawn]` spots.
 pub fn start_spots(map: &TileMap, arena: &ArenaSettings) -> Result<[Vec<(i64, i64)>; 2], String> {
@@ -401,22 +418,8 @@ impl Versus {
 
     /// Whether this chat line is one of the mode's commands.
     pub fn is_command(text: &str) -> bool {
-        const ALL: [&str; 12] = [
-            "?next",
-            "?cancelnext",
-            "?cnext",
-            "?return",
-            "?sub",
-            "?cancelsub",
-            "?csub",
-            "?requestsub",
-            "?rsub",
-            "?sc",
-            "?items",
-            "?matchinfo",
-        ];
         let word = text.split_whitespace().next().unwrap_or_default();
-        ALL.iter().any(|c| c.eq_ignore_ascii_case(word)) || word.eq_ignore_ascii_case("?freqinfo")
+        COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(word))
     }
 
     fn seat_of(&self, id: u16) -> Option<usize> {
@@ -952,6 +955,12 @@ impl Versus {
             return out;
         }
         self.now = self.now.wrapping_add(1);
+        if self.now == 1 {
+            out.push(all(
+                "Type ?next to wait for a match. Bots take empty seats. More: [Game mode details]."
+                    .into(),
+            ));
+        }
         self.place(world);
         match self.phase {
             Phase::Free => self.free(world, name, &mut out),
@@ -1610,12 +1619,34 @@ impl Versus {
         }
     }
 
-    /// For the session log: every change of a match's course.
+    /// The match in one line for the session log: written whenever it
+    /// changes, so nothing in it runs with the clock.
     pub fn log_line(&self) -> String {
+        let phase = match self.phase {
+            Phase::Free => return format!("no match, {} in the queue", self.queue.len()),
+            Phase::Ready(_) => "getting ready",
+            Phase::Countdown(_) => "countdown",
+            Phase::Playing if self.overtime => "overtime",
+            Phase::Playing => "playing",
+            Phase::Over(_) => "over",
+        };
         let seats: Vec<String> = (self.seats.iter())
-            .map(|s| format!("{}:{:?}x{}", s.team, s.holder, s.lives))
+            .map(|s| {
+                let who = match s.holder {
+                    Holder::Nobody(_) => "empty".into(),
+                    Holder::Person(id) => format!("pilot {id}"),
+                    Holder::Bot(Some(id)) => format!("bot {id}"),
+                    Holder::Bot(None) => "bot".into(),
+                };
+                format!("freq {}: {who} {:?} {}", s.team, s.ship, lives(s.lives))
+            })
             .collect();
-        format!("{:?} {:?} {}", self.phase, self.score, seats.join(" "))
+        let [a, b] = self.score;
+        let queue = self.queue.len();
+        format!(
+            "{phase}, {a}-{b}, {queue} in the queue; {}",
+            seats.join(", ")
+        )
     }
 }
 

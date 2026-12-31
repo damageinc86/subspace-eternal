@@ -980,7 +980,7 @@ mod tests {
         e.handle(EditorKey::Left);
         assert_eq!(
             e.sets[0].bots[0].behaviour,
-            Behaviour::WarzoneFlagging,
+            Behaviour::VersusFighter,
             "wraps to the last"
         );
         e.handle(EditorKey::Enter);

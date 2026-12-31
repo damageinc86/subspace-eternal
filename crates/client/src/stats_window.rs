@@ -246,7 +246,8 @@ impl StatsWindow {
         let w = (header.len() as f32 + 2.0) * BitmapFont::W;
         let h = (rows.min(ROWS) as f32 + 3.0) * BitmapFont::H + 8.0;
         let x = ((crate::view::ui_w() - w) / 2.0).max(4.0);
-        Rect::new(x, 60.0, w, h)
+        // (Clear of the score of a Team versus match.)
+        Rect::new(x, 72.0, w, h)
     }
 
     /// The tabs' rectangles inside the frame `f`.

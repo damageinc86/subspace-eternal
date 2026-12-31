@@ -30,18 +30,18 @@ makes bots: it says which seats want one, and `zones::versus_bots` moves the lin
 
 ## Tasks
 
-- [ ] **1. Death greens and energy beside ships.** `sim::settings`: `death_prize_weights: Option<[u8; 28]>` (`Prize:UseDeathPrizeWeights`,
+- [x] **1. Death greens and energy beside ships.** `sim::settings`: `death_prize_weights: Option<[u8; 28]>` (`Prize:UseDeathPrizeWeights`,
   `[DPrizeWeight]`, whose extra line `NullPrize` weighs "no green"), `see_energy`, `spec_see_energy: SeeEnergy {None, All, Team, Spec}`
   (names or ASSS's numbers). `sim::prize::death_prize_id`. Tests: only listed prizes come; switched off: the very same ids as before.
   `Game::energy_shown(id) -> Option<(u32, EnergyLevel)>`, drawn left of the ship.
-- [ ] **2. Rules.** `modes/src/matchmaking.rs`: `Queue<K>::{add, remove, place, make}`. `modes/src/versus.rs`: `VersusRules`, `Versus::{command,
+- [x] **2. Rules.** `modes/src/matchmaking.rs`: `Queue<K>::{add, remove, place, make}`. `modes/src/versus.rs`: `VersusRules`, `Versus::{command,
   tick, take_ship, bot_seats, bot_came, board, view}`; `modes/src/versus_stats.rs`. `ModeKind::TeamVersus(VersusRules)`, `kind = team versus`.
   `Out::Tell { player, text }`, `Out::MatchDrawn`. Tests: one for each numbered rule of sections 2 to 4 of the spec, and the review focus.
-- [ ] **3. In the game.** `Game::{change_ship, toggle_spectate}` and `=freq` ask the mode; `?` commands reach it; score, lives and clock under the energy
+- [x] **3. In the game.** `Game::{change_ship, toggle_spectate}` and `=freq` ask the mode; `?` commands reach it; score, lives and clock under the energy
   bar; stats window with this mode's columns.
-- [ ] **4. Map, settings, mode, zone.** `scripts/make_versus_map.py` -> `assets/maps/versus.lvl` with regions `tv0_1..`, `tv1_1..`;
+- [x] **4. Map, settings, mode, zone.** `scripts/make_versus_map.py` -> `assets/maps/versus.lvl` with regions `tv0_1..`, `tv1_1..`;
   `assets/ships/versus.conf`, `assets/modes/team-versus.mode`, `assets/crates/versus.crate`; library, arena lists, compat.
   Test: starts are clear of walls and joined.
-- [ ] **5. Bots.** `bots/src/versus.rs`, `Behaviour::VersusFighter`, set "Team versus"; `zones/src/versus_bots.rs`. Tests: eight bots play a match
+- [x] **5. Bots.** `bots/src/versus.rs`, `Behaviour::VersusFighter`, set "Team versus"; `zones/src/versus_bots.rs`. Tests: eight bots play a match
   to the end; SVS trees unchanged.
-- [ ] **6. Check and deliver.** fmt, clippy, all tests, screenshots of the real game, docs, `ci.yml`, test guide, review of the whole.
+- [x] **6. Check and deliver.** fmt, clippy, all tests, screenshots of the real game, docs, `ci.yml`, test guide, review of the whole.

@@ -2394,3 +2394,18 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Teammates' energy beside ships (`Misc:SeeEnergy`, `SpecSeeEnergy`): yes (owner), only in arenas that switch it on.
 - Ratings (owner): only kills between people count; bots never move a pilot's rating.
 - Next: his approval, then the plan. Add the branch to the `if:` lines in `ci.yml` before the first build.
+
+## 2026-12-30 — Team versus, part 1: alone with bots
+
+- The owner approved the design ("i approve"). Three test builds are promised: 1) alone with bots, 2) LAN and internet,
+  3) ratings, groups, several matches at once, penalties.
+- Built: `modes::versus` (rules), `matchmaking` (queue), `versus_stats`; `sim`: `[DPrizeWeight]` with
+  `UseDeathPrizeWeights`, `SeeEnergy` / `SpecSeeEnergy`; `assets/maps/versus.lvl` (ours, made by
+  `scripts/make_versus_map.py`), `ships/versus.conf`, `modes/team-versus.mode`, `crates/versus.crate`
+  ("Team versus test zone", in the Zones list); the bot set "Team versus" (`bots::versus`), moved in and out of seats by
+  `zones::versus_bots`; score under the energy bar, energy beside teammates' ships, the stats window, `?` commands (`?help`).
+- Tried in the real program: a whole match with one still pilot, 3:44, 12-4 against his team, stats shown at the end.
+- Not yet: any network game (the commands answer so, and the zone isn't in the LAN list); the numbers of the mode can be
+  edited in its `.mode` file, not in the Game mode editor's window.
+- Bot matches (`matches_report`, ignored test) take 4 to 7 minutes; bots seldom use their rockets (leftover L61).
+- Next: his test of this build, then the plan of part 2 (`PROTOCOL` 22: the King of the Hill branch has 21).

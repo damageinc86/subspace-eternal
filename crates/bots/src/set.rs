@@ -542,6 +542,7 @@ mod tests {
                 "Target practice",
                 "TW base (16)",
                 "Base Duel bots",
+                VERSUS_SET,
                 WARZONE_SET
             ]
         );
