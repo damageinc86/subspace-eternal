@@ -96,7 +96,7 @@ impl Captain {
             return;
         };
         let fresh = self.seen.is_none_or(|s| s > age);
-        if !fresh && age % LOOK != u32::from(self.team) * 12 {
+        if !fresh && age % LOOK != 0 {
             return;
         }
         self.seen = Some(age);

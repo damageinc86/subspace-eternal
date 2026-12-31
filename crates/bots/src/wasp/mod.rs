@@ -45,7 +45,7 @@ impl Live {
     pub fn new(seed: i32) -> Live {
         Live {
             view: View::default(),
-            captains: [Captain::new(0, seed), Captain::new(1, seed ^ 0x55)],
+            captains: [Captain::new(0, seed ^ 0x55), Captain::new(1, seed)],
             pilots: BTreeMap::new(),
             seed,
         }

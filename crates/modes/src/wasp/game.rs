@@ -165,10 +165,41 @@ fn call(text: impl Into<String>, sound: u8) -> Out {
     }
 }
 
+/// The same start for both teams: if one hive is the other's mirror image, so
+/// are its spots; else the first of each is the one nearest to the freighter.
+fn even(homes: &mut [Vec<(i64, i64)>; 2], bases: &[scan::Tiles; 2], freighter: (i64, i64)) {
+    let to = tile_of(freighter);
+    for h in homes.iter_mut() {
+        h.sort_by_key(|t| ((t.0 - to.0).pow(2) + (t.1 - to.1).pow(2), t.1, t.0));
+    }
+    let ends = |b: &scan::Tiles, of: fn(&(i64, i64)) -> i64| {
+        b.iter().map(of).min().zip(b.iter().map(of).max())
+    };
+    let (x, y): (fn(&(i64, i64)) -> i64, fn(&(i64, i64)) -> i64) = (|t| t.0, |t| t.1);
+    let sums = |of| match (ends(&bases[0], of), ends(&bases[1], of)) {
+        (Some(a), Some(b)) => (a.0 + b.1, b.0 - a.0),
+        _ => (0, 0),
+    };
+    let ((sx, dx), (sy, dy)) = (sums(x), sums(y));
+    // Left to right, top to bottom, and both.
+    for flip in [(true, false), (false, true), (true, true)] {
+        let image = |t: &(i64, i64)| {
+            (
+                if flip.0 { sx - t.0 } else { t.0 + dx },
+                if flip.1 { sy - t.1 } else { t.1 + dy },
+            )
+        };
+        if bases[0].len() == bases[1].len() && bases[0].iter().all(|t| has(&bases[1], image(t))) {
+            homes[1] = homes[0].iter().map(image).collect();
+            return;
+        }
+    }
+}
+
 impl Wasp {
     pub fn new(rules: WaspRules, map: &TileMap) -> Wasp {
         let layout = scan::scan(map).layout;
-        let homes = match &layout {
+        let mut homes = match &layout {
             Some(l) => [0, 1].map(|f| {
                 // Not in or beside a cargo bay.
                 let near = |t: &(i64, i64)| {
@@ -183,6 +214,9 @@ impl Wasp {
             }),
             None => Default::default(),
         };
+        if let Some(l) = &layout {
+            even(&mut homes, &l.bases, l.track.at(l.track.length / 2));
+        }
         let mut w = Wasp {
             lives: [rules.lives; 2],
             rules,
@@ -379,6 +413,13 @@ impl Wasp {
                 *seat = None;
             }
         }
+    }
+
+    /// Which of his hive's spots a player starts from: his seat's.
+    fn spot(&self, id: u16) -> usize {
+        (self.seats.iter())
+            .find_map(|t| t.iter().position(|s| *s == Some(id)))
+            .unwrap_or(id as usize / 2)
     }
 
     fn seated(&self, id: u16) -> bool {
@@ -724,7 +765,7 @@ impl Wasp {
                 self.unseat(id);
                 if let (Some(f), true) = (f, new && on && alive(world, id)) {
                     let homes = &self.homes[f as usize];
-                    if let Some(&(x, y)) = homes.get(i / 2 % homes.len().max(1)) {
+                    if let Some(&(x, y)) = homes.get(self.spot(id) % homes.len().max(1)) {
                         world.warp_to_tile(id, x, y, true);
                     }
                 }
@@ -745,10 +786,11 @@ impl Wasp {
                 d.through = self.rules.laser_walls == 1;
                 d.thick = if thick { self.rules.molasses } else { 0 };
             }
+            let spot = self.spot(id);
             if let Some(d) = world.duty_mut(id) {
                 d.homes = [0, 1].map(|f| {
                     let homes = &self.homes[f];
-                    homes.get(i / 2 % homes.len().max(1)).copied()
+                    homes.get(spot % homes.len().max(1)).copied()
                 });
             }
         }
@@ -1295,6 +1337,24 @@ mod tests {
         fn kind(&self, id: u16) -> ShipKind {
             self.w.players[id as usize].kind
         }
+    }
+
+    #[test]
+    fn both_teams_start_from_the_same_spots() {
+        // On the built-in map, whose sides mirror each other.
+        let map = TileMap::from_lvl(include_bytes!("../../../../assets/maps/killer-wasp.lvl"));
+        let map = map.unwrap();
+        let g = Wasp::new(WaspRules::default(), &map);
+        assert_eq!(g.homes[0].len(), 8);
+        for (a, b) in g.homes[0].iter().zip(&g.homes[1]) {
+            assert_eq!((a.0 + b.0, a.1), (1023, b.1));
+            assert!(!map.is_solid(b.0, b.1));
+        }
+        // Hives of different shapes: the first is the nearest to the freighter.
+        let mut homes = [vec![(1, 1), (5, 1)], vec![(20, 1), (12, 1), (30, 1)]];
+        let bases = [homes[0].clone(), homes[1].clone()];
+        even(&mut homes, &bases, super::super::middle((9, 1)));
+        assert_eq!(homes, [vec![(5, 1), (1, 1)], vec![(12, 1), (20, 1), (30, 1)]]);
     }
 
     #[test]
