@@ -102,16 +102,21 @@ zone makes that many copies of the arena when it starts ("teamversus", "teamvers
 is in stands still and costs next to nothing. There is one queue for all copies, and it sends people
 to the copy where their match is. The Arenas list shows copies only while somebody is in them.
 
-**Ratings.** Everybody begins at 1500. After a match the winners' ratings go up and the losers' down, more for
-a surprise than for an expected result, and more while a pilot is new. It is the published
-Plackett-Luce method of Weng and Lin that Gigamon uses, with his numbers (a little less certain
-again for each day away).
-- Bots have fixed ratings that never change: Easy 1200, Normal 1500, Hard 1800 [call].
-- A match counts only with at least one person **on each side** [call]: otherwise beating Easy bots all
-  evening would make a champion. So you and your friend get rated when you are on different teams.
-- Who left without coming back is rated with his team. A substitute is only rated if his team wins [call].
+**Ratings.** Only a person killing a person on the other team moves a rating [owner, 2026-12-30: "ratings should
+only be influenced by human to human kills. bot kills should never influence a pilot's rating's"]. Everybody begins
+at 1500. Each such kill counts as a small duel: the killer goes up, the killed one goes down, more when the lower
+rated one wins it and more while a pilot is new. The method is the published one of Weng and Lin that Gigamon uses,
+here with two "teams" of one pilot [call: he rates whole matches by who won].
+- **Never counted**: killing a bot, being killed by a bot, killing a teammate, your own bomb.
+- So **winning or losing the match doesn't move a rating** either, nor do assists: with bots in a match, its result is
+  partly their doing. The Records window has matches won and lost beside the rating.
+- A match in which no person killed another changes nothing, whoever was in it.
+- The new ratings are worked out when the match ends, from its kills in their order. A match that was called off
+  has none.
+- **Making teams**: bots have a fixed strength (Easy 1200, Normal 1500, Hard 1800 [call]), used for nothing but
+  splitting the teams evenly. It never touches a pilot's rating.
 - A rating belongs to one zone, for LAN zones on the host's computer, and is never added up over zones, as with
-  all records. It is worked out from the signed matches, so every player's game can check it.
+  all records. It is worked out from the signed kills, so every player's game can check it.
 - `?rating` and `?rating NAME`; also in the Records window.
 
 **Penalties**: section 2. Kept by pilot, so leaving the zone and coming back doesn't help.
@@ -133,6 +138,13 @@ again for each day away).
 - **Stats window**: the one of Base Duel, with this mode's columns: kills, deaths, team kills, kills alone,
   assists, repels forced from enemies, repels and rockets lost unused, damage given and taken, bomb and gun
   accuracy, times left, time played, rating and its change.
+
+**Energy beside ships** [owner: yes, only where an arena switches it on]. `Misc:SeeEnergy` says whose energy those who
+fly see: nobody's, their team's or everybody's (`SEE_NONE`, `SEE_TEAM`, `SEE_ALL`). `Misc:SpecSeeEnergy` says the same for
+spectators, who can also be given only the one they watch (`SEE_SPEC`). Drawn as in Continuum (nullspace
+`PlayerManager`): the number left of the ship; blue, yellow below half of `InitialEnergy`, dark red below a quarter.
+Missing means nobody's, for both. (ASSS's help says so for spectators too, but its code then shows them everybody's.)
+The built-in Team versus file has `SEE_TEAM` and `SEE_ALL`, as Gigamon's.
 
 ## 7. The mode, the map, the settings
 
@@ -175,7 +187,8 @@ as it is. The mode brings them in and takes them away by itself. On top of the S
 |---|---|
 | Seats, lives, clock, score, subs, end | `modes::versus` (new): whole numbers, 100 ticks a second |
 | Queue, groups, making teams, penalties | `modes::matchmaking` (new): works on names and ratings only |
-| Ratings | `server::ratings` (new): from the signed matches |
+| Ratings | `server::ratings` (new): from the signed kills between people. The kills go from the record when a beacon closes, so each match keeps its list of who killed whom how often, in order |
+| Teammates' energy | `sim::settings`, `client` (names on ships) |
 | Zone-wide queue, sending people to a copy | `server::arena::House`, `server::door` |
 | Playing alone | the same queue with one arena, in `zones::game`. No records or ratings: nothing keeps those for local games yet (L20) |
 | Death greens | `sim::prize`, `sim::settings` |
@@ -189,7 +202,7 @@ nothing new from the players' games.
 **Other branches.** King of the Hill and Killer Wasp also touch `modes::Runner`, the messages and `PROTOCOL` (King of the
 Hill is at 21). Ours takes 22 [call]; whoever merges last sorts it out. Nothing of theirs is brought in here.
 
-**Order of work.** 1: the rules, death greens, map and settings. 2: playing alone with bots; **first build for the
+**Order of work.** 1: the rules, death greens, energy beside ships, map and settings. 2: playing alone with bots; **first build for the
 owner**. 3: LAN and internet with one match, substitutes between people; **second build**. 4: records and ratings.
 5: groups, copies of the arena, penalties; **third build**. 6: the list of numbers in the Game mode editor; one review of the whole.
 

@@ -2391,5 +2391,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   penalties all in the first version; `[DPrizeWeight]` for killed ships' greens: yes. He agreed to Gigamon's public rules.
 - Design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`, waiting for his approval. Nothing is built.
 - Gigamon's server is GPLv2 with no "or later": facts only. His `teamversus.lvl` can't be built in.
-- Asked, open: teammates' energy (`Misc:SeeEnergy`).
+- Teammates' energy beside ships (`Misc:SeeEnergy`, `SpecSeeEnergy`): yes (owner), only in arenas that switch it on.
+- Ratings (owner): only kills between people count; bots never move a pilot's rating.
 - Next: his approval, then the plan. Add the branch to the `if:` lines in `ci.yml` before the first build.
