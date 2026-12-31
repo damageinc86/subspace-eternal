@@ -85,7 +85,7 @@ fn ready(w: &World, id: u16) -> bool {
 /// Whether `carrier` can take one more.
 fn has_room(w: &World, carrier: u16) -> bool {
     let p = &w.players[carrier as usize];
-    let limit = w.ships[p.kind.index()].weapons.turret_limit.max(0) as usize;
+    let limit = w.ships[p.kind.index()].weapons.turret_limit as usize;
     flies(w, carrier) && p.attached_to.is_none() && w.turrets_of(carrier).len() < limit
 }
 
@@ -337,7 +337,7 @@ impl Calls {
         let Some(&(who, _)) = who else {
             return Vec::new();
         };
-        let text = if limit <= 0 {
+        let text = if limit == 0 {
             "Nobody can attach to that ship here."
         } else if free(who) {
             "Coming!"
