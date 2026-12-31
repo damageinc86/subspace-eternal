@@ -2439,4 +2439,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Round start sound: **chosen**, the AdLib one like Raptor's time (`scripts/make_round_start_opl.py`).
 - Match-end bell **chosen**: his mix (`kwbell.wav`); kept with the DOS one alone in `docs/sound-ideas/`. The other Killer Wasp sounds are being redone in the DOS style for him to hear.
 - The nine other sounds in the DOS style are **in the game** (he took all).
-- Freighter: no jet flames any more, faint smoke from underneath; a low rumble with creaks while it is pushed.
+- Freighter: no jet flames any more, faint smoke from underneath; an engine roar with faint scrapes of steel while it is pushed ("great, use that for now").
