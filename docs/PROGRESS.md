@@ -2450,3 +2450,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Network version stays 21: this branch changes no messages yet. Part 2 raises it to 22.
 - New rule of the owner (`CLAUDE.md`): every mode records all its statistics in LAN and internet games. For Team versus: part 2.
 - He tested the merged build (2026-12-31): "it works". Next: his squash-merge into `main`. **Part 2 only after he says so.**
+- Pull request #33. Its checks found an older fault, also on `main`: when a zone closed, its door cut the connections after 0.7 s though
+  the arena may wait 0.8 s for the last signatures, so players could read "Connection to server lost" instead of why. The door now
+  waits for the arenas (`ARENAS_END`; test `a_slow_arena_still_says_goodbye`).
