@@ -37,6 +37,9 @@ fn set_flag_wait(game: &mut Game, value: &str) {
     crate::freeze_log::event(format_args!("arena builder: flag wait now {ticks} ticks"));
 }
 
+/// The strip's Crowns switch ([`Host::extra_buttons`]).
+const CROWNS: u8 = 1;
+
 /// The arena builder inside the map: the shared panel (arena sections),
 /// the arena's mode, and its pack once built or opened.
 pub struct ArenaBuilder {
@@ -90,9 +93,10 @@ impl ArenaBuilder {
                     || saved.map_name != start.map_name
                     || saved.map != start.map
                     || saved.from != start.from
+                    || saved.crowns != start.crowns
             })
         });
-        panel.lead = Some(("Game mode".into(), vec!["Flag", "Periodic"]));
+        panel.lead = Some(("Game mode".into(), vec!["Flag", "Periodic", "King"]));
         let first = panel.section_list().first().map_or(0, |r| r.index);
         panel.select(first);
         crate::freeze_log::event(format_args!(
@@ -129,6 +133,10 @@ impl ArenaBuilder {
         b
     }
 
+    fn king_mode(&self) -> bool {
+        self.mode.kind == modes::ModeKind::King
+    }
+
     /// Whether the settings fit the arena's mode; the reason if not.
     pub fn fits(&self) -> Result<(), String> {
         match compat::summary(&compat::problems(&self.mode.kind, &self.panel.doc)) {
@@ -157,6 +165,7 @@ impl ArenaBuilder {
             // The pack keeps its own graphics list (owner, 2026-12-16).
             extended: crate::extended::pictures_used(&graphics, &self.start.extended),
             assignments: Some(graphics),
+            crowns: self.start.crowns,
         }
     }
 
@@ -435,8 +444,11 @@ impl Host for ArenaBuilder {
         &mut self.panel
     }
 
+    /// The Crowns switch (owner, 2026-12-30), beside the game mode.
     fn extra_buttons(&self) -> Vec<(u8, &'static str, bool)> {
-        Vec::new()
+        let on = self.start.crowns || self.king_mode();
+        let label = if on { "Crowns [on]" } else { "Crowns [off]" };
+        vec![(CROWNS, label, on)]
     }
 
     /// The arena's game mode, on the strip's second line.
@@ -448,7 +460,29 @@ impl Host for ArenaBuilder {
         }
     }
 
-    fn extra_pressed(&mut self, _game: &mut Game, _id: u8) {}
+    fn extra_pressed(&mut self, game: &mut Game, id: u8) {
+        if id != CROWNS {
+            return;
+        }
+        if self.king_mode() {
+            self.panel.status = Some("King of the Hill always has crowns.".into());
+            return;
+        }
+        let on = !self.start.crowns;
+        self.start.crowns = on;
+        game.set_crowns(on);
+        // (Kept in the pack only: with none open yet, building one asks for
+        // its name anyway.)
+        self.panel.composition_dirty = true;
+        let none = compat::value(&self.panel.doc, "King", "ExpireTime").unwrap_or(0) < 1;
+        self.panel.status = Some(match (on, none) {
+            (false, _) => "Crowns are off in this arena.".into(),
+            (true, true) => "Crowns are on, but King: Expire Time is 0, so nobody gets one.".into(),
+            (true, false) => {
+                "Crowns are on: a round starts with three pilots. Values: Game mode - King.".into()
+            }
+        });
+    }
 
     fn save_label(&self) -> &'static str {
         if self.pack.is_some() {
@@ -524,6 +558,7 @@ impl Host for ArenaBuilder {
     fn limits(&self, section: &str, key: &str) -> Option<(i64, i64)> {
         compat::SECTIONS
             .iter()
+            .chain(["King"].iter().filter(|_| self.king_mode()))
             .any(|s| s.eq_ignore_ascii_case(section))
             .then(|| compat::limits(&self.mode.kind, section, key))
     }
@@ -657,6 +692,7 @@ mod tests {
         Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name: "vie-flags.mode".into(),
             mode_text: include_str!("../../../../assets/modes/vie-flags.mode").into(),
             settings_name: "pub.conf".into(),
@@ -921,6 +957,7 @@ mod tests {
         let start = Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name: "BD fork.mode".into(),
             mode_text: text,
             settings_name: "bdeg.conf".into(),
@@ -1218,6 +1255,7 @@ mod tests {
             let p = pack::ArenaPack {
                 number: String::new(),
                 assignments: None,
+                crowns: false,
                 name: "bd".into(),
                 settings_name: s.settings_name.clone(),
                 settings: s.settings_text.clone(),
@@ -1509,5 +1547,34 @@ mod tests {
         panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
         assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
         assert!(b.panel.status.as_deref().unwrap().contains("don't fit"));
+    }
+
+    #[test]
+    fn the_crowns_switch_goes_into_the_pack() {
+        let start = svs_start();
+        let (mut game, _) = Game::arena(&start, ShipKind::Warbird).unwrap();
+        let mut b = ArenaBuilder::open(start, Vec::new(), &std::env::temp_dir());
+        assert_eq!(b.extra_buttons(), [(CROWNS, "Crowns [off]", false)]);
+        assert!(!b.dirty() && !b.to_pack("x").crowns);
+        b.extra_pressed(&mut game, CROWNS);
+        assert_eq!(b.extra_buttons(), [(CROWNS, "Crowns [on]", true)]);
+        assert!(b.dirty() && b.to_pack("x").crowns && game.crowns_on());
+        // The flag game beginning anew keeps them.
+        game.restart_flag_game();
+        assert!(game.mode.king().is_some());
+        b.extra_pressed(&mut game, CROWNS);
+        assert!(!b.to_pack("x").crowns && !game.crowns_on());
+        // Its values come with the game mode's.
+        let list = b.panel.section_list();
+        assert!(list.iter().any(|r| r.label.starts_with("Game mode - King")));
+        // King of the Hill has them for good.
+        let mut start = svs_start();
+        start.mode_text = "kind = king\n".into();
+        let (mut game, _) = Game::arena(&start, ShipKind::Warbird).unwrap();
+        let mut b = ArenaBuilder::open(start, Vec::new(), &std::env::temp_dir());
+        b.extra_pressed(&mut game, CROWNS);
+        assert_eq!(b.extra_buttons(), [(CROWNS, "Crowns [on]", true)]);
+        assert!(game.crowns_on() && !b.to_pack("x").crowns);
+        assert_eq!(b.limits("King", "ExpireTime").unwrap().0, 1);
     }
 }

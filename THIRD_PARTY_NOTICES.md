@@ -91,11 +91,18 @@ The same goes for the round timer, chevron and VICTORY/DEFEAT pictures in
 `assets/packs/trench/`, read in from the zone's `cntrtimer.lvz` (kept as
 `assets/packs/trench-source/cntrtimer.lvz`, from the owner's archive).
 
+## ASSS (A Small Subspace Server) by Grelminar
+
+`crates/modes/src/king.rs` (King of the Hill: when rounds start, the messages, how a
+crown is won back) is ported from `src/core/koth.c` of ASSS, Copyright (C) Grelminar
+and the ASSS contributors, GNU General Public License, version 2 or later. Changed
+2026-12-30: rewritten in Rust, a round ends with one crown left.
+
 ## Read for facts only (no code taken)
 
 - nullspace-rs (Rust) by plushmonkey, https://github.com/plushmonkey/nullspace-rs:
   no licence is published, so it is only read to cross-check rules.
-- ASSS and its C# port Subspace Server .NET (GPL): read for setting names,
+- Otherwise ASSS, and its C# port Subspace Server .NET (GPL): read for setting names,
   units and server rules (e.g. how brick walls are laid).
 - oss-client (GPL): read for comparison only.
 - mervbot-trench and MERVBot (no licence): read for the Trench Wars turf

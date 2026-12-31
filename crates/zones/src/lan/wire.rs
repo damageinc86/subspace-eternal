@@ -528,6 +528,26 @@ pub fn duel_shown(m: &msg::Match) -> modes::duel::Show {
     }
 }
 
+pub fn crowns(s: &modes::king::Show) -> msg::Crowns {
+    msg::Crowns {
+        playing: s.playing,
+        crowns: s.crowns.clone(),
+        time: s.time,
+        deaths: s.deaths,
+        kills: s.kills,
+    }
+}
+
+pub fn crowns_shown(c: msg::Crowns) -> modes::king::Show {
+    modes::king::Show {
+        playing: c.playing,
+        crowns: c.crowns,
+        time: c.time,
+        deaths: c.deaths,
+        kills: c.kills,
+    }
+}
+
 pub fn stats(t: &modes::stats::Table) -> msg::Stats {
     msg::Stats {
         ticks: t.ticks,
@@ -589,8 +609,9 @@ pub fn table(s: msg::Stats) -> modes::stats::Table {
     }
 }
 
-pub fn said(o: &modes::Out) -> Said {
-    match o {
+/// `None`: it isn't for everybody.
+pub fn said(o: &modes::Out) -> Option<Said> {
+    Some(match o {
         modes::Out::Message { text, sound } => Said::Message {
             text: text.clone(),
             sound: sound.map(u16::from),
@@ -608,7 +629,20 @@ pub fn said(o: &modes::Out) -> Said {
         },
         modes::Out::Tag { player } => Said::Tag { player: *player },
         modes::Out::MatchWon { team } => Said::MatchWon { team: *team },
-    }
+        modes::Out::CrownsGiven { pilots } => Said::CrownsGiven {
+            pilots: pilots.clone(),
+        },
+        modes::Out::Crown { player, on, cause } => Said::Crown {
+            player: *player,
+            on: *on,
+            cause: *cause as u8,
+        },
+        modes::Out::KingWon { winners, points } => Said::KingWon {
+            winners: winners.clone(),
+            points: *points,
+        },
+        modes::Out::Private { .. } => return None,
+    })
 }
 
 /// `None`: about a picture this game doesn't know.
@@ -632,6 +666,13 @@ pub fn mode_out(s: Said) -> Option<modes::Out> {
         },
         Said::Tag { player } => modes::Out::Tag { player },
         Said::MatchWon { team } => modes::Out::MatchWon { team },
+        Said::CrownsGiven { pilots } => modes::Out::CrownsGiven { pilots },
+        Said::Crown { player, on, cause } => modes::Out::Crown {
+            player,
+            on,
+            cause: *modes::king::Cause::ALL.get(cause as usize)?,
+        },
+        Said::KingWon { winners, points } => modes::Out::KingWon { winners, points },
     })
 }
 

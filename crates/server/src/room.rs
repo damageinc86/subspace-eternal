@@ -1878,6 +1878,9 @@ impl Room {
                 self.arena.hear(id, &m, now);
             }
             ToServer::ScoreReset => p.clears = true,
+            ToServer::ResetKing | ToServer::Used(_) => {
+                self.arena.hear(id, &m, now);
+            }
             ToServer::Whole => p.wants_whole = true,
             ToServer::Remembers(n) => p.remembers = Some(n),
             ToServer::Differs { page, why } => {

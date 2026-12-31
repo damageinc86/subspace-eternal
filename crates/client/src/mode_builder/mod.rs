@@ -785,6 +785,7 @@ impl ModeBuilder {
         let mut start = Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name: format!("{name}.mode"),
             mode_text,
             settings_name: set.file_name.clone(),
@@ -1165,6 +1166,7 @@ mod tests {
                 ],
                 extended,
                 assignments: set,
+                crowns: false,
             },
         )
         .unwrap();

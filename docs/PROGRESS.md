@@ -2448,3 +2448,13 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - **Queens' pods built** (his idea and design notes, same evening): three over each hive, one a life; section 21 of the design. The map's border went up 12 tiles.
 - **He played two full matches against the bots** (2026-12-30, build d580828): "that worked perfectly in the game mode builder! ... phenomenal work". Step 2 is done unless he
   brings notes (skill levels, the 45-second push). Next is step 3, LAN and internet, only when he says so.
+
+## 2026-12-30 — King of the Hill (branch `legacy-mode-king-of-the-hill`)
+
+- The original mode with the disc's KING map and settings, the Crowns switch in every arena, bots who know about
+  crowns, LAN, internet and records. `docs/DESIGN.md`, last section; design and plan in `docs/superpowers/`.
+- Everybody he plays with needs the build (network version 21). If the Killer Wasp branch raised it too, whichever is merged second
+  raises it again.
+- After his question about smooth play: the King bots' route searches are rationed. The SVS bots stay as they are (his
+  decision, L53 in the leftovers).
+- He tested the build of run 52877116490: "that worked great". Next: his squash-merge into `main`.

@@ -211,7 +211,7 @@ mod tests {
         let m = parse(&mode_text("KW", &r)).unwrap();
         assert_eq!(m.kind, ModeKind::KillerWasp(r));
         assert_eq!(m.details.len(), DETAILS.len());
-        assert!(m.no_flags_no_warp());
+        assert!(m.no_flags() && m.no_warp());
         assert!(crate::compat::requirements(&m.kind).is_empty());
     }
 

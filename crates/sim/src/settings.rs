@@ -442,6 +442,8 @@ pub struct ArenaSettings {
     pub reward_include_safe: bool,
     /// Points for a kill.
     pub kill_points: KillPoints,
+    /// `[King]`: crowns (`modes::king`).
+    pub king: KingSettings,
     /// `Kill:BountyIncreaseForKill`: what a kill adds to the killer's
     /// bounty.
     pub bounty_increase_for_kill: i16,
@@ -548,6 +550,38 @@ impl ArenaFlags {
             c if c <= 0 => 0,
             1 => u16::MAX,
             c => (c - 1) as u16,
+        }
+    }
+}
+
+/// `[King]`: King of the Hill (owner, 2026-12-30). The server reads them,
+/// so a missing one is ASSS's `def:` (`koth.c`); times in ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KingSettings {
+    /// Deaths a pilot is allowed before his crown goes.
+    pub death_count: u32,
+    /// How long a crown lasts; 0: there are no crowns.
+    pub expire_time: u32,
+    pub reward_factor: i64,
+    /// Added for killing somebody without a crown...
+    pub adjust_time: u32,
+    /// ...who had at least this bounty.
+    pub min_bounty: u32,
+    /// Crowned pilots to kill to win a crown back; 0: it can't be.
+    pub recover_kills: u32,
+}
+
+impl KingSettings {
+    pub fn from_cfg(cfg: &Cfg) -> Self {
+        let n = |key, def: i64| cfg.number("King", key).unwrap_or(def).max(0);
+        let u = |key, def| n(key, def).min(u32::MAX as i64) as u32;
+        Self {
+            death_count: u("DeathCount", 0),
+            expire_time: u("ExpireTime", 18000),
+            reward_factor: n("RewardFactor", 1000).min(u32::MAX as i64),
+            adjust_time: u("NonCrownAdjustTime", 1500),
+            min_bounty: u("NonCrownMinimumBounty", 0),
+            recover_kills: u("CrownRecoverKills", 0),
         }
     }
 }
@@ -835,6 +869,7 @@ impl ArenaSettings {
             reward_points: cfg.number("Periodic", "RewardPoints").unwrap_or(100) as i32,
             reward_include_safe: cfg.number("Periodic", "IncludeSafeZones").unwrap_or(0) != 0,
             kill_points: KillPoints::from_cfg(cfg),
+            king: KingSettings::from_cfg(cfg),
             bounty_increase_for_kill: cfg.i16("Kill", "BountyIncreaseForKill"),
             spectator_frequency: cfg
                 .number("Team", "SpectatorFrequency")
@@ -954,6 +989,27 @@ mod tests {
         assert_eq!(mode("[Brick]\nBrickMode=nonsense\n"), BrickMode::Vie);
         let a = ArenaWeapons::from_cfg(&Cfg::parse(""));
         assert!(a.count_bricks_as_walls);
+    }
+
+    #[test]
+    fn king_of_the_hill_values() {
+        let k = |t: &str| KingSettings::from_cfg(&Cfg::parse(t));
+        assert_eq!(
+            k(""),
+            KingSettings {
+                death_count: 0,
+                expire_time: 18000,
+                reward_factor: 1000,
+                adjust_time: 1500,
+                min_bounty: 0,
+                recover_kills: 0,
+            },
+            "ASSS koth.c"
+        );
+        let svs = k(SVS_CFG);
+        assert_eq!((svs.expire_time, svs.adjust_time), (30000, 3000));
+        assert_eq!((svs.min_bounty, svs.recover_kills), (100, 3));
+        assert_eq!(k("[King]\nExpireTime=-5\n").expire_time, 0);
     }
 
     #[test]

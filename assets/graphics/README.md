@@ -35,11 +35,14 @@ zubspace's `assets/graphics`): the earlier file was a PNG from a custom
 pack (24 x 60, solid colour rows). All other `.bm2` files here are
 identical to that Continuum set. A test checks every built-in sheet.
 
+`king.bm2` (the crown after a name, 10 frames in a second) and `kingex.bm2` (your crown's
+time, top right) are drawn since 2026-12-30.
+
 Also stored, layouts to be confirmed when they are wired in: `bullets`, `bombs`, `mines`, `shrapnel`,
 `explode0/1/2`, `empburst`, `repel`, `rocket`, `prizes`, `exhaust`, `warp`,
 `spark`, `trail`, `wall` (bricks), `turret`, `turret2`, `shield`, `super`,
 `bombflsh`, `warppnt`, `powerb`, `colors`, `engyfont`, `hlthbar`,
-`dropflag`, `icondoor`, `Icons`, `gradient`, `spectate`, `king`, `kingex`,
+`dropflag`, `icondoor`, `Icons`, `gradient`, `spectate`,
 `ssshield`, `led`, `radarh`, `radarv`, `disp`, `damage` (all `.bm2`).
 
 `ledblue.bm2` and `ledgreen.bm2` are the owner's blue and green LED digits

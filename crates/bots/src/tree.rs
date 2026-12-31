@@ -43,6 +43,10 @@ pub struct Blackboard {
     pub noticed: Option<(u16, u32)>,
     /// Tick the target was last seen.
     pub target_seen_tick: u32,
+    /// Route searches of this bot are rationed ([`crate::nodes::path_to`]):
+    /// King of the Hill's, and when it may search again.
+    pub thrifty: bool,
+    pub next_search: u32,
     /// Where to aim (position units).
     pub aim: Option<(i64, i64)>,
     /// A place to go (position units); the turret's post.

@@ -3278,3 +3278,37 @@ kill the queen three times, fill 12 cargo bays, or bring the freighter over your
 - The style notes come to `main` with this branch's own merge, not before (owner, 2026-12-30).
 - Not yet: bots that know it, LAN and internet, arena packs, stats (steps 2 and 3). The Arena builder says so if such a mode is chosen.
 - Developer option `SSR_SCRIPT=<file>`: types mode commands, places the ship, holds keys and saves pictures at given ticks (`dev_script.rs`).
+
+## King of the Hill and crowns in any arena (owner, 2026-12-30; branch `legacy-mode-king-of-the-hill`)
+
+Design: `docs/superpowers/specs/2026-12-30-king-of-the-hill-design.md`. Decided by the owner:
+
+- The original King of the Hill, matched exactly, with the map and settings of the
+  original disc's KING folder. One crown left: the round is over.
+- Its own game mode, and a "Crowns" switch **in each arena** (arena builder, saved in
+  the pack), not a second copy of every mode.
+- Bots know about crowns, in a new set "King of the Hill", a copy of the SVS set. The
+  SVS set and its bots stay as they are.
+- **Statistics of every mode and add-on are always recorded and saved**, in LAN and internet
+  games: the default for the whole game.
+
+How it is built (2026-12-30):
+
+- Rules: `modes::king`, run by `modes::Runner` beside whichever mode runs; `mode kind = king`
+  is nothing but these. At least 3 flying, bots counted. The host runs them, the others show them.
+- The switch: `crowns = on` in a pack's `arena.txt` and in a zone crate; the values are the
+  arena's `[King]`. Also Zone Admin > Arena settings, while playing. `?crown` and `?resetkoth` (host only).
+- Bots: set "King of the Hill" (`KingFighter`, `KingDuelist`): prefer crowned enemies, stay alive
+  while crowned, press on when their time runs out. Without crowns they fight exactly as the SVS bots.
+  Measured on the King map against Pub fighters: 50 of 75 rounds.
+- Records: each round is a match ("King round", "Ann is king") in King of the Hill and in Free
+  play with crowns. Beside a flag game, turf or Base Duel, winners are a line in its story. Numbers
+  `king-*`, `crown*`, `reign`; also `greens`, `bricks`, `rockets`, `decoys`, `portals`. The players'
+  games check rounds, winners and crowns lost and won; crown time, crown kills and the longest
+  crown are the host's word, held to what is possible.
+- Route searches of the King bots are rationed (2026-12-30, `nodes::path_to`): a chase over the wide King map cost up to
+  17 ms and was asked again every tick. Slowest tick on it: 5 ms with 8 bots (was 21 to 38), 7 ms with 32 (was 119). The SVS
+  set's bots are not rationed: `king_bots_timing` in `zones::game` measures both.
+- In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
+- [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
+- Network version 21.

@@ -59,18 +59,21 @@ pub struct RosterPlayer {
     pub me: bool,
     /// Watching (in spectator mode): a green "S" beside the name.
     pub spectating: bool,
+    /// Rides on you.
+    pub rider: bool,
+    /// Has a King of the Hill crown.
+    pub crown: bool,
 }
 
-/// The mark beside a roster name (`spectate.bm2` frame, as nullspace's
-/// `StatBox::RecordName`): 0 the red tick, 1 a spectator's "S", 2 a
-/// ticked spectator.
-pub fn mark(ticked: bool, spectating: bool) -> Option<u32> {
-    match (ticked, spectating) {
-        (true, false) => Some(0),
-        (false, true) => Some(1),
-        (true, true) => Some(2),
-        (false, false) => None,
-    }
+/// The mark beside a roster name (`spectate.bm2` frame, as Continuum picks
+/// it): 0 the red tick, 1 a spectator's "S", 3 somebody riding on you, 5 a
+/// crown, 7 a spectator with one, 9 a rider with one; one more when ticked.
+pub fn mark(ticked: bool, p: &RosterPlayer) -> Option<u32> {
+    let rider = p.rider && !p.spectating;
+    let kind = 3 * u32::from(p.crown) + 2 * u32::from(rider);
+    // (The sheet ends with a ticked rider with a crown.)
+    let kind = (kind + u32::from(p.spectating)).min(5);
+    (u32::from(ticked) + 2 * kind).checked_sub(1)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,9 +261,9 @@ impl Statbox {
             if let Some(tex) = banner.filter(|_| players[k].me) {
                 draw_texture(tex, banner_x + 2.0, y + 2.0, WHITE);
             }
-            let spectating = players.get(k).is_some_and(|p| p.spectating);
-            if let Some(frame) = mark(top + n == sel_row, spectating) {
-                // The roster's red tick and spectator marks (spectate.bm2).
+            if let Some(frame) = mark(top + n == sel_row, &players[k]) {
+                // The roster's red tick, spectator and crown marks
+                // (spectate.bm2).
                 draw_texture_ex(
                     tick,
                     x0 + 3.0,
@@ -442,10 +445,19 @@ pub fn lines(view: View, players: &[RosterPlayer], my_freq: u16) -> Vec<Line> {
 mod tests {
     #[test]
     fn spectators_are_marked() {
-        assert_eq!(mark(true, false), Some(0), "the red tick");
-        assert_eq!(mark(false, true), Some(1), "a spectator's S");
-        assert_eq!(mark(true, true), Some(2), "a ticked spectator");
-        assert_eq!(mark(false, false), None);
+        let who = |spectating, rider, crown| RosterPlayer {
+            spectating,
+            rider,
+            crown,
+            ..Default::default()
+        };
+        let both = |p| (mark(false, &p), mark(true, &p));
+        assert_eq!(both(who(false, false, false)), (None, Some(0)), "the tick");
+        assert_eq!(both(who(true, false, false)), (Some(1), Some(2)), "an S");
+        assert_eq!(both(who(false, true, false)), (Some(3), Some(4)), "a rider");
+        assert_eq!(both(who(true, true, false)), (Some(1), Some(2)));
+        assert_eq!(both(who(false, false, true)), (Some(5), Some(6)), "a crown");
+        assert_eq!(both(who(false, true, true)), (Some(9), Some(10)));
     }
 
     use super::*;

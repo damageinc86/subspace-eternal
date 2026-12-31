@@ -6,9 +6,9 @@
 use crate::player::Note;
 
 /// Raised whenever the messages change, or the rules every player's game
-/// must share (20: walls as solid as they look; 21: Killer Wasp); other
-/// versions are refused.
-pub const PROTOCOL: u16 = 21;
+/// must share (20: walls as solid as they look; 21: King of the Hill; 22:
+/// Killer Wasp); other versions are refused.
+pub const PROTOCOL: u16 = 22;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -205,6 +205,18 @@ pub struct Match {
     pub ticks: u32,
 }
 
+/// King of the Hill as one player's screen shows it (`modes::king::Show`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Crowns {
+    pub playing: bool,
+    /// Who has one.
+    pub crowns: Vec<u16>,
+    /// His own: ticks left, deaths with it, crowned pilots killed.
+    pub time: u32,
+    pub deaths: u32,
+    pub kills: u32,
+}
+
 /// Hits of one player's weapon.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hurt {
@@ -317,6 +329,19 @@ pub enum Said {
     MatchWon {
         team: u16,
     },
+    /// King of the Hill. `cause`: index in `modes::king::Cause::ALL`.
+    CrownsGiven {
+        pilots: Vec<u16>,
+    },
+    Crown {
+        player: u16,
+        on: bool,
+        cause: u8,
+    },
+    KingWon {
+        winners: Vec<u16>,
+        points: i64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +351,14 @@ pub enum ChatKind {
     Private,
     /// From the server itself.
     Arena,
+}
+
+/// See [`ToServer::Used`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Item {
+    Rocket,
+    Portal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -385,6 +418,10 @@ pub enum ToServer {
         y: i16,
         direction: u8,
     },
+    /// `?resetkoth` of the zone's owner: a new King of the Hill round.
+    ResetKing,
+    /// Used an item only his own computer knows of (for the records).
+    Used(Item),
     /// Rides on this player now (or on nobody).
     Ride(Option<u16>),
     /// This player no longer rides on me.
@@ -607,6 +644,8 @@ pub enum ToClient {
     },
     Round(Round),
     Match(Match),
+    /// The crowns; `None`: there are none in this arena.
+    King(Option<Crowns>),
     /// Base Duel's stats of the last match (0), this match (1) or the last
     /// round (2).
     Stats {
@@ -844,6 +883,13 @@ impl W {
             Said::Announce { slot, text } => self.u8(5).u8(*slot).text(cut(text, MAX_TEXT)),
             Said::Tag { player } => self.u8(6).u16(*player),
             Said::MatchWon { team } => self.u8(7).u16(*team),
+            Said::CrownsGiven { pilots } => self.u8(8).list(pilots, |w, p| w.u16(*p)),
+            Said::Crown { player, on, cause } => {
+                self.u8(9).u16(*player).u8(u8::from(*on)).u8(*cause)
+            }
+            Said::KingWon { winners, points } => {
+                self.u8(10).list(winners, |w, p| w.u16(*p)).i64(*points)
+            }
         }
     }
 }
@@ -1117,6 +1163,18 @@ impl R<'_> {
                 player: self.u16()?,
             },
             7 => Said::MatchWon { team: self.u16()? },
+            8 => Said::CrownsGiven {
+                pilots: self.list(R::u16)?,
+            },
+            9 => Said::Crown {
+                player: self.u16()?,
+                on: self.flag()?,
+                cause: self.u8()?,
+            },
+            10 => Said::KingWon {
+                winners: self.list(R::u16)?,
+                points: self.i64()?,
+            },
             _ => return None,
         })
     }
@@ -1182,6 +1240,8 @@ impl ToServer {
             ToServer::Ride(c) => W::new(10).maybe(*c),
             ToServer::DropRider(id) => W::new(11).u16(*id),
             ToServer::ScoreReset => W::new(12),
+            ToServer::ResetKing => W::new(30),
+            ToServer::Used(item) => W::new(31).u8(*item as u8),
             ToServer::Bots { order, bots } => W::new(13).u32(*order).bots(bots),
             ToServer::Hurt(h) => {
                 W::new(14).list(h, |w, h| w.u16(h.by).u8(h.weapon).u16(h.hits).u32(h.amount))
@@ -1192,9 +1252,9 @@ impl ToServer {
             ToServer::Remembers(n) => W::new(21).u32(*n),
             ToServer::Whole => W::new(22),
             ToServer::Leaving => W::new(26),
-            ToServer::Strike(s) => W::new(30).strike(s),
-            ToServer::Shield { by, left } => W::new(31).u16(*by).u8(*left),
-            ToServer::Press(k) => W::new(32).u8(*k),
+            ToServer::Strike(s) => W::new(32).strike(s),
+            ToServer::Shield { by, left } => W::new(33).u16(*by).u8(*left),
+            ToServer::Press(k) => W::new(34).u8(*k),
             ToServer::Screen { w, h } => W::new(29).u16(*w).u16(*h),
             ToServer::Notes(all) => W::new(23).notes(all),
             ToServer::Offer(o) => W::new(24)
@@ -1276,6 +1336,12 @@ impl ToServer {
             10 => ToServer::Ride(r.maybe()?),
             11 => ToServer::DropRider(r.u16()?),
             12 => ToServer::ScoreReset,
+            30 => ToServer::ResetKing,
+            31 => ToServer::Used(match r.u8()? {
+                0 => Item::Rocket,
+                1 => Item::Portal,
+                _ => return None,
+            }),
             13 => ToServer::Bots {
                 order: r.u32()?,
                 bots: r.bots()?,
@@ -1305,12 +1371,12 @@ impl ToServer {
             21 => ToServer::Remembers(r.u32()?),
             22 => ToServer::Whole,
             26 => ToServer::Leaving,
-            30 => ToServer::Strike(r.strike()?),
-            31 => ToServer::Shield {
+            32 => ToServer::Strike(r.strike()?),
+            33 => ToServer::Shield {
                 by: r.u16()?,
                 left: r.u8()?,
             },
-            32 => ToServer::Press(r.u8().filter(|k| *k < 3)?),
+            34 => ToServer::Press(r.u8().filter(|k| *k < 3)?),
             29 => ToServer::Screen {
                 w: r.u16()?,
                 h: r.u16()?,
@@ -1390,10 +1456,10 @@ impl ToClient {
             ToClient::Notes(all) => W::new(34).notes(all),
             ToClient::Give => W::new(35),
             ToClient::Goodbye => W::new(36),
-            ToClient::ModeState(b) => W::new(41).bytes(b),
-            ToClient::Strike { id, strike } => W::new(42).u16(*id).strike(strike),
-            ToClient::Shield { id, by, left } => W::new(43).u16(*id).u16(*by).u8(*left),
-            ToClient::Doom => W::new(44),
+            ToClient::ModeState(b) => W::new(42).bytes(b),
+            ToClient::Strike { id, strike } => W::new(43).u16(*id).strike(strike),
+            ToClient::Shield { id, by, left } => W::new(44).u16(*id).u16(*by).u8(*left),
+            ToClient::Doom => W::new(45),
             ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
             ToClient::Since { last, data } => W::new(31).u8(u8::from(*last)).bytes(data),
             ToClient::Whole { last, data } => W::new(32).u8(u8::from(*last)).bytes(data),
@@ -1495,6 +1561,16 @@ impl ToClient {
                 .u32(m.score[1])
                 .maybe(m.base)
                 .u32(m.ticks),
+            ToClient::King(k) => {
+                let w = W::new(41).u8(u8::from(k.is_some()));
+                k.iter().fold(w, |w, k| {
+                    w.u8(u8::from(k.playing))
+                        .list(&k.crowns, |w, p| w.u16(*p))
+                        .u32(k.time)
+                        .u32(k.deaths)
+                        .u32(k.kills)
+                })
+            }
             ToClient::Stats { which, stats } => {
                 let w = W::new(23).u8(*which).u8(u8::from(stats.is_some()));
                 stats.iter().fold(w, W::stats)
@@ -1558,17 +1634,17 @@ impl ToClient {
             34 => ToClient::Notes(r.notes()?),
             35 => ToClient::Give,
             36 => ToClient::Goodbye,
-            41 => ToClient::ModeState(r.bytes(MODE_STATE)?),
-            42 => ToClient::Strike {
+            42 => ToClient::ModeState(r.bytes(MODE_STATE)?),
+            43 => ToClient::Strike {
                 id: r.u16()?,
                 strike: r.strike()?,
             },
-            43 => ToClient::Shield {
+            44 => ToClient::Shield {
                 id: r.u16()?,
                 by: r.u16()?,
                 left: r.u8()?,
             },
-            44 => ToClient::Doom,
+            45 => ToClient::Doom,
             30 => ToClient::Entry {
                 last: r.flag()?,
                 data: r.bytes(PIECE)?,
@@ -1670,6 +1746,16 @@ impl ToClient {
             },
             19 => ToClient::Round(r.round()?),
             20 => ToClient::Says(r.said()?),
+            41 => ToClient::King(match r.flag()? {
+                false => None,
+                true => Some(Crowns {
+                    playing: r.flag()?,
+                    crowns: r.list(R::u16)?,
+                    time: r.u32()?,
+                    deaths: r.u32()?,
+                    kills: r.u32()?,
+                }),
+            }),
             21 => ToClient::Bots {
                 order: r.u32()?,
                 bots: r.bots()?,
@@ -1930,6 +2016,9 @@ mod tests {
             ToServer::Ride(None),
             ToServer::DropRider(3),
             ToServer::ScoreReset,
+            ToServer::ResetKing,
+            ToServer::Used(Item::Rocket),
+            ToServer::Used(Item::Portal),
             ToServer::Bots {
                 order: 8,
                 bots: bots(),
@@ -2182,6 +2271,26 @@ mod tests {
             }),
             ToClient::Says(Said::Tag { player: 3 }),
             ToClient::Says(Said::MatchWon { team: 1 }),
+            ToClient::Says(Said::CrownsGiven {
+                pilots: vec![0, 7, 300],
+            }),
+            ToClient::Says(Said::Crown {
+                player: 7,
+                on: false,
+                cause: 3,
+            }),
+            ToClient::Says(Said::KingWon {
+                winners: vec![7],
+                points: 81,
+            }),
+            ToClient::King(None),
+            ToClient::King(Some(Crowns {
+                playing: true,
+                crowns: vec![0, 300],
+                time: 29_000,
+                deaths: 1,
+                kills: 2,
+            })),
             ToClient::Bots {
                 order: 9,
                 bots: bots(),

@@ -182,6 +182,8 @@ pub enum Row {
     SetButtons,
     /// The turret team's frequency.
     TeamFreq,
+    /// The Crowns switch (Arena settings; owner, 2026-12-30).
+    Crowns,
     /// A team's spawn spot (0-3): X, Y, radius (Arena settings).
     Spawn(usize),
     /// A bot, by its place in the lineup.
@@ -302,6 +304,10 @@ pub struct ZoneAdmin {
     pub spawns: [SpawnArea; 4],
     /// The ship settings file's `[Spawn]`, for Restore.
     pub file_spawns: [SpawnArea; 4],
+    /// Crowns beside the zone's mode; the game copies it in and out like
+    /// the spawns. `crowns_fixed`: not to be changed here, and why.
+    pub crowns: bool,
+    pub crowns_fixed: Option<&'static str>,
     /// The chosen row as a row (not a place): a bot keeps the choice when
     /// it moves to another frequency's group (owner, 2026-12-03: an
     /// in-play bot regroups a moment later, when it changes frequency).
@@ -378,7 +384,7 @@ pub fn rows(lineup: &Lineup, page: Page) -> Vec<Row> {
     match page {
         Page::General => vec![Row::Arena],
         Page::Arena => {
-            let mut r = vec![Row::Arena];
+            let mut r = vec![Row::Arena, Row::Crowns];
             r.extend((0..4).map(Row::Spawn));
             r.push(Row::Buttons);
             r
@@ -751,6 +757,14 @@ impl ZoneAdmin {
                 };
                 AdminResult::Changed
             }
+            (Row::Crowns, _) if side || key == AdminKey::Enter => {
+                if let Some(why) = self.crowns_fixed {
+                    self.status = Some(why.into());
+                    return AdminResult::None;
+                }
+                self.crowns = !self.crowns;
+                AdminResult::Changed
+            }
             (Row::Spawn(t), _) if side => {
                 let c = self.column.min(2);
                 let v = self.spawn_value(t, c) + if up { 1 } else { -1 };
@@ -1018,6 +1032,9 @@ impl ZoneAdmin {
         };
         let text = match row {
             Row::TeamFreq => "Team's freq (0-9999): type it or Left/Right.".into(),
+            Row::Crowns => {
+                "King of the Hill beside the zone's own game. Left/Right; Ctrl+S saves.".into()
+            }
             Row::Spawn(t) => format!(
                 "Freqs {t}, {}, {}... Type a number or Left/Right; Enter: next column.",
                 t + 4,
@@ -1169,7 +1186,8 @@ impl ZoneAdmin {
                 Line::Note("menu colours and more."),
             ]),
             Page::Arena => {
-                v.extend([Line::Row(Row::Arena), Line::Blank(false), Line::SpawnHeader]);
+                v.extend([Line::Row(Row::Arena), Line::Row(Row::Crowns)]);
+                v.extend([Line::Blank(false), Line::SpawnHeader]);
                 v.extend((0..4).map(|t| Line::Row(Row::Spawn(t))));
                 v.extend([
                     Line::Blank(false),
@@ -1250,6 +1268,11 @@ impl ZoneAdmin {
                 258.0,
             ),
             Row::BringIn => ("Bring in", lineup.dispersal.bring_in.name(), 258.0),
+            Row::Crowns => (
+                "Crowns",
+                if self.crowns { "On" } else { "Off" }.into(),
+                218.0,
+            ),
             Row::EnterAt => ("Enter at", "Normal spawn".into(), 258.0),
             _ => return None,
         })
@@ -1611,8 +1634,8 @@ mod tests {
         assert_eq!(rows(&l, Page::General), [Row::Arena]);
         assert_eq!(
             rows(&l, Page::Arena).len(),
-            6,
-            "Arena, 4 team spawns, Restore"
+            7,
+            "Arena, Crowns, 4 team spawns, Restore"
         );
         assert_eq!(
             rows(&l, Page::BotSettings),
@@ -1822,6 +1845,7 @@ mod tests {
             rows(&l, Page::Arena),
             [
                 Row::Arena,
+                Row::Crowns,
                 Row::Spawn(0),
                 Row::Spawn(1),
                 Row::Spawn(2),
@@ -1859,6 +1883,26 @@ mod tests {
         let y = y_of(&z, &l, Row::Spawn(2));
         z.click(SPAWN_X[1] + 4.0, y, &mut l, &lib);
         assert_eq!((z.current(&l), z.column), (Some(Row::Spawn(2)), 1));
+    }
+
+    #[test]
+    fn crowns_switch_on_and_off() {
+        let (mut z, mut l, lib) = on_page(Page::Arena);
+        admin_on(Row::Crowns, &mut z, &l);
+        for on in [true, false] {
+            assert_eq!(
+                z.handle(AdminKey::Right, &mut l, &lib),
+                AdminResult::Changed
+            );
+            assert_eq!(z.crowns, on);
+        }
+        let y = y_of(&z, &l, Row::Crowns);
+        z.click(218.0 + 20.0, y, &mut l, &lib);
+        assert!(z.crowns);
+        z.crowns_fixed = Some("King of the Hill always has crowns.");
+        z.handle(AdminKey::Enter, &mut l, &lib);
+        assert!(z.crowns);
+        assert_eq!(z.help_line(&l, &lib), "King of the Hill always has crowns.");
     }
 
     #[test]

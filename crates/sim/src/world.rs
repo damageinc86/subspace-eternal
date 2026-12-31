@@ -239,6 +239,8 @@ pub struct World {
     /// What players of this computer did that the others must hear about,
     /// until LAN play takes it (nothing when playing alone).
     pub sent: Vec<crate::remote::Sent>,
+    /// Players who ever came in ([`Player::stay`]).
+    stays: u32,
     /// What came from other computers since the last tick: the next one's
     /// `events` start with it.
     pub(crate) arrived: Vec<Event>,
@@ -277,6 +279,7 @@ impl World {
             duties: Vec::new(),
             role: Default::default(),
             sent: Vec::new(),
+            stays: 0,
             arrived: Vec::new(),
             sniper_rng: crate::sniper::SniperRng(1),
         }
@@ -391,6 +394,8 @@ impl World {
         let id = free.unwrap_or(self.players.len()) as u16;
         let mut p = Player::new(kind, frequency, &self.ships[kind.index()]);
         p.id = id;
+        self.stays = self.stays.wrapping_add(1);
+        p.stay = self.stays;
         p.flagging_delay = self.arena.flags.enter_game_flagging_delay.max(0) as u32;
         match free {
             Some(i) => self.players[i] = p,
@@ -1149,6 +1154,9 @@ impl World {
                 sh.rockets -= 1;
                 sh.rocket_ticks = w.rocket_time as u32;
                 self.events.push(Event::RocketStarted { player: i as u16 });
+                if self.role == Role::Member {
+                    self.sent.push(Sent::Rocket { player: i as u16 });
+                }
             }
         }
 
@@ -1161,6 +1169,9 @@ impl World {
             cd_item = cd_item.max(60);
             cd_bullet = cd_bullet.max(60);
             self.events.push(Event::PortalPlaced { player: i as u16 });
+            if self.role == Role::Member {
+                self.sent.push(Sent::Portal { player: i as u16 });
+            }
         }
 
         if input.warp && self.warp_off {
@@ -1399,6 +1410,9 @@ impl World {
         self.clear_regions(i as u16);
         self.duty_over(i as u16);
         let p = &mut self.players[i];
+        if first_death {
+            p.bounty_at_death = victim_bounty;
+        }
         p.kill(&arena);
         let (x, y, moving) = (p.ship.x, p.ship.y, p.ship.vx != 0 || p.ship.vy != 0);
         let prize = if arena.weapons.use_teamkill_prize && killer_freq == Some(p.frequency) {

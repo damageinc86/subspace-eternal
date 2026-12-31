@@ -308,10 +308,19 @@ impl Page {
             if s.sum(Number::TimeShip1, 9) > played || s.get(Number::FlagTime) > played {
                 return Some("more time in ships or with flags than played");
             }
+            if s.get(Number::CrownTime) > played {
+                return Some("more time with a crown than played");
+            }
             let (people, bots) = s.kills();
             let kills = people.saturating_add(bots);
             if s.sum(Number::KillsShip1, 9) > kills || s.sum(Number::WithBullet, 6) > kills {
                 return Some("more kills with ships or weapons than kills");
+            }
+            if s.get(Number::CrownKills) > people
+                || s.get(Number::CrownKillsBots) > bots
+                || s.get(Number::CrownedKills) > kills
+            {
+                return Some("more kills with or for crowns than kills");
             }
             if s.deaths() > seconds + 5 {
                 return Some("somebody died faster than anybody comes back");
@@ -2196,6 +2205,10 @@ pub(crate) mod tests {
             (Number::Played, 5000),
             (Number::TimeShip1, 200),
             (Number::FlagTime, 200),
+            (Number::CrownTime, 200),
+            (Number::CrownKills, 5),
+            (Number::CrownKillsBots, 5),
+            (Number::CrownedKills, 5),
             (Number::KillsShip1, 5),
             (Number::WithBomb, 5),
             (Number::Streak, 500),

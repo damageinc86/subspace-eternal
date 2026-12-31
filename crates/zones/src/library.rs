@@ -15,12 +15,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The built-in game modes, in the order the Game mode editor lists them.
-pub const BUILTIN_MODES: [&str; 6] = [
+pub const BUILTIN_MODES: [&str; 7] = [
     "none",
     "vie-flags",
     "warzone",
     "vie-turf",
     "trench-turf",
+    "king",
     "sniper-1996",
 ];
 
@@ -276,6 +277,7 @@ impl Library {
                 "vie-turf",
                 include_str!("../../../assets/modes/vie-turf.mode"),
             ),
+            ("king", include_str!("../../../assets/modes/king.mode")),
         ] {
             l.modes.insert(key.into(), text.into());
         }
@@ -299,13 +301,25 @@ impl Library {
             "sniper-1996".into(),
             include_str!("../../../assets/crates/sniper-1996.crate").into(),
         );
+        l.maps.insert(
+            "king".into(),
+            include_bytes!("../../../assets/maps/king.lvl").to_vec(),
+        );
+        l.ships.insert(
+            "king".into(),
+            include_str!("../../../assets/ships/king.conf").into(),
+        );
+        l.crates.insert(
+            "king".into(),
+            include_str!("../../../assets/crates/king.crate").into(),
+        );
         l.packs.insert("trench".into(), builtin_trench_pack());
         l
     }
 
     /// The crates that come with the game.
-    pub fn builtin_crates() -> [&'static str; 3] {
-        ["svs", "trench", "sniper-1996"]
+    pub fn builtin_crates() -> [&'static str; 4] {
+        ["svs", "trench", "king", "sniper-1996"]
     }
 
     /// Built-ins plus the files next to the program (messages for files
@@ -512,7 +526,7 @@ mod tests {
     #[test]
     fn builtin_library_has_svs_and_trench() {
         let l = Library::builtin();
-        for k in ["svs", "trench"] {
+        for k in ["svs", "trench", "king"] {
             assert!(
                 l.maps.contains_key(k) && l.ships.contains_key(k) && l.crates.contains_key(k),
                 "{k}"
@@ -536,6 +550,7 @@ mod tests {
                 "Warzone",
                 "VIE turf",
                 "Trench Wars turf",
+                "King of the Hill",
                 "Sniper 1996"
             ]
         );
