@@ -345,8 +345,8 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
   replaces three in a row (section 12). In the mode's file: `dashes in a row = 1`, `dash pause = 0`, `dash rest = 30`, `dash again after a kill = 1`.
 - **The freighter's hull stays open.** He first wanted ships to bounce off it, then decided against it: the queen must be able to dash through it at whoever
   is docked, as KQB's queen does through the snail at its rider. Don't make it solid.
-- Its engines burn with the original's exhaust pictures, four times as slow as a ship's (Orange the red ones, Blue the blue ones), start and go out slowly,
-  and leave faint grey smoke from the very ends.
+- **No jets** (owner, same day, after trying the original's exhaust pictures): it is a wagon on a track that a worker pushes. Faint grey smoke seeps out from
+  underneath, at the flanks and off the rails behind it, begins and stops slowly.
 - Molasses is slight fog: thin, even wisps. The first clouds had light and shadow, whose hollows looked like floating skulls.
 - **Workers have the afterburner for tight turns** (owner): thrust 26 instead of 15, no energy used. [Call: their top speed stays 1800, or the speed upgrade
   would be worth nothing.] In the code `Duty::tight`.
@@ -376,3 +376,5 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - The match's end is `kwbell.wav`, his own mix: a bell from the emulated chip on the original bell's tones, with echo, and the original bell under it at 25%.
   That and the chip's bell alone are kept in `docs/sound-ideas/`.
 - The nine other sounds are played by the same chip (he heard them and took all); each has the length and meaning of the one before it.
+- The freighter rumbles low while it is pushed, with faint creaks and scrapes of the track (owner): `kwrumble.wav`, a loop that swells and dies with the push
+  and is softer from afar.

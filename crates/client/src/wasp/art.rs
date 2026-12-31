@@ -5,7 +5,7 @@
 
 use super::ground::heart;
 use super::{faded, ACCENT, NAME, TEAM};
-use crate::art::{ship_rect, Art, Effect, Rgba};
+use crate::art::{ship_rect, Art, Rgba};
 use crate::game::Game;
 use crate::ui::{BitmapFont, TextColour};
 use macroquad::prelude::*;
@@ -211,8 +211,6 @@ pub struct WaspArt {
     link: Texture2D,
     station: super::station::Pictures,
     nugget: Texture2D,
-    /// The original's exhaust pictures, and the size of one.
-    exhaust: (Texture2D, (f32, f32)),
     rail: [Texture2D; 2],
     ground: super::ground::Ground,
 }
@@ -245,11 +243,12 @@ fn sparks(tick: u64) -> Vec<(f32, f32, f32)> {
     out
 }
 
-/// How much the freighter's engines burn and smoke, 0 to 1: they take their
-/// time to start and to go out.
+/// How much the freighter rumbles and smokes, 0 to 1: it takes its time to
+/// begin and to stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Engines {
-    pub flame: f32,
+    /// How hard it works, for the ear.
+    pub power: f32,
     pub smoke: f32,
 }
 
@@ -260,7 +259,7 @@ impl Engines {
             let step = ticks as f32 / long;
             (v + if on { step } else { -step }).clamp(0.0, 1.0)
         };
-        self.flame = to(self.flame, 80.0);
+        self.power = to(self.power, 80.0);
         self.smoke = to(self.smoke, 250.0);
     }
 }
@@ -382,11 +381,6 @@ impl WaspArt {
             ],
             link: built_in(include_bytes!("../../../../assets/wasp/link.png")),
             station: super::station::Pictures::new(),
-            exhaust: {
-                let sheet = art.effect(Effect::Exhaust);
-                let (w, h) = sheet.frame_size();
-                (texture(&sheet.image), (w as f32, h as f32))
-            },
             nugget: built_in(include_bytes!("../../../../assets/wasp/nugget.png")),
             rail: [
                 built_in(include_bytes!("../../../../assets/wasp/rail.png")),
@@ -652,49 +646,36 @@ impl WaspArt {
         }
     }
 
-    /// The two engines that burn when team `t` pushes: the original's exhaust
-    /// pictures, four times as slow as a ship's, then faint grey smoke from
-    /// the very ends (owner, 2026-12-30). Blue's are the original's blue ones.
-    fn engines(&self, at: Vec2, d: f32, t: usize, e: &Engines, tick: u64) {
+    /// Faint grey smoke that seeps out from under the freighter, off the rails
+    /// and the wheels, while team `t` pushes; it stays behind (owner,
+    /// 2026-12-30: no jets, it is a wagon on a track).
+    fn smoke(&self, at: Vec2, d: f32, t: usize, e: &Engines, tick: u64) {
+        if e.smoke <= 0.0 {
+            return;
+        }
         // Team 0 goes back along the track.
         let behind = if t == 0 { 1.0 } else { -1.0 };
-        const LIFE: u64 = 88;
-        const SMOKE: u64 = 300;
-        for (n, side) in [-34.0f32, 34.0].into_iter().enumerate() {
-            let n = n as u64;
-            // Smoke first, it lies under the flames.
-            for k in 0..7u64 {
-                let now = tick + n * 23 + k * SMOKE / 7;
-                let (age, which) = ((now % SMOKE) as f32 / SMOKE as f32, now / SMOKE + k + n);
-                let sway = (which as f32 * 2.4).sin() * 9.0 * age;
-                let p = at + turned(d, behind * (112.0 + 74.0 * age), side + sway);
-                let a = e.smoke * 0.34 * (age * 6.0).min(1.0) * (1.0 - age).powf(1.3);
-                let grey = Color::new(0.62, 0.63, 0.66, a);
-                self.ground.wisp(p, 18.0 + 40.0 * age, which, grey);
-            }
-            for lane in [-4.0f32, 4.0] {
-                for k in 0..4u64 {
-                    let now = tick + n * 11 + k * LIFE / 4 + if lane > 0.0 { LIFE / 8 } else { 0 };
-                    let age = (now % LIFE) as f32 / LIFE as f32;
-                    // It is pushed out and slows down, as a ship's.
-                    let far = 100.0 + 24.0 * (1.0 - (1.0 - age).powi(2));
-                    let p = at + turned(d, behind * far, side + lane * (0.5 + 0.5 * age));
-                    // (The later pictures are smoke: ours is above.)
-                    let frame = 1.0 + (age * 9.0).floor();
-                    let (w, h) = self.exhaust.1;
-                    let a = e.flame * ((1.0 - age) * 2.5).min(1.0);
-                    draw_texture_ex(
-                        &self.exhaust.0,
-                        (p.x - w / 2.0).round(),
-                        (p.y - h / 2.0).round(),
-                        faded(WHITE, a),
-                        DrawTextureParams {
-                            source: Some(Rect::new(frame * w, t as f32 * h, w, h)),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
+        const LIFE: u64 = 340;
+        const PUFFS: u64 = 20;
+        for k in 0..PUFFS {
+            let now = tick + k * LIFE / PUFFS;
+            let (age, own) = ((now % LIFE) as f32 / LIFE as f32, now / LIFE * 7 + k * 5);
+            // Somewhere under it, more towards the rear; every one its own.
+            let any = |n: u64| ((own * 37 + n * 59) % 101) as f32 / 101.0;
+            let from = -45.0 + 150.0 * any(1).sqrt();
+            let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+            // Out at the flanks, or along the rails behind.
+            let out = if k % 4 < 3 {
+                28.0 + 32.0 * age
+            } else {
+                5.0 + 14.0 * age
+            };
+            let from = if k % 4 < 3 { from } else { 100.0 };
+            let sway = (own as f32 * 2.4).sin() * 8.0 * age;
+            let p = at + turned(d, behind * (from + 52.0 * age), side * out + sway);
+            let a = e.smoke * 0.62 * (age * 5.0).min(1.0) * (1.0 - age).powf(1.2);
+            let grey = Color::new(0.60, 0.61, 0.64, a);
+            self.ground.wisp(p, 24.0 + 38.0 * age, own, grey);
         }
     }
 
@@ -709,7 +690,7 @@ impl WaspArt {
         };
         let time = tick as f32;
         for (t, e) in engines.iter().enumerate() {
-            self.engines(at, d, t, e, tick);
+            self.smoke(at, d, t, e, tick);
         }
         for t in 0..2 {
             // Team 1's dock is behind on the way to freq 1's finish line.

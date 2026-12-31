@@ -31,6 +31,12 @@ fn faded(c: Color, a: f32) -> Color {
     Color { a: c.a * a, ..c }
 }
 
+/// How loud the freighter is on its rails (owner, 2026-12-30): as hard as it is
+/// pushed, and softer with the distance (`near`: 1 beside it, 0 out of earshot).
+fn rumble(engines: &[art::Engines; 2], near: f32) -> f32 {
+    0.55 * engines[0].power.max(engines[1].power) * near * near
+}
+
 /// A round was won, and with it the match.
 fn match_won(old: &View, new: &View) -> bool {
     let rounds = |v: &View| v.rounds[0] + v.rounds[1];
@@ -99,12 +105,13 @@ impl Screen {
     }
 
     /// Once a frame, before drawing: read the mode and play what is new.
-    pub fn update(&mut self, game: &Game, pictures: &crate::art::Art, sounds: &Sounds) {
+    pub fn update(&mut self, game: &Game, pictures: &crate::art::Art, sounds: &mut Sounds) {
         let Some(w) = game.mode.wasp().filter(|w| w.layout().is_some()) else {
             self.view = None;
             self.striking.clear();
             self.sparks.clear();
             self.engines = Default::default();
+            sounds.hold_at(Sfx::KwRumble, 0.0);
             return;
         };
         if self.art.is_none() {
@@ -134,6 +141,12 @@ impl Screen {
                 .is_some_and(|f| f.dock[t].is_some() && f.dock[1 - t].is_none() && f.heat[t] == 0);
             self.engines[t].go(on, ticks);
         }
+        sounds.hold_at(
+            Sfx::KwRumble,
+            new.freighter
+                .as_ref()
+                .map_or(0.0, |f| rumble(&self.engines, near_point(game, (f.x, f.y)))),
+        );
         leave_sparks(&mut self.sparks, &new, game.tick);
         self.view = Some(new);
         let mut striking = vec![false; game.world.players.len()];
@@ -375,6 +388,20 @@ mod tests {
         assert!(news(&b, &b.clone(), 0).is_empty());
         b.rounds = a.rounds;
         assert!(news(&a, &b, 0).is_empty());
+    }
+
+    #[test]
+    fn the_freighter_rumbles_while_pushed_and_near_by() {
+        let mut e: [art::Engines; 2] = Default::default();
+        assert_eq!(rumble(&e, 1.0), 0.0);
+        e[1].go(true, 20);
+        let starting = rumble(&e, 1.0);
+        e[1].go(true, 200);
+        let full = rumble(&e, 1.0);
+        assert!(0.0 < starting && starting < full && full <= 0.55);
+        assert!(rumble(&e, 0.5) < full / 2.0 && rumble(&e, 0.0) == 0.0);
+        e[1].go(false, 300);
+        assert_eq!(rumble(&e, 1.0), 0.0);
     }
 
     #[test]

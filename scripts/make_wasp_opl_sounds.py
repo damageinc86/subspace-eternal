@@ -3,7 +3,8 @@
 2026-12-30, who took all nine): kwstart (the roles are picked: a gallop in E,
 then two blades), kwround (a round is won), kwsword, kwmace, kwdash (the queen's
 dash), kwlaser, kwgate (a station shuts and works), kwpick (left or right) and
-kwforge (the upgrade is done). The chip is `make_round_start_opl.Card`; that
+kwforge (the upgrade is done); and kwrumble, the freighter on its rails, which plays
+round and round. The chip is `make_round_start_opl.Card`; that
 script makes the other two, a round's start and a match's end.
 
     python3 scripts/make_wasp_opl_sounds.py [folder]
@@ -13,6 +14,7 @@ Without a folder it makes the game's own, in `assets/sounds`.
 import math
 import os
 import sys
+import wave
 
 import numpy as np
 
@@ -35,8 +37,11 @@ BLIP = ((0x02, 0x18, 0xF8, 0xF8, 0), (0x01, 0x00, 0xF8, 0xF8, 2), 0x04)
 class Player:
     """Notes on as many cards as they need, all together."""
 
-    def __init__(self, seconds):
-        self.seconds, self.notes = seconds, []
+    def __init__(self, seconds, late=1.0):
+        """`late`: steps after a note's end in which it may be let go. With 1,
+        rounding can miss it, and it rings on until its voice is needed: heard
+        and liked so in four of the sounds, so it stays."""
+        self.seconds, self.notes, self.late = seconds, [], late
 
     def note(self, at, long, instrument, hz, quiet=0):
         """`hz` and `quiet` (steps of 0.75 dB): numbers, or what they are `s`
@@ -78,7 +83,7 @@ class Player:
                 elif STEP - 1e-9 <= s < long:
                     c.pitch(w, hz(s))
                     c.quiet(w, int(max(0, quiet(s))))
-                elif long <= s < long + STEP:
+                elif long <= s < long + self.late * STEP:
                     c.off(w)
             to = int((k + 1) * STEP * RATE)
             for c in cards:
@@ -87,10 +92,10 @@ class Player:
         return sum(np.frombuffer(bytes(c.out), "<i2").astype(float) for c in cards)
 
 
-def save(name, x, peak, fade=0.03):
+def save(name, x, peak):
     c = Card()
     c.out = bytearray((x * 15000 / np.abs(x).max()).astype("<i2").tobytes())
-    c.save(name, peak, fade)
+    c.save(name, peak, 0.03)
 
 
 def chord(p, at, long, root, quiet=0):
@@ -211,11 +216,55 @@ def forge():
     return p.play(), 0.7
 
 
-ALL = {"kwstart": start, "kwround": won, "kwsword": sword, "kwmace": mace, "kwdash": dash, "kwlaser": laser,
+def rumble():
+    """The freighter pushed along its rails: a low, slow, uneven rumble, and now
+    and then the metal creaks and scrapes, faintly (owner). Its end runs into
+    its beginning."""
+    long, mix = 9.0, 0.8
+    p, metal = Player(long + mix + 0.1, 1.5), Player(long + mix + 0.1, 1.5)
+    hold = long + mix + 1
+    beat = lambda s, hz, k: 0.5 + 0.5 * math.sin(2 * math.pi * hz * s + k)
+    p.note(0, hold, HUM, 55, lambda s: 2 + 3 * beat(s, 1.5, 0))
+    p.note(0, hold, HUM, 55.5, lambda s: 4 + 3 * beat(s, 2.25, 1))
+    p.note(0, hold, BUZZ, 82.5, lambda s: 13 + 5 * beat(s, 1.75, 2))
+    p.note(0, hold, BUZZ, 110.25, lambda s: 17 + 5 * beat(s, 1.25, 4))
+    p.note(0, hold, AIR, lambda s: 24 + 5 * beat(s, 0.75, 0), lambda s: 15 + 7 * beat(s, 1.5, 3))
+    # Creaks stick and slip, each its own way: when, how long, from and to Hz.
+    for at, took, a, b, slips in ((1.1, 0.7, 210, 285, 17), (3.9, 0.45, 340, 262, 23), (5.2, 0.95, 176, 236, 13), (7.7, 0.55, 300, 338, 19)):
+        for ratio, q in ((1, 0), (2.76, 9)):
+            metal.note(at, took, BUZZ, lambda s, a=a, b=b, r=ratio, k=took: r * (a + (b - a) * s / k + 9 * math.sin(41 * s)),
+                       lambda s, q=q, k=took, n=slips: q + 14 * (n * s % 1) + swell(s, k / 2, k / 2, 18))
+    # And two long scrapes of a wheel's edge.
+    for at, took in ((2.4, 1.1), (6.3, 1.0)):
+        metal.note(at, took, AIR, lambda s: 620 + 90 * math.sin(5 * s), lambda s, k=took: 12 + swell(s, k / 2, k / 2, 26) + 5 * (9 * s % 1))
+    n, m = int(long * RATE), int(mix * RATE)
+    k = np.linspace(0, 1, m)
+
+    def around(x, low, high):
+        out = x[:n].copy()
+        out[:m] = x[:m] * np.sqrt(k) + x[n : n + m] * np.sqrt(1 - k)
+        # (Filtered as a ring, so that it stays one.)
+        f, hz = np.fft.rfft(out), np.fft.rfftfreq(n, 1 / RATE)
+        out = np.fft.irfft(f * (hz / low) ** 4 / (1 + (hz / low) ** 4) / (1 + (hz / high) ** 2), n)
+        return out / np.abs(out).max()
+
+    return around(p.play(), 45, 700) + 0.3 * around(metal.play(), 150, 2200), 0.8
+
+
+ALL = {"kwrumble": rumble, "kwstart": start, "kwround": won, "kwsword": sword, "kwmace": mace, "kwdash": dash, "kwlaser": laser,
        "kwgate": gate, "kwpick": pick, "kwforge": forge}
 
 if __name__ == "__main__":
     for name, make in ALL.items():
         x, peak = make()
-        save(os.path.join(sys.argv[1] if len(sys.argv) > 1 else "assets/sounds", name + ".wav"), x, peak)
+        path = os.path.join(sys.argv[1] if len(sys.argv) > 1 else "assets/sounds", name + ".wav")
+        if make is rumble:
+            # (What plays round and round has no end to fade.)
+            with wave.open(path, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes((x / np.abs(x).max() * peak * 32767).astype("<i2").tobytes())
+        else:
+            save(path, x, peak)
         print(name, round(len(x) / RATE, 2))

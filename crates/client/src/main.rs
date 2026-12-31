@@ -729,6 +729,9 @@ async fn main() {
             zone_index = zone_index_of(&zones, &game, zone_index);
             menu.state.zones = zone_entries(&zones);
         }
+        if !matches!(screen, Screen::Playing) {
+            sounds.hold_at(sound::Sfx::KwRumble, 0.0);
+        }
         if lan.session.is_some() && !matches!(screen, Screen::Playing) {
             lan.leave();
             chat.me = None;
@@ -2709,7 +2712,7 @@ async fn main() {
                 perf_start.elapsed().as_secs_f64() * 1000.0
             );
         }
-        wasp.update(&game, &art, &sounds);
+        wasp.update(&game, &art, &mut sounds);
         freeze_log.stage("render", game.tick);
         // Picture.
         clear_background(BLACK);

@@ -22,4 +22,5 @@ Our own, for Killer Wasp, played by an emulated AdLib chip as in a DOS game of 1
 `kwstart` (heavy guitar, then a sword clang), `kwsword`, `kwmace`,
 `kwdash` (the queen's dash), `kwlaser`, `kwround` (a round is won),
 `kwgo` (a round begins), `kwbell` (a match ends),
-`kwgate`, `kwpick`, `kwforge` (an upgrade station: shut, left or right, done).
+`kwgate`, `kwpick`, `kwforge` (an upgrade station: shut, left or right, done),
+`kwrumble` (the freighter on its rails, a loop).
