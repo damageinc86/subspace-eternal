@@ -886,7 +886,8 @@ impl Arena for Host {
         self.scores[id as usize] = Score::default();
         self.recorder.enter(id, name);
         if let Some(v) = self.game.mode.versus_mut() {
-            v.came(id, name);
+            let said = v.came(id, name);
+            self.game.mode_out.extend(said);
         }
         if host {
             self.game.bots.owner = name.to_owned();

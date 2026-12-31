@@ -382,6 +382,8 @@ fn has(name: &str) -> &'static str {
     }
 }
 
+const WELCOME: &str =
+    "Type ?next to wait for a match. Bots take empty seats. More: [Game mode details].";
 /// What a command to another computer begins with; and the wish for a ship.
 const TOLD: &str = ".tv ";
 const SHIP: &str = "?ship ";
@@ -1051,10 +1053,7 @@ impl Versus {
         self.stats.fresh.clear();
         self.now = self.now.wrapping_add(1);
         if self.now == 1 {
-            out.push(all(
-                "Type ?next to wait for a match. Bots take empty seats. More: [Game mode details]."
-                    .into(),
-            ));
+            out.push(all(WELCOME.into()));
         }
         if self.on() {
             self.newcomers(world, &mut out);
@@ -1203,10 +1202,14 @@ impl Versus {
     }
 
     /// Player `id`, called `name`, came into the arena (over a network).
-    pub fn came(&mut self, id: u16, name: &str) {
+    pub fn came(&mut self, id: u16, name: &str) -> Vec<Out> {
         let his = |s: &&mut Seat| s.owner.is_none() && s.owner_name == name;
         if let Some(s) = self.seats.iter_mut().find(his) {
             s.owner = Some(id);
+        }
+        match self.on() {
+            true => Vec::new(), // (Told when he is benched.)
+            false => vec![tell(id, WELCOME)],
         }
     }
 

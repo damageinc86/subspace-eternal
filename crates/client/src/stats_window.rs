@@ -470,7 +470,10 @@ fn wasp_sheet(t: &wasp::Table, l: &wasp::Line) -> Vec<String> {
         wasp::seconds(l.ticks)
     )];
     let group = |(head, all): &(&'static str, &'static [Stat])| {
-        let mut part = vec![format!("{head:<32}{:>8}{:>8}{:>8}", "He", "Team", "Enemy")];
+        let mut part = vec![format!(
+            "{head:<32}{:>8}{:>8}{:>8}",
+            "Pilot", "Team", "Enemy"
+        )];
         part.extend(all.iter().map(|&s| {
             format!(
                 "  {:<30}{:>8}{:>8}{:>8}",
@@ -535,6 +538,18 @@ impl StatsWindow {
         (self.tab, self.page, self.who) = (0, 0, None);
         self.scroll = 0;
         self.auto_until = (!was_open).then_some(now + AUTO_SHOW);
+    }
+
+    /// Open it there (`dev_script`).
+    pub fn show(&mut self, tab: usize, page: usize, who: Option<String>) {
+        (self.open, self.tab, self.page) = (true, tab.min(2), page);
+        self.who = who.and_then(|n| {
+            let (team, name) = n.split_once(' ')?;
+            Some(Who {
+                team: team.parse().ok()?,
+                name: name.to_owned(),
+            })
+        });
     }
 
     /// Keep the window open (the player clicked in it).

@@ -1204,7 +1204,7 @@ mod tests {
             t.games.first().is_some_and(|g| g.sure == (1, 1, 2))
         });
         let p = world.game(g.key()).join().unwrap().unwrap().unwrap();
-        let lines = crate::world_records::game_lines(&p);
+        let lines = crate::world_records::game_lines(&p, None);
         assert!(lines.iter().any(|l| l.text == "DENIED by: Zed"));
         // Ignored, then deleted; both last.
         b2.chats.press(Hit::Go(View::With(a.flown.who.1)));

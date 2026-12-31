@@ -3768,6 +3768,7 @@ mod tests {
             l.join(name, 10 * i as u32);
         }
         let slow = 4 * delay + 4 * jitter + 60;
+        l.host.0.borrow_mut().game.set_crowns(delay == 0);
         l.run(slow, &[]);
         let ask = |l: &mut Lan, i: usize, t: &str| {
             assert!(l.pilots[i].game.mode_command(t));
@@ -3964,6 +3965,7 @@ mod tests {
         assert_eq!(n("Bob", Number::TvLeft), 1);
         assert_eq!(n("Cy", Number::TvSubbed), 1);
         assert!(n("Ann", Number::TvKills) >= 2);
+        assert_eq!(n("Ann", Number::KingRounds) > 0, delay == 0);
         let m = v.matches.iter().find(|m| m.kind == "Team versus").unwrap();
         assert!(m
             .result
@@ -4056,6 +4058,8 @@ mod tests {
             l.join(name, 10 * i as u32);
         }
         let slow = 4 * delay + 4 * jitter + 60;
+        // (With crowns beside it, where the line is good.)
+        l.host.0.borrow_mut().game.set_crowns(delay == 0);
         l.run(200, &[]);
         let say = |l: &mut Lan, i: usize, text: &str| {
             let line = Sent {
@@ -4305,6 +4309,7 @@ mod tests {
             ("Bob", Number::KwDeathsQueen, 6),
             ("Cy", Number::KwDelivered, 1),
             ("Di", Number::KwBlocks, 1),
+            ("Di", Number::KingRounds, u64::from(delay == 0)),
         ] {
             assert_eq!(n(name, what), much, "{name} {what:?}");
         }

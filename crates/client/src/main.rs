@@ -3093,8 +3093,8 @@ async fn main() {
         }
         if let Some(s) = &mut script {
             let asked = s.run(&mut game);
-            if let Some(tab) = asked.stats {
-                (stats_window.open, stats_window.tab) = (true, tab.min(2));
+            if let Some((tab, page, who)) = asked.stats {
+                stats_window.show(tab, page, who);
             }
             for line in asked.say {
                 if wasp::is_join(&line) {
@@ -3111,8 +3111,8 @@ async fn main() {
                     continue;
                 }
                 match &mut lan.session {
-                    Some(s) => s.command(&line),
-                    None => drop(game.mode_command(&line)),
+                    Some(s) if !line.starts_with('?') => s.command(&line),
+                    _ => drop(game.mode_command(&line)),
                 }
             }
             if let Some(path) = asked.shot {

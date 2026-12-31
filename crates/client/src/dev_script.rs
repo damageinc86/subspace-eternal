@@ -8,7 +8,8 @@
 //! 210 hold up fire          the keys held from now on (none: let go)
 //! 240 spectate              leave play, or come back
 //! 250 shot /tmp/a.png       save the picture
-//! 260 stats 1              open the stats window on its second tab
+//! 260 stats 1              open the stats window on its second tab ('1 3': on that page of it;
+//!                            '1 0 1 Ann': all about her of team 1)
 //! 300 quit
 //! ```
 
@@ -28,8 +29,8 @@ pub struct Asked {
     pub shot: Option<String>,
     pub quit: bool,
     pub say: Vec<String>,
-    /// Open the stats window on this tab.
-    pub stats: Option<usize>,
+    /// Open the stats window on this tab, and page; all about whom.
+    pub stats: Option<(usize, usize, Option<String>)>,
 }
 
 impl Script {
@@ -88,7 +89,11 @@ impl Script {
                     asked.shot = Some(rest.to_owned());
                     break;
                 }
-                "stats" => asked.stats = rest.parse().ok(),
+                "stats" => {
+                    let mut w = rest.splitn(3, ' ');
+                    let mut n = || w.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                    asked.stats = Some((n(), n(), w.next().map(str::to_owned)));
+                }
                 "quit" => asked.quit = true,
                 _ => eprintln!("SSR_SCRIPT: what is \"{line}\"?"),
             }

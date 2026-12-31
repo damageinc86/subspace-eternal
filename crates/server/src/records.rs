@@ -980,4 +980,30 @@ mod tests {
             assert_eq!(View::read(bad), None);
         }
     }
+
+    #[test]
+    fn stats_of_the_modes_with_many_numbers() {
+        let mut s = Stats::default();
+        assert_eq!(s.lines(), Vec::<String>::new());
+        s.add(Number::KwWonCargo, 3);
+        s.add(Number::KwPushTime, 6_500);
+        s.add(Number::TvKills, 7);
+        assert_eq!(
+            s.lines(),
+            [
+                "  killer wasp: rounds won by cargo: 3, push time: 65",
+                "  team versus: kills: 7"
+            ]
+        );
+        // Not more than a chat line holds, however much there is.
+        for n in Number::of_modes() {
+            s.add(n, 1_000_000);
+        }
+        assert!(s.lines().iter().all(|l| l.len() < 130), "{:#?}", s.lines());
+        assert!(s.lines().len() < 60);
+        // A best is no sum.
+        s.add(Number::KwStreak, 5);
+        assert_eq!(s.get(Number::KwStreak), 1_000_000);
+        assert_eq!(Stats::read(&s.write()), Some(s));
+    }
 }
