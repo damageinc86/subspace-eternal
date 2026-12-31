@@ -225,6 +225,9 @@ that it still happens before fixing it.
 
 - **L1.** Online play: designed and approved 2026-12-25
   (`docs/superpowers/specs/2026-12-25-internet-play-design.md`), built in eight steps.
+- **L53. Ration the route searches of all bots?** (2026-12-30.) Done for the King bots. The SVS bots still ask for a long way on every
+  tick while they chase: up to 14 ms a tick with 32 of them on the SVS map, 38 ms with 8 on the King map. Asked, because he
+  wants the SVS set left as it is; it would change which way they fly now and then.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
   notices, extra announcements, flair).
 - **L4.** Bots inside arena packs, and saving bot line-ups in zones with

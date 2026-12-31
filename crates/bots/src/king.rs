@@ -90,6 +90,7 @@ pub fn pick_enemy(c: &mut Ctx) -> Status {
     if c.cache.king.is_none() {
         return pick_nearest_enemy(c);
     }
+    c.bb.thrifty = true;
     let kept = keep_target(c);
     let look = (c.world.tick.wrapping_add(u32::from(c.me) * 13)).is_multiple_of(100);
     if kept && !look {

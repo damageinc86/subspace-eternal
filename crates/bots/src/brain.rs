@@ -1045,6 +1045,8 @@ pub struct MapCache {
     /// Last answers to throttled route questions, by (bot, goal tile x,
     /// goal tile y, frequency). See [`MapCache::recent_route`].
     route_memo: std::collections::HashMap<(u16, u16, u16, u16), RouteMemo>,
+    /// When the next thrifty bot may search a route ([`crate::nodes::path_to`]).
+    pub next_search: u32,
     /// The tick `route_work` counts for, and the search work spent in it.
     route_tick: u32,
     route_work: usize,

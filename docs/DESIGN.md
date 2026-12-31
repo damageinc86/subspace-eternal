@@ -3254,6 +3254,9 @@ How it is built (2026-12-30):
   `king-*`, `crown*`, `reign`; also `greens`, `bricks`, `rockets`, `decoys`, `portals`. The players'
   games check rounds, winners and crowns lost and won; crown time, crown kills and the longest
   crown are the host's word, held to what is possible.
+- Route searches of the King bots are rationed (2026-12-30, `nodes::path_to`): a chase over the wide King map cost up to
+  17 ms and was asked again every tick. Slowest tick on it: 5 ms with 8 bots (was 21 to 38), 7 ms with 32 (was 119). The SVS
+  set's bots are not rationed: `king_bots_timing` in `zones::game` measures both.
 - In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
 - [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
 - Network version 21.

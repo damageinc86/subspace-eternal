@@ -1702,6 +1702,66 @@ mod tests {
         println!("{rounds} rounds: {} without, {} with", wins[0], wins[1]);
     }
 
+    /// How long bots with crowns take to think, beside the same without.
+    /// cargo test --release -p zones king_bots_timing -- --ignored --nocapture
+    #[test]
+    #[ignore = "timing: run with --release -- --ignored"]
+    fn king_bots_timing() {
+        use bots::behaviours::Behaviour::{KingFighter, PubFighter};
+        for (zone, count) in [("king", 8), ("king", 32), ("svs", 32), ("trench", 32)] {
+            for behaviour in [PubFighter, KingFighter] {
+                let mut g = from_builtin(zone);
+                let me = g.me;
+                g.world.spectate(me, true);
+                g.world.arena.king.expire_time = 30_000;
+                g.world.arena.king.recover_kills = 2;
+                g.set_crowns(true);
+                // (Some zones begin without bots.)
+                g.bots.lineup.load(&bots::set::builtin_sets()[0]);
+                let one = g.bots.lineup.bots[0].clone();
+                g.bots.lineup.bots = (0..count)
+                    .map(|i| {
+                        let mut b = one.clone();
+                        b.spec.name = format!("Bot {i}");
+                        b.spec.ship = ShipKind::ALL[i % 8];
+                        b.spec.behaviour = behaviour;
+                        b.spec.freq = bots::set::Freq::Fixed(i as u16);
+                        b
+                    })
+                    .collect();
+                // (All at once they would only blow each other up.)
+                g.bots.lineup.dispersal.bring_in = bots::lineup::BringIn::Every(1);
+                g.bots.lineup.deploy_all = true;
+                g.start_greens(Some(7));
+                for _ in 0..6000 {
+                    g.run_tick(Input::NONE);
+                }
+                let mut all = Vec::new();
+                let (mut kills, mut shots) = (0, 0);
+                for _ in 0..30_000 {
+                    let start = std::time::Instant::now();
+                    g.run_tick(Input::NONE);
+                    all.push(start.elapsed().as_micros());
+                    for e in &g.events {
+                        kills += u32::from(matches!(e, Event::Killed { .. }));
+                        shots += u32::from(matches!(e, Event::Fired { .. }));
+                    }
+                    g.events.clear();
+                    g.mode_out.clear();
+                }
+                all.sort_unstable();
+                let mean = all.iter().sum::<u128>() / all.len() as u128;
+                let (high, most) = (all[all.len() * 999 / 1000], all[all.len() - 1]);
+                let flying = g.world.players.iter().filter(|p| !p.left && !p.spectating);
+                println!(
+                    "{zone}, {} {behaviour:?}: {mean} us a tick, 1 in 1000 over {high}, most {most}; \
+                     {kills} kills, {shots} shots",
+                    flying.count()
+                );
+            }
+        }
+    }
+
     #[test]
     fn crowns_switch_on_and_off_beside_another_mode() {
         let mut g = from_builtin("svs");
