@@ -295,6 +295,11 @@ impl Runner {
         self.cache.duel = view;
     }
 
+    /// The Team versus match this tick (`None`: another mode).
+    pub fn set_versus(&mut self, view: Option<crate::versus::VersusView>) {
+        self.cache.versus = view;
+    }
+
     /// Enable objective-driven bots only for an explicit Warzone arena.
     pub fn set_warzone(&mut self, enabled: bool) {
         if enabled {

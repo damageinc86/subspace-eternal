@@ -506,8 +506,11 @@ pub fn table(s: msg::Stats) -> modes::stats::Table {
     }
 }
 
-pub fn said(o: &modes::Out) -> Said {
-    match o {
+/// `None`: not told over the network yet (Team versus, whose matches are
+/// played alone so far).
+pub fn said(o: &modes::Out) -> Option<Said> {
+    Some(match o {
+        modes::Out::MatchDrawn | modes::Out::Tell { .. } => return None,
         modes::Out::Message { text, sound } => Said::Message {
             text: text.clone(),
             sound: sound.map(u16::from),
@@ -525,7 +528,7 @@ pub fn said(o: &modes::Out) -> Said {
         },
         modes::Out::Tag { player } => Said::Tag { player: *player },
         modes::Out::MatchWon { team } => Said::MatchWon { team: *team },
-    }
+    })
 }
 
 /// `None`: about a picture this game doesn't know.

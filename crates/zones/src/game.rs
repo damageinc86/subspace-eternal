@@ -72,6 +72,8 @@ pub struct Game {
     pub extended: crate::extended::ExtendedPlan,
     pub mode: modes::Runner,
     pub mode_out: Vec<modes::Out>,
+    /// Team versus: its bots in their seats.
+    versus_bots: crate::versus_bots::VersusBots,
     /// The zone crate this game came from and its file name, if any (in
     /// a built-in arena of a zone of several arenas: that built-in crate).
     pub zone: Option<(String, crate::zonecrate::ZoneCrate)>,
@@ -110,6 +112,17 @@ pub struct Game {
     pub arena_counts: Vec<u16>,
     /// Our name there (else we are "You").
     pub my_name: Option<String>,
+}
+
+/// A player's name as the mode says it.
+fn name_for_mode(bots: &bots::runner::Runner, names: &[(u16, String)], me: u16, id: u16) -> String {
+    if id == me {
+        return "You".to_owned();
+    }
+    (bots.name_of(id))
+        .or_else(|| names.iter().find(|n| n.0 == id).map(|n| n.1.as_str()))
+        .unwrap_or("Someone")
+        .to_owned()
 }
 
 /// [`Game::me`] of a game nobody plays on this screen (a LAN beacon's).
@@ -344,6 +357,7 @@ impl Game {
             extended: crate::extended::ExtendedPlan::none(),
             mode: modes::Runner::new(&modes::Mode::none()),
             mode_out: Vec::new(),
+            versus_bots: Default::default(),
             zone: None,
             zone_arenas: None,
             carried: None,
@@ -504,7 +518,11 @@ impl Game {
         // In a beacon we only watch its bots.
         let member = self.world.role == sim::remote::Role::Member;
         if !member {
+            if let Some(v) = self.mode.versus() {
+                self.versus_bots.before(&mut self.bots, v);
+            }
             self.bots.manage(&mut self.world, people);
+            self.versus_bots_came();
         }
         if trace {
             eprintln!("perf tick={tick} bot_inputs_begin");
@@ -523,6 +541,11 @@ impl Game {
                     playing,
                 }
             }));
+        let view = self.mode.versus().map(|v| v.bot_view());
+        (self.bots).set_versus(view.map(|v| bots::versus::VersusView {
+            playing: v.playing,
+            lives: v.lives,
+        }));
         self.bots
             .set_warzone(!member && matches!(self.mode_info.kind, modes::ModeKind::Warzone));
         for (id, i) in self.bots.inputs(&self.world) {
@@ -548,16 +571,7 @@ impl Game {
         // The game mode runs on this tick's events.
         let (bots, names) = (&self.bots, &self.names);
         let me = self.me;
-        let name = |id: u16| {
-            if id == me {
-                "You".to_owned()
-            } else {
-                (bots.name_of(id))
-                    .or_else(|| names.iter().find(|n| n.0 == id).map(|n| n.1.as_str()))
-                    .unwrap_or("Someone")
-                    .to_owned()
-            }
-        };
+        let name = |id: u16| name_for_mode(bots, names, me, id);
         tick_stage(4, tick);
         let out = if self.world.role == sim::remote::Role::Member {
             // The beacon runs the mode; we only watch it.
@@ -611,6 +625,9 @@ impl Game {
                 .push("That ship is not enabled in this arena's settings.".into());
             return;
         }
+        if self.versus_ship(kind) {
+            return;
+        }
         self.world.spectate(self.me, false);
         self.world.change_ship(self.me, kind);
     }
@@ -645,7 +662,7 @@ impl Game {
     /// warping to a random spot off.
     pub fn apply_mode_rules(&mut self) {
         let off = self.mode_info.no_flags_no_warp();
-        self.world.flags_off = off || self.world.arena.sniper_1996;
+        self.world.flags_off = self.mode_info.no_flags() || self.world.arena.sniper_1996;
         self.world.warp_off = off;
     }
 
@@ -660,16 +677,7 @@ impl Game {
     pub fn mode_command_of(&mut self, who: u16, text: &str) -> bool {
         let (bots, names) = (&self.bots, &self.names);
         let me = self.me;
-        let name = |id: u16| {
-            if id == me {
-                "You".to_owned()
-            } else {
-                (bots.name_of(id))
-                    .or_else(|| names.iter().find(|n| n.0 == id).map(|n| n.1.as_str()))
-                    .unwrap_or("Someone")
-                    .to_owned()
-            }
-        };
+        let name = |id: u16| name_for_mode(bots, names, me, id);
         match self.mode.command(&mut self.world, who, text, &name) {
             Some(out) => {
                 let log = self.log_name();
@@ -679,6 +687,73 @@ impl Game {
             }
             None => false,
         }
+    }
+
+    /// Bots who came in for a Team versus match take their seats.
+    fn versus_bots_came(&mut self) {
+        let (bots, names, me) = (&self.bots, &self.names, self.me);
+        let name = |id: u16| name_for_mode(bots, names, me, id);
+        if let Some(v) = self.mode.versus_mut() {
+            let out = (self.versus_bots).after(bots, v, &self.world, &name);
+            self.mode_out.extend(out);
+        }
+    }
+
+    /// Team versus: whether our wish to fly `kind` is settled by the match
+    /// (done, or refused with a word why).
+    fn versus_ship(&mut self, kind: ShipKind) -> bool {
+        use modes::versus::ShipAnswer;
+        let (bots, names, me) = (&self.bots, &self.names, self.me);
+        let name = |id: u16| name_for_mode(bots, names, me, id);
+        let Some(v) = self.mode.versus_mut() else {
+            return false;
+        };
+        let (answer, out) = v.take_ship(&mut self.world, me, kind, &name);
+        self.mode_out.extend(out);
+        match answer {
+            ShipAnswer::Free => return false,
+            ShipAnswer::Refused(text) => self.mode_out.push(modes::Out::Tell { player: me, text }),
+            ShipAnswer::Done => {}
+        }
+        true
+    }
+
+    /// Whether players may change their team now (not during a Team versus
+    /// match).
+    pub fn may_change_team(&self) -> bool {
+        self.mode.versus().is_none_or(|v| v.may_change_team())
+    }
+
+    /// The energy to show beside player `id`'s ship, and how much it is of
+    /// what such a ship starts with: 0 less than a quarter, 1 less than
+    /// half, 2 more (`Misc:SeeEnergy`, `SpecSeeEnergy`; colours as
+    /// nullspace `PlayerManager::RenderPlayerName`).
+    pub fn energy_shown(&self, id: u16) -> Option<(u32, u8)> {
+        use sim::settings::SeeEnergy;
+        let p = self.world.players.get(id as usize)?;
+        if id == self.me || p.left || !p.in_game || p.is_dead() {
+            return None;
+        }
+        let a = &self.world.arena;
+        let rule = if self.spectating() {
+            a.spec_see_energy
+        } else {
+            a.see_energy
+        };
+        let shown = match rule {
+            SeeEnergy::Nobody => false,
+            SeeEnergy::Everybody => true,
+            SeeEnergy::Team => p.frequency == self.player().frequency,
+            SeeEnergy::Watched => self.spectating() && self.watched == Some(id),
+        };
+        let energy = p.ship.energy / sim::ship::ENERGY_UNITS;
+        let full = u32::from(self.world.ships[p.kind.index()].initial_energy);
+        let part = match energy {
+            e if e * 4 < full => 0,
+            e if e * 2 < full => 1,
+            _ => 2,
+        };
+        shown.then_some((energy, part))
     }
 
     /// What tells a beacon's lines in the session log from ours.
@@ -1117,6 +1192,8 @@ impl Game {
             // The view starts where we were.
             self.roam = Some(*self.ship());
             self.watched = None;
+        } else if self.versus_ship(self.kind()) {
+            return;
         }
         self.world.spectate(self.me, on);
     }

@@ -550,7 +550,9 @@ impl Host {
         }
         self.tell_duel();
         for o in std::mem::take(&mut self.game.mode_out) {
-            self.all(ToClient::Says(wire::said(&o)));
+            if let Some(s) = wire::said(&o) {
+                self.all(ToClient::Says(s));
+            }
         }
     }
 

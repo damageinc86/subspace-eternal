@@ -1,0 +1,6 @@
+; A zone crate: the pieces this zone is made of (library names).
+name = Team versus test zone
+map = versus
+ships = versus
+mode = team-versus
+bots = Team versus

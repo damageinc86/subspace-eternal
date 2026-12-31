@@ -14,6 +14,8 @@ pub struct Press {
     pub portal: bool,
     pub multifire: bool,
     pub antiwarp: bool,
+    pub rocket: bool,
+    pub decoy: bool,
 }
 
 /// What a bot's tree wants this tick. The default does nothing.
@@ -94,6 +96,8 @@ pub fn steer(ship: &Ship, me: Option<&Me>, wish: &Wish) -> Input {
     input.portal = p.portal;
     input.multifire = p.multifire;
     input.antiwarp = p.antiwarp;
+    input.rocket = p.rocket;
+    input.decoy = p.decoy;
     input.attach = wish.attach;
     input.mine = wish.lay_mine;
     input

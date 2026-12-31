@@ -242,6 +242,9 @@ pub fn change_freq(game: &mut Game, freq: u32) -> String {
         .number("Team", "PrivFreqStart")
         .filter(|f| (0..=9999).contains(f))
         .unwrap_or(100) as u32;
+    if !game.may_change_team() {
+        return "You can't change frequencies while a match is on.".into();
+    }
     let p = game.player();
     if freq >= max {
         return "That frequency is not used in this arena.".into();
@@ -357,6 +360,10 @@ pub enum Effect {
     SaveMacros,
     LoadMacros,
 }
+
+/// Team versus over a network comes with its next part.
+pub const VERSUS_ALONE: &str =
+    "Team versus can't be played over a network yet: it comes with the next build.";
 
 /// The answer to `?stats` in a local game.
 pub const NO_STATS: &str = "Stats are kept in LAN beacons (Local VS.).";

@@ -320,6 +320,7 @@ pub fn plan(
             b.spec.behaviour,
             crate::behaviours::Behaviour::ZeroTurret
                 | crate::behaviours::Behaviour::WarzoneFlagging
+                | crate::behaviours::Behaviour::VersusFighter
         );
         if !team && paced_room == 0 {
             continue;
@@ -335,7 +336,9 @@ pub fn plan(
             (Teams::One, _) => (0u16..).find(|f| !human_freqs.contains(f)),
             (Teams::Own, _) => (2u16..).find(|f| !freqs.contains(f)),
         };
-        let Some(f) = rule.filter(|&f| !full(&freqs, f)) else {
+        // (A match gives its bots their seats, whatever `MaxPerTeam`.)
+        let seated = b.spec.behaviour == crate::behaviours::Behaviour::VersusFighter;
+        let Some(f) = rule.filter(|&f| seated || !full(&freqs, f)) else {
             note = Some("Teams are full.".into());
             continue;
         };

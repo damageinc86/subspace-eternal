@@ -46,7 +46,8 @@ pub struct ZoneArena {
 
 /// The built-in arenas a zone can use: crate key and arena name. They
 /// bring their bots (their deploy rules are built in).
-pub const BUILTIN_ARENAS: [(&str, &str); 2] = [("svs", "svs"), ("trench", "trench")];
+pub const BUILTIN_ARENAS: [(&str, &str); 3] =
+    [("svs", "svs"), ("trench", "trench"), ("versus", "versus")];
 
 /// An arena's name as SubSpace/Continuum writes them: all lowercase, no
 /// spaces (owner, 2026-12-09). A pack "Flag Rush" is arena "flagrush".
@@ -383,7 +384,10 @@ mod tests {
     fn arena_names_follow_continuum() {
         assert_eq!(arena_name("Flag Rush"), "flagrush");
         assert_eq!(arena_name("  My  Big Arena "), "mybigarena");
-        assert_eq!(BUILTIN_ARENAS, [("svs", "svs"), ("trench", "trench")]);
+        assert_eq!(
+            BUILTIN_ARENAS,
+            [("svs", "svs"), ("trench", "trench"), ("versus", "versus")]
+        );
         // Older zone files: names shown the new way, packs still found.
         let bytes = write_zone("Z", &[svs(), pack("Flag Rush")]);
         let c = read_zone(&bytes).unwrap();

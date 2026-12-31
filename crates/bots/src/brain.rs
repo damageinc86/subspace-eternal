@@ -555,7 +555,33 @@ impl Brain {
         };
         self.tree.run(&mut ctx);
         let me_now = Me::read(world, me);
-        steer(&p.ship, me_now.as_ref(), &self.bb.wish)
+        let keys = steer(&p.ship, me_now.as_ref(), &self.bb.wish);
+        let match_on = cache.versus.as_ref().is_some_and(|v| v.playing);
+        if self.behaviour == Some(Behaviour::VersusFighter) && match_on {
+            return self.out_of_harm(world, me, cache, keys);
+        }
+        keys
+    }
+
+    /// Team versus pilots look where shots will go as the Warzone pilots
+    /// do, and make another move if theirs would get them hit.
+    fn out_of_harm(&mut self, world: &World, me: u16, cache: &mut MapCache, want: Input) -> Input {
+        // (Taken out while in use, as for the Warzone pilots.)
+        let mut picture = std::mem::take(&mut cache.picture);
+        picture.refresh(world);
+        let tile = |v: i64| v as f32 / sim::UNITS_PER_TILE as f32;
+        let wishes = crate::warzone_dodge::Wishes {
+            leash: None,
+            face: self.bb.aim.map(|(x, y)| (tile(x), tile(y))),
+            react: match self.skill {
+                Skill::Easy => 25,
+                Skill::Normal => 6,
+                _ => 3,
+            },
+        };
+        let way = (self.warzone_dodge).choose(world, &picture, me, want, wishes);
+        cache.picture = picture;
+        way.keys
     }
 }
 
@@ -1064,6 +1090,8 @@ pub struct MapCache {
     door_mode: i16,
     /// The Base Duel match this tick (set by [`crate::runner::Runner::set_duel`]).
     pub duel: Option<crate::duelview::DuelView>,
+    /// The Team versus match (set by [`crate::runner::Runner::set_versus`]).
+    pub versus: Option<crate::versus::VersusView>,
     /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
     pub events: Vec<String>,
     /// Base Duel (Marvin) path graphs by ship radius (pixels), the search

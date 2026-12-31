@@ -29,10 +29,12 @@ pub enum Behaviour {
     /// Base Duel team rusher.
     BaseDuelRusher,
     WarzoneFlagging,
+    /// A Pub fighter for Team versus (owner, 2026-12-30).
+    VersusFighter,
 }
 
 impl Behaviour {
-    pub const ALL: [Behaviour; 12] = [
+    pub const ALL: [Behaviour; 13] = [
         Behaviour::PubFighter,
         Behaviour::Duelist,
         Behaviour::Turret,
@@ -45,6 +47,7 @@ impl Behaviour {
         Behaviour::BaseDuelAnchor,
         Behaviour::BaseDuelRusher,
         Behaviour::WarzoneFlagging,
+        Behaviour::VersusFighter,
     ];
 
     pub fn name(self) -> &'static str {
@@ -61,6 +64,7 @@ impl Behaviour {
             Behaviour::BaseDuelAnchor => "Base Duel anchor",
             Behaviour::BaseDuelRusher => "Base Duel rusher",
             Behaviour::WarzoneFlagging => "Warzone Flagging",
+            Behaviour::VersusFighter => "Versus fighter",
         }
     }
 
@@ -80,6 +84,7 @@ impl Behaviour {
             "base duel anchor" | "bd anchor" | "bdanchor" => Some(Behaviour::BaseDuelAnchor),
             "base duel rusher" | "bd rusher" | "bdrusher" => Some(Behaviour::BaseDuelRusher),
             "warzone flagging" | "warzone" => Some(Behaviour::WarzoneFlagging),
+            "versus fighter" | "versus" => Some(Behaviour::VersusFighter),
             _ => None,
         }
     }
@@ -117,6 +122,9 @@ impl Behaviour {
             }
             Behaviour::WarzoneFlagging => {
                 "Warzone Flagging: collects, deposits and defends flags with its team."
+            }
+            Behaviour::VersusFighter => {
+                "Versus fighter: for Team versus: stays with its team, helps against the weakest enemy, falls back when hurt, spends its items to live."
             }
             Behaviour::BaseDuelRusher => {
                 "Base Duel rusher: pushes through the base toward the enemy tile and touches it to win the round."
@@ -207,6 +215,7 @@ impl Behaviour {
             Behaviour::ZeroSolo => duelist(),
             Behaviour::ZeroTurret => turret(),
             Behaviour::BaseDuelAnchor | Behaviour::BaseDuelRusher => duelist(),
+            Behaviour::VersusFighter => versus_fighter(),
         }
     }
 }
@@ -248,6 +257,47 @@ fn pub_fighter() -> Node {
             ]),
         ]),
         leaf(go_to_green),
+        leaf(roam),
+    ])
+}
+
+/// [`pub_fighter`] with [`crate::versus`]'s parts.
+fn versus_fighter() -> Node {
+    use crate::versus as v;
+    sel(vec![
+        leaf(v::wait),
+        seq(vec![leaf(danger), leaf(v::repel_helps), leaf(use_repel)]),
+        seq(vec![
+            leaf(danger),
+            not(leaf(has_repel)),
+            leaf(portal_laid),
+            leaf(warp_out),
+        ]),
+        seq(vec![
+            leaf(v::pick_enemy),
+            ok(leaf(multifire_by_range)),
+            ok(leaf(antiwarp_by_energy)),
+            ok(leaf(lay_portal)),
+            ok(leaf(v::drop_decoy)),
+            ok(leaf(v::rocket_away)),
+            sel(vec![
+                seq(vec![not(leaf(target_in_line)), leaf(v::chase)]),
+                seq(vec![
+                    leaf(compute_aim),
+                    par(vec![
+                        seq(vec![leaf(v::distance), leaf(v::face)]),
+                        ok(seq(vec![
+                            leaf(energy_above_65),
+                            leaf(v::target_beyond_blast),
+                            leaf(fire_bomb_if_hits),
+                        ])),
+                        ok(seq(vec![leaf(energy_above_30), leaf(fire_bullet_if_hits)])),
+                    ]),
+                ]),
+            ]),
+        ]),
+        leaf(v::near_green),
+        leaf(v::advance),
         leaf(roam),
     ])
 }

@@ -22,7 +22,7 @@ use Status::{Failure, Running, Success};
 /// Ticks a target may stay out of sight before it is forgotten.
 const FORGET_TICKS: u32 = 300;
 /// Leash: how far from the target a fighter hovers (tiles).
-const LEASH_TILES: i64 = 15;
+pub(crate) const LEASH_TILES: i64 = 15;
 /// How far roaming goes (tiles).
 const ROAM_TILES: i64 = 100;
 

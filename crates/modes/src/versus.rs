@@ -429,7 +429,8 @@ impl Versus {
         self.seats.iter().position(open)
     }
 
-    fn on(&self) -> bool {
+    /// A match is being played, or is about to begin.
+    pub fn on(&self) -> bool {
         self.phase != Phase::Free
     }
 
@@ -914,6 +915,16 @@ impl Versus {
             s.names = vec![name(id)];
         }
         out
+    }
+
+    /// The bot in `seat` is no longer in the arena: another one is to come.
+    pub fn bot_went(&mut self, seat: usize) {
+        if let Some(s) = self.seats.get_mut(seat) {
+            if let Holder::Bot(Some(id)) = s.holder {
+                s.holder = Holder::Bot(None);
+                self.stats.stands(id, true);
+            }
+        }
     }
 
     pub fn bot_view(&self) -> BotView {

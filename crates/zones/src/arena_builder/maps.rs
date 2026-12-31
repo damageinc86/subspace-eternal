@@ -40,7 +40,7 @@ fn entry(name: &str, file: &str, bytes: Vec<u8>) -> MapEntry {
     }
 }
 
-/// "Built-in" (the game's SVS and Trench Wars maps), then the subfolders of
+/// "Built-in" (the game's SVS, Trench Wars and Team versus maps), then the subfolders of
 /// `maps\` by name, each with its `.lvl` files by name.
 pub fn folders(base: &Path) -> Vec<MapFolder> {
     let builtin = MapFolder {
@@ -55,6 +55,11 @@ pub fn folders(base: &Path) -> Vec<MapFolder> {
                 "trench",
                 "trench.lvl",
                 include_bytes!("../../../../assets/maps/trench.lvl").to_vec(),
+            ),
+            entry(
+                "versus",
+                "versus.lvl",
+                include_bytes!("../../../../assets/maps/versus.lvl").to_vec(),
             ),
         ],
     };
@@ -129,7 +134,7 @@ mod tests {
         let only: Vec<String> = folders(&d).into_iter().map(|f| f.name).collect();
         assert_eq!(only, ["Built-in"]);
         let built: Vec<String> = folders(&d)[0].maps.iter().map(|m| m.name.clone()).collect();
-        assert_eq!(built, ["svs", "trench"]);
+        assert_eq!(built, ["svs", "trench", "versus"]);
         let trench = include_bytes!("../../../../assets/maps/trench.lvl");
         std::fs::create_dir_all(d.join("maps/jav")).unwrap();
         std::fs::create_dir_all(d.join("maps/empty")).unwrap();
