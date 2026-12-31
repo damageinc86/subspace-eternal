@@ -1066,10 +1066,12 @@ mod tests {
         let a = ZoneArena {
             name: "a".into(),
             source: ArenaSource::Pack(before.clone()),
+            copy_of: None,
         };
         let other = ZoneArena {
             name: "svs".into(),
             source: ArenaSource::Builtin("svs".into()),
+            copy_of: None,
         };
         std::fs::create_dir_all(d.join("crates")).unwrap();
         let main = d.join("crates/main.crate");

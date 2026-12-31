@@ -638,6 +638,7 @@ mod tests {
             let arena = zonecrate::ZoneArena {
                 name: "x".into(),
                 source: zonecrate::ArenaSource::Pack(b),
+                copy_of: None,
             };
             let one = zonecrate::write_zone("Z", &[arena]);
             let mut files = zip::read(&one).unwrap();

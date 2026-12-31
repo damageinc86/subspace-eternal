@@ -161,7 +161,7 @@ mod tests {
         let ship = modes::versus_spots::biggest(&g.world.ships);
         let s = modes::versus_spots::find(&g.world.map, &g.world.arena, ship, false).unwrap();
         assert_eq!(s.from, modes::versus_spots::From::Regions);
-        let side = |i: usize| s.pairs.iter().map(|p| (p.spots[i].x, p.spots[i].y));
+        let side = |i: usize| s.pairs.iter().map(move |p| (p.spots[i].x, p.spots[i].y));
         [side(0).collect(), side(1).collect()]
     }
 

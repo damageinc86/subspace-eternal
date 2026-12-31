@@ -236,6 +236,13 @@ impl Beacon {
                 house: house.clone(),
                 door: Some(back.clone()),
                 book: (book.as_ref()).and_then(|(b, at)| Some((b.clone(), *at.get(i)?))),
+                also: match &book {
+                    Some((_, at)) => (about.copies.iter().enumerate())
+                        .filter(|(j, of)| *j != i && Some(*of) == about.copies.get(i))
+                        .filter_map(|(j, _)| at.get(j).copied())
+                        .collect(),
+                    None => Vec::new(),
+                },
                 owners: owners.clone(),
                 bans: bans.clone(),
                 roll: roll.clone(),

@@ -595,7 +595,7 @@ pub fn said(o: &modes::Out) -> Option<Said> {
             points: *points,
         },
         modes::Out::MatchDrawn => Said::MatchDrawn,
-        modes::Out::Private { .. } => return None,
+        modes::Out::Private { .. } | modes::Out::Go { .. } => return None,
     })
 }
 

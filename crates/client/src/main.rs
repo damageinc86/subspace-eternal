@@ -2572,6 +2572,11 @@ async fn main() {
             s.screen = (px(view::world_w()), px(view::world_h()));
             s.after_ticks(&mut game, now);
         }
+        // Team versus: our match is in another copy of the arena.
+        if let Some(i) = lan.session.as_mut().and_then(|s| s.go.take()) {
+            sounds.hold(sound::Sfx::Thrust, false);
+            screen = Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None);
+        }
         // A region's auto-warp to another arena of this zone: go there, as
         // `?go` (ASSS `autowarp.c`); other names are logged and ignored.
         if let Some((name, x, y)) = game.pending_arena_warp.take() {
@@ -2680,7 +2685,8 @@ async fn main() {
                         chat.add(chat::Kind::Arena, "", &text);
                     }
                 }
-                modes::Out::Tag { .. }
+                modes::Out::Go { .. }
+                | modes::Out::Tag { .. }
                 | modes::Out::CrownsGiven { .. }
                 | modes::Out::Crown { .. }
                 | modes::Out::KingWon { .. } => {}
@@ -5082,10 +5088,12 @@ mod tests {
             ZoneArena {
                 name: "SVS".into(),
                 source: ArenaSource::Builtin("svs".into()),
+                copy_of: None,
             },
             ZoneArena {
                 name: "Mine".into(),
                 source: ArenaSource::Pack(arena_builder::pack::sample_bytes("Mine")),
+                copy_of: None,
             },
         ];
         lib.zone_files

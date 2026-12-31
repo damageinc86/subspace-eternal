@@ -146,6 +146,7 @@ mod tests {
             &[ZoneArena {
                 name: "SVS".into(),
                 source: ArenaSource::Builtin("svs".into()),
+                copy_of: None,
             }],
         ))
         .unwrap();

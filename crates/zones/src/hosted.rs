@@ -478,6 +478,7 @@ fn run(
         zone_name: settings.name.clone(),
         host: settings.name.clone(),
         arenas,
+        copies: zone.copies(),
         files: zone.files.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
         public: true,

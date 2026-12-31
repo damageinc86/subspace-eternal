@@ -7,8 +7,9 @@ use crate::player::Note;
 
 /// Raised whenever the messages change, or the rules every player's game
 /// must share (20: walls as solid as they look; 21: King of the Hill; 22:
-/// Killer Wasp; 23: its numbers, and Team versus); other versions are refused.
-pub const PROTOCOL: u16 = 23;
+/// Killer Wasp; 23: its numbers, and Team versus; 24: several of its matches
+/// at once); other versions are refused.
+pub const PROTOCOL: u16 = 24;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -514,6 +515,8 @@ pub enum ToClient {
     /// Your ship may have no more repels, bursts, decoys, thors, bricks,
     /// rockets and portals than these.
     Limit([u8; 7]),
+    /// He goes to this arena of the zone: his match is there.
+    Go(u16),
     /// A table of such a mode's numbers, in its own bytes; `which` as in
     /// [`ToClient::Stats`]. Empty: there is none.
     Table {
@@ -1473,6 +1476,7 @@ impl ToClient {
             ToClient::Shield { id, by, left } => W::new(44).u16(*id).u16(*by).u8(*left),
             ToClient::Doom => W::new(45),
             ToClient::Limit(n) => n.iter().fold(W::new(47), |w, n| w.u8(*n)),
+            ToClient::Go(arena) => W::new(48).u16(*arena),
             ToClient::Table { which, data } => W::new(46).u8(*which).bytes(data),
             ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
             ToClient::Since { last, data } => W::new(31).u8(u8::from(*last)).bytes(data),
@@ -1660,6 +1664,7 @@ impl ToClient {
             },
             45 => ToClient::Doom,
             47 => ToClient::Limit(r.take()?),
+            48 => ToClient::Go(r.u16()?),
             46 => ToClient::Table {
                 which: r.u8()?,
                 data: r.bytes(usize::from(u16::MAX))?,
@@ -2111,6 +2116,7 @@ mod tests {
             ToClient::Goodbye,
             ToClient::ModeState(vec![1, 2, 3]),
             ToClient::Limit([1, 2, 3, 4, 5, 6, 7]),
+            ToClient::Go(3),
             ToClient::Table {
                 which: 2,
                 data: vec![4, 5],

@@ -1449,6 +1449,7 @@ impl Lan {
             zone_name: zone_name.clone(),
             host: self.profile.name.clone(),
             arenas: zone.arenas(),
+            copies: zone.copies(),
             files: zone.files.clone(),
             version: VERSION.into(),
             public: false,
@@ -2435,6 +2436,97 @@ mod tests {
         }
     }
 
+    /// Team versus with two matches at once: four people type ?next in one
+    /// arena, two of them are brought to its copy. One's connection breaks;
+    /// he comes back into the first arena and is led to his seat.
+    #[test]
+    fn two_versus_matches_from_one_queue() {
+        let _alone = alone();
+        let mut h = lan("duelhost");
+        testzone::build_duels(&h.base);
+        h.profile.name = "Dave".into();
+        h.profile.firewall_told = true;
+        let ship = ShipKind::Warbird;
+        h.lists(vec!["duels".into()]);
+        assert_eq!(h.choose_deploy(0), Some(Next::Beacons));
+        let port = h.beacons[0].beacon.port();
+        let to = || Target::At(([127, 0, 0, 1], port).into());
+        let mut chat = crate::chat::Chat::default();
+        let mut all: Vec<(Lan, crate::game::Game)> = Vec::new();
+        for name in ["Ann", "Bob", "Cid", "Dee"] {
+            let mut g = lan(&format!("duel{name}"));
+            g.profile.name = name.into();
+            assert_eq!(
+                g.go(Then::Join(to(), None, Way::Typed, ship)),
+                Some(Next::Fly)
+            );
+            let w = wait(|| g.poll_joining().map(Result::unwrap));
+            let game = g.enter(w, ship).unwrap();
+            assert_eq!(game.arena_names(), ["duels", "duels2"]);
+            all.push((g, game));
+        }
+        let mut turn = |l: &mut Lan, game: &mut crate::game::Game| {
+            let now = l.now();
+            let s = l.session.as_mut().unwrap();
+            assert_eq!(s.poll(game, &mut chat, now), None);
+            game.run_tick(sim::ship::Input::NONE);
+            s.after_ticks(game, now);
+            if let Some(a) = l.session.as_mut().unwrap().go.take() {
+                assert!(l.go_to_arena(a, ship));
+                let w = wait(|| l.poll_joining().map(Result::unwrap));
+                assert_eq!(w.arena as usize, a);
+                *game = l.enter(w, ship).unwrap();
+            }
+        };
+        let at = |g: &crate::game::Game| g.zone_arenas.as_ref().unwrap().current;
+        let on = |g: &crate::game::Game| g.mode.versus().is_some_and(|v| v.on());
+        for (l, g) in &mut all {
+            turn(l, g);
+            assert!(g.mode_command("?next"));
+            turn(l, g);
+        }
+        wait(|| {
+            for (l, g) in &mut all {
+                turn(l, g);
+            }
+            // (Who is on his way sees the first match before.)
+            let two = all.iter().filter(|(_, g)| at(g) == 1).count() == 2;
+            (two && all.iter().all(|(_, g)| on(g))).then_some(())
+        });
+        let there: Vec<usize> = all.iter().map(|(_, g)| at(g)).collect();
+        assert_eq!(there.iter().filter(|a| **a == 1).count(), 2, "{there:?}");
+        // One of the second match is gone without a word, and comes back
+        // into the first arena.
+        let i = there.iter().position(|a| *a == 1).unwrap();
+        let (mut l, mut g) = all.remove(i);
+        let team = |g: &crate::game::Game| g.world.players[g.me as usize].frequency;
+        let his = team(&g);
+        l.leave();
+        assert_eq!(
+            l.go(Then::Join(to(), None, Way::Typed, ship)),
+            Some(Next::Fly)
+        );
+        let w = wait(|| l.poll_joining().map(Result::unwrap));
+        g = l.enter(w, ship).unwrap();
+        assert_eq!(at(&g), 0);
+        turn(&mut l, &mut g);
+        assert!(g.mode_command("?return"));
+        wait(|| {
+            for (l, g) in &mut all {
+                turn(l, g);
+            }
+            turn(&mut l, &mut g);
+            let me = &g.world.players[g.me as usize];
+            (at(&g) == 1 && on(&g) && !me.spectating && me.frequency == his).then_some(())
+        });
+        all.push((l, g));
+        for l in all.into_iter().map(|a| a.0).chain([h]) {
+            let base = l.base.clone();
+            drop(l);
+            let _ = std::fs::remove_dir_all(base);
+        }
+    }
+
     /// A host who sends something else than he announced: nothing is put
     /// anywhere.
     #[test]
@@ -2834,6 +2926,7 @@ mod tests {
             zone: zone.key.clone(),
             zone_name: zone.name().into(),
             arenas: zone.arenas(),
+            copies: zone.copies(),
             files: zone.files.clone(),
             version: VERSION.into(),
             ..Default::default()
@@ -2971,6 +3064,7 @@ mod tests {
             zone: zone.key.clone(),
             zone_name: "Night".into(),
             arenas: zone.arenas(),
+            copies: zone.copies(),
             version: VERSION.into(),
             ..Default::default()
         };

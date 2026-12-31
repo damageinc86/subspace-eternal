@@ -47,6 +47,8 @@ const SIGN: u32 = 6000;
 const GONE: u32 = 700;
 /// Who can come in within ten seconds.
 const RUSH: u32 = 200;
+/// How long another arena has to let a broken connection go (ticks).
+const LET_GO: u32 = 30;
 /// Deaths in a row, each worth 100 ticks.
 const DYING: u32 = 700;
 /// Lines in the log about what one player's game did wrong.
@@ -122,6 +124,9 @@ pub struct Config {
     pub door: Option<Sender<Guest>>,
     /// Where scores are kept, and this arena's place in it.
     pub book: Option<(Arc<Book>, usize)>,
+    /// The places in it of the other copies of this arena: `?stats` counts
+    /// them all as one.
+    pub also: Vec<usize>,
     /// Players who have the host's rights because of who they are.
     pub owners: Arc<Owners>,
     /// Who is kept out.
@@ -206,6 +211,8 @@ pub struct Room {
     arena: Box<dyn Arena>,
     /// Connected, but hasn't said hello yet, and since when.
     knocking: Vec<(Box<dyn Link>, u32)>,
+    /// Those whose broken connection is let go in another arena first.
+    back: Vec<(Box<dyn Link>, Vec<u8>, Id, u32)>,
     players: Vec<Player>,
     /// How many are in each arena, as everybody here was told.
     counts: Vec<u16>,
@@ -286,6 +293,7 @@ impl Room {
             door,
             arena,
             knocking: Vec::new(),
+            back: Vec::new(),
             players: Vec::new(),
             counts: Vec::new(),
             page: PageIn::default(),
@@ -511,12 +519,13 @@ impl Room {
         self.ran = self.ran.wrapping_add(1);
         while let Some((link, first)) = self.door.accept_met() {
             match first {
-                Some(hello) => self.admit(link, &hello, now),
+                Some(hello) => self.admit(link, &hello, now, false),
                 None => self.knocking.push((link, now)),
             }
         }
         self.controls(now);
         self.answer_the_door(now);
+        self.let_back(now);
         for i in 0..self.players.len() {
             self.listen(i, now);
         }
@@ -1106,8 +1115,10 @@ impl Room {
             let p = &self.players[i];
             if let Some(k) = &p.key {
                 // (Nothing to clear is no news.)
-                if !book.stats(k, place, false).is_empty() || book.score(k, place).is_some() {
-                    book.reset_own(k, place);
+                for place in std::iter::once(place).chain(self.config.also.iter().copied()) {
+                    if !book.stats(k, place, false).is_empty() || book.score(k, place).is_some() {
+                        book.reset_own(k, place);
+                    }
                 }
             }
             self.arena.hear(p.id, &ToServer::ScoreReset, now);
@@ -1208,7 +1219,11 @@ impl Room {
         let key = him.and_then(|p| p.key);
         let stats = match (&self.config.book, key, period) {
             (Some((b, place)), Some(k), Period::Forever | Period::Reset) => {
-                b.stats(&k, *place, period == Period::Forever)
+                let mut all = b.stats(&k, *place, period == Period::Forever);
+                for other in &self.config.also {
+                    all.merge(&b.stats(&k, *other, period == Period::Forever));
+                }
+                all
             }
             _ => self.arena.stats(id, period),
         };
@@ -1424,6 +1439,9 @@ impl Room {
         for (l, _) in &mut self.knocking {
             l.close(why);
         }
+        for (mut l, ..) in std::mem::take(&mut self.back) {
+            l.close(why);
+        }
         self.players.clear();
         self.knocking.clear();
     }
@@ -1435,13 +1453,40 @@ impl Room {
                 None if now.wrapping_sub(since) < HELLO => still.push((link, since)),
                 None => link.close(""),
                 Some(LinkEvent::Closed(_)) => {}
-                Some(LinkEvent::Message(m)) => self.admit(link, &m, now),
+                Some(LinkEvent::Message(m)) => self.admit(link, &m, now, false),
             }
         }
         self.knocking.extend(still);
     }
 
-    fn admit(&mut self, mut link: Box<dyn Link>, hello: &[u8], now: u32) {
+    /// Somebody's connection broke while he was here, and he is at another
+    /// arena's door; or the other way round.
+    fn let_back(&mut self, now: u32) {
+        let house = self.config.house.clone();
+        let mut gone = false;
+        for key in house.back() {
+            let old = |p: &Player| p.key == Some(key) && now.wrapping_sub(p.heard) >= GONE;
+            if let Some(p) = self.players.iter_mut().find(|p| old(p)) {
+                p.heard = now.wrapping_sub(SILENCE);
+                gone = true;
+            }
+        }
+        if gone {
+            self.clear_out(now);
+        }
+        for (link, hello, key, since) in std::mem::take(&mut self.back) {
+            let there = house.elsewhere(self.config.arena, &key);
+            if there && now.wrapping_sub(since) < LET_GO {
+                self.back.push((link, hello, key, since));
+            } else {
+                house.no_more_back(&key);
+                self.admit(link, &hello, now, true);
+            }
+        }
+    }
+
+    /// `waited`: another arena was asked to let his old connection go.
+    fn admit(&mut self, mut link: Box<dyn Link>, hello: &[u8], now: u32, waited: bool) {
         let connection = link.connection().unwrap_or_default();
         let home = bans::Who::home_of(link.from());
         let mut refuse = |why: String| {
@@ -1534,6 +1579,9 @@ impl Room {
             p.heard = now.wrapping_sub(SILENCE);
             self.clear_out(now);
         }
+        if !waited && key != NOBODY && self.config.house.elsewhere(self.config.arena, &key) {
+            return self.back.push((link, hello.to_vec(), key, now));
+        }
         // What was done before he came is on a page he needn't sign.
         self.turn_page(now);
         if self.ran.wrapping_sub(self.summed) >= COMING {
@@ -1563,8 +1611,8 @@ impl Room {
             self.arena.pilot(id, key);
         }
         self.arena.known(id, mine.then_some(key));
-        if let (Some((b, place)), true) = (&c.book, mine) {
-            self.arena.past(id, &b.stats(&key, *place, true));
+        if let (Some((b, _)), true) = (&c.book, mine) {
+            self.arena.past(id, &b.all_stats(&key));
         }
         let mut new = Player {
             id,
@@ -2049,6 +2097,7 @@ pub(crate) mod tests {
             house: Arc::new(House::new(1)),
             door: None,
             book: None,
+            also: Vec::new(),
             owners: Default::default(),
             bans: Default::default(),
             roll: None,

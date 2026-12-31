@@ -140,6 +140,8 @@ pub struct Session {
     orders: u32,
     /// What we may do with the bots of a public zone.
     pub rights: BotRights,
+    /// The zone sends us to this arena: our match is there.
+    pub go: Option<usize>,
     /// Requests about our pilot the zone told of, not looked at yet.
     pub pilot_asks: Option<Vec<u8>>,
     /// Came before we could read the server's clock.
@@ -182,6 +184,7 @@ impl Session {
             lineup: None,
             orders: 0,
             rights: BotRights::None,
+            go: None,
             pilot_asks: None,
             waiting: Vec::new(),
             next_sync: now,
@@ -607,6 +610,10 @@ impl Session {
                 if let Some(here) = self.here(id) {
                     game.world.outside(|w| w.shield_remote(here, by, left));
                 }
+            }
+            ToClient::Go(arena) => {
+                crate::freeze_log::event(format_args!("lan: sent to arena {arena}"));
+                self.go = Some(arena.into());
             }
             ToClient::Limit(most) => {
                 let me = game.me;
@@ -1316,6 +1323,7 @@ mod tests {
             let book = std::sync::Arc::new(book);
             let places = book.places(&zone.numbered_arenas());
             let config = server::Config {
+                also: Vec::new(),
                 bans: Default::default(),
                 zone: zone.key.clone(),
                 zone_name: zone.name().into(),

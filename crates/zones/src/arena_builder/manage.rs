@@ -481,10 +481,12 @@ mod tests {
         let a = ZoneArena {
             name: "oldarena".into(),
             source: ArenaSource::Pack(read(&path).unwrap()),
+            copy_of: None,
         };
         let b = ZoneArena {
             name: "svs".into(),
             source: ArenaSource::Builtin("svs".into()),
+            copy_of: None,
         };
         std::fs::write(
             base.join("crates/main.crate"),

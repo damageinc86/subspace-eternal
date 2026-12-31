@@ -340,6 +340,7 @@ impl AddZone {
                 ZoneArena {
                     name: (*name).into(),
                     source: ArenaSource::Builtin((*key).into()),
+                    copy_of: None,
                 },
             );
         }
@@ -376,6 +377,7 @@ impl AddZone {
             ZoneArena {
                 name: arena_name(&p.name),
                 source: ArenaSource::Pack(bytes),
+                copy_of: None,
             },
         );
     }
@@ -1229,10 +1231,12 @@ mod tests {
         let alpha = ZoneArena {
             name: "alpha".into(),
             source: ArenaSource::Pack(pack::sample_bytes("alpha")),
+            copy_of: None,
         };
         let svs = ZoneArena {
             name: "svs".into(),
             source: ArenaSource::Builtin("svs".into()),
+            copy_of: None,
         };
         std::fs::write(
             d.join("crates/Old one.crate"),
@@ -1616,6 +1620,7 @@ mod tests {
         let only = ZoneArena {
             name: "oldarena".into(),
             source: ArenaSource::Pack(std::fs::read(&path).unwrap()),
+            copy_of: None,
         };
         std::fs::write(
             base.join("crates/only.crate"),

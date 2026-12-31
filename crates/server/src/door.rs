@@ -35,6 +35,9 @@ pub struct About {
     pub zone_name: String,
     pub host: String,
     pub arenas: Vec<String>,
+    /// For each arena the one it is a copy of, or itself (none told: all
+    /// are their own).
+    pub copies: Vec<usize>,
     /// The crate first; none for a built-in zone.
     pub files: Vec<SharedFile>,
     /// The game's version, shown when versions differ.
@@ -340,6 +343,7 @@ mod tests {
             zone_name: "Night".into(),
             host: "Dave".into(),
             arenas: vec!["a".into(), "b".into()],
+            copies: Vec::new(),
             files: vec![
                 file("crates/Night.crate", vec![7; 80_000]),
                 file("conf/x/x.conf", Vec::new()),

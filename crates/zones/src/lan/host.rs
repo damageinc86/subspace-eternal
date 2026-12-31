@@ -641,6 +641,9 @@ impl Host {
                 (None, modes::Out::Private { player, text }) => {
                     self.arena_says(To::One(player), text);
                 }
+                (None, modes::Out::Go { player, arena }) => {
+                    self.say(To::One(player), true, ToClient::Go(arena as u16));
+                }
                 _ => {}
             }
         }

@@ -284,7 +284,9 @@ impl Game {
                 g
             }
         };
-        if let Some(on) = crate::zonecrate::arena_crowns(c, &a.name) {
+        // (A copy is as its original.)
+        let original = a.copy_of.and_then(|o| c.arenas.get(o)).unwrap_or(a);
+        if let Some(on) = crate::zonecrate::arena_crowns(c, &original.name) {
             g.crowns = on;
             g.apply_mode_rules();
         }
@@ -2507,10 +2509,12 @@ mod tests {
             ZoneArena {
                 name: "SVS".into(),
                 source: ArenaSource::Builtin("svs".into()),
+                copy_of: None,
             },
             ZoneArena {
                 name: "Mine".into(),
                 source: ArenaSource::Pack(crate::arena_builder::pack::sample_bytes("Mine")),
+                copy_of: None,
             },
         ];
         read_zone(&write_zone("My zone", &arenas)).unwrap()

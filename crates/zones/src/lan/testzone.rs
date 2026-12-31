@@ -142,11 +142,13 @@ pub fn build(base: &Path) {
         arenas.push(ZoneArena {
             name: crate::zonecrate::arena_name(&p.name),
             source: ArenaSource::Pack(bytes),
+            copy_of: None,
         });
     }
     arenas.push(ZoneArena {
         name: "svs".into(),
         source: ArenaSource::Builtin("svs".into()),
+        copy_of: None,
     });
     let zone = write_zone("Warzone Night", &arenas);
     put(base, "crates/Warzone Night.crate", &zone);
@@ -188,10 +190,46 @@ pub fn build_wasp(base: &Path) {
     let arenas = [ZoneArena {
         name: "wasps".into(),
         source: ArenaSource::Pack(pack::encode(&p)),
+        copy_of: None,
     }];
     put(base, "crates/Wasps.crate", &write_zone("Wasps", &arenas));
 }
 
 pub fn shared_wasp(base: &Path) -> Vec<server::SharedFile> {
     super::files::collect(base, "wasps").unwrap().0
+}
+
+/// `Duels`: one arena, Team versus 1v1 without bots, two matches at once.
+pub fn build_duels(base: &Path) {
+    let map = include_bytes!("../../../../assets/maps/versus.lvl");
+    let rules = modes::versus::VersusRules {
+        map: "versus.lvl".into(),
+        map_size: map.len() as u64,
+        map_check: baseduel::crc32(map),
+        size: 1,
+        bots: false,
+        matches: 2,
+        ..Default::default()
+    };
+    let p = ArenaPack {
+        crowns: false,
+        number: String::new(),
+        name: "Duels".into(),
+        settings_name: "versus.conf".into(),
+        settings: include_str!("../../../../assets/ships/versus.conf").into(),
+        map_name: "versus.lvl".into(),
+        map: map.to_vec(),
+        mode_name: "Duels.mode".into(),
+        mode: modes::versus_rules::mode_text("Duels", &rules),
+        graphics: None,
+        from: Default::default(),
+        extended: BTreeMap::new(),
+        assignments: None,
+    };
+    let arenas = [ZoneArena {
+        name: "duels".into(),
+        source: ArenaSource::Pack(pack::encode(&p)),
+        copy_of: None,
+    }];
+    put(base, "crates/Duels.crate", &write_zone("Duels", &arenas));
 }
