@@ -547,12 +547,7 @@ impl Runner {
                 })
                 .filter_map(|p| Some((p.id, self.name_of(p.id)?.to_owned())))
                 .collect();
-            for rider in self.cache.calls.hear(world, from, &bots, text) {
-                if let Some(b) = &mut self.brains[rider as usize] {
-                    // (Off on his next move.)
-                    b.bb.set_timer(crate::tree::Timer::Spare1, 0);
-                }
-            }
+            self.cache.calls.hear(world, from, &bots, text);
         }
         // Base Duel bots: Marvin's `!lagattach [on|off]` (owner,
         // 2026-12-16). Said publicly it sets every Base Duel bot (one

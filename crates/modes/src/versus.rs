@@ -879,19 +879,6 @@ impl Versus {
         (ShipAnswer::Done, out)
     }
 
-    /// Whether `id` may stop flying now: in a match only with full energy,
-    /// so nobody saves himself from a death by it. Else what to say.
-    pub fn may_spectate(&self, world: &World, id: u16) -> Result<(), &'static str> {
-        let flies = |i: usize| !self.seats[i].out_of_lives();
-        if self.phase == Phase::Playing
-            && self.seat_of(id).is_some_and(flies)
-            && !full_energy(world, id)
-        {
-            return Err("Must have full energy to change to spectator mode.");
-        }
-        Ok(())
-    }
-
     /// Whether players may choose their team now.
     pub fn may_change_team(&self) -> bool {
         !self.on()

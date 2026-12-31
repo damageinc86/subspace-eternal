@@ -3244,7 +3244,9 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
 - Gigamon's server is GPLv2 without "or later", which our licence can't take in: read for facts only, nothing copied.
 - **Attaching** (owner, 2026-12-30: pilots attach after a respawn to be back in the fight quickly, and a hunter asks for
   reinforcements). Bots (`bots::versus_attach`) attach to a teammate at least 45 tiles nearer to the enemy, but not into the
-  middle of a fight, and let go soon; they come when a person says "attach" on team chat (also "rigel attach",
+  middle of a fight, and always let go at once: a rider is dead weight, and a hit takes both down (owner); they come when a person says "attach" on team chat (also "rigel attach",
   "attach to rigel", "detach"), one after the other because `TurretLimit` is 1; and they ask for it themselves on a hunt.
+- Changing ship and becoming a spectator need full energy in every arena, as in Continuum (owner, 2026-12-30), but not in the
+  ship settings editor.
 - Team versus bots search long ways greedily (`Mover::go_far`); zero's own search gives up on this map.
 - The session log has a line `versus: ...` whenever a seat, the score or the course of a match changes.

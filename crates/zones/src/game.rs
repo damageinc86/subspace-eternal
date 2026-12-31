@@ -636,8 +636,35 @@ impl Game {
         if self.versus_ship(kind) {
             return;
         }
-        self.world.spectate(self.me, false);
-        self.world.change_ship(self.me, kind);
+        if self.low_on_energy() {
+            self.tell_me("Must have full energy to change ship types.");
+            return;
+        }
+        self.pick_ship(kind);
+    }
+
+    /// [`Self::change_ship`] whatever our energy: the ship settings editor,
+    /// whose panel and ship go together.
+    pub fn pick_ship(&mut self, kind: ShipKind) {
+        if self.world.allows_ship(kind) {
+            self.world.spectate(self.me, false);
+            self.world.change_ship(self.me, kind);
+        }
+    }
+
+    /// Flying (or dead) without full energy: Continuum lets nobody change
+    /// ship or stop flying then (its client's strings; nullspace
+    /// `Game::HandleMenuKey`; owner, 2026-12-30: in every arena).
+    fn low_on_energy(&self) -> bool {
+        let p = self.player();
+        !p.spectating && (p.is_dead() || p.in_game && !p.ship.is_max_energy())
+    }
+
+    fn tell_me(&mut self, text: &str) {
+        self.events.push(Event::Notice {
+            player: self.me,
+            text: text.into(),
+        });
     }
 
     /// `?set Section:Key:Value`: change one arena setting now.
@@ -1216,12 +1243,8 @@ impl Game {
     pub fn toggle_spectate(&mut self) {
         let on = !self.spectating();
         if on {
-            let may = (self.mode.versus()).map_or(Ok(()), |v| v.may_spectate(&self.world, self.me));
-            if let Err(why) = may {
-                self.mode_out.push(modes::Out::Tell {
-                    player: self.me,
-                    text: why.into(),
-                });
+            if self.low_on_energy() {
+                self.tell_me("Must have full energy to change to spectator mode.");
                 return;
             }
             // The view starts where we were.
@@ -2135,6 +2158,37 @@ mod tests {
         g.run_tick(fwd);
         assert_eq!((g.kind(), g.speed()), (ShipKind::Javelin, 0));
         assert!(g.ship().is_max_energy());
+    }
+
+    /// Continuum's rule, in every arena (owner, 2026-12-30).
+    #[test]
+    fn changing_ship_and_watching_need_full_energy() {
+        let mut g = svs_game();
+        for _ in 0..5 {
+            g.run_tick(Input::NONE);
+        }
+        let kind = g.kind();
+        let me = g.me as usize;
+        let told = |g: &mut Game, what: &str| {
+            let said = |e: &Event| matches!(e, Event::Notice { text, .. } if text.contains(what));
+            std::mem::take(&mut g.events).iter().any(said)
+        };
+        g.world.players[me].ship.energy -= 1;
+        g.change_ship(ShipKind::Shark);
+        assert!(g.kind() == kind && told(&mut g, "change ship types"));
+        g.toggle_spectate();
+        assert!(!g.spectating() && told(&mut g, "spectator mode"));
+        // Nor out of an explosion.
+        g.world.players[me].ship.energy = g.world.players[me].ship.max_energy;
+        g.world.players[me].enter_delay = 100;
+        g.change_ship(ShipKind::Shark);
+        assert_eq!(g.kind(), kind);
+        g.world.players[me].enter_delay = 0;
+        g.toggle_spectate();
+        assert!(g.spectating());
+        // Coming back asks for nothing.
+        g.change_ship(ShipKind::Shark);
+        assert!(!g.spectating() && g.kind() == ShipKind::Shark);
     }
 }
 

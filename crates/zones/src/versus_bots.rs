@@ -271,11 +271,17 @@ mod tests {
             "one answers"
         );
         let mut came = std::collections::BTreeSet::new();
+        let mut ridden = 0;
         for _ in 0..1500 {
             g.run_tick(Input::NONE);
-            came.extend(g.world.turrets_of(me));
+            let on = g.world.turrets_of(me);
+            // Off at once: a rider hit near a fight takes both down.
+            ridden = if on.is_empty() { 0 } else { ridden + 1 };
+            assert!(ridden <= 2, "{on:?} stays on");
+            came.extend(on);
         }
-        assert_eq!(came.len(), 3, "each of the three: {came:?}");
+        // (The third may have an enemy of his own by then.)
+        assert!(came.len() >= 2, "one after the other: {came:?}");
         assert!(g.world.turrets_of(me).is_empty(), "and off again");
     }
 

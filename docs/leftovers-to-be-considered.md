@@ -82,12 +82,14 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   by two. Rest: kick and ban in Zone Host. Then squads.
 - **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for
   many thousand pilots; pack it one day at a start.
-**Changing ship and watching** (2026-12-30, found while building Team versus)
+**Changing arena and picking your own ship** (2026-12-30, found while doing Q50)
 
-- **Q50.** I've noticed through examination of all content in our reference folders, that changing ship and becoming a
-  spectator behaves so that it needs full energy ("Must have full energy to change ship types.", "Must have full
-  energy to change to spectator mode.") in subspace/continuum. Should we replicate that behavior in our build? (Only
-  Team versus matches do it so far.)
+- **Q51.** I've noticed through examination of all content in our reference folders, that changing arena behaves so that it
+  needs full energy ("Must have full energy to change arenas.") in subspace/continuum. Should we replicate that behavior in our
+  build?
+- **Q52.** I've noticed through examination of all content in our reference folders, that picking the ship you already fly
+  behaves so that nothing happens in subspace/continuum (ours starts the ship over). Should we replicate that behavior in our
+  build?
 
 **Arenas and packs**
 
@@ -389,6 +391,8 @@ that it still happens before fixing it.
 - **L62. The arena builder doesn't check the start spots** a Team versus map needs; `?next` says what is missing.
 
 ## Settled
+
+- **Q50. Full energy to change ship or watch** (asked and answered 2026-12-30): **yes**, in every arena, as in Continuum. Done.
 
 - **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.
 

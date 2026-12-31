@@ -266,6 +266,7 @@ fn versus_fighter() -> Node {
     use crate::versus as v;
     sel(vec![
         leaf(v::wait),
+        leaf(crate::versus_attach::ride),
         seq(vec![leaf(danger), leaf(v::repel_helps), leaf(use_repel)]),
         seq(vec![
             leaf(danger),
@@ -273,7 +274,6 @@ fn versus_fighter() -> Node {
             leaf(portal_laid),
             leaf(warp_out),
         ]),
-        leaf(crate::versus_attach::ride),
         leaf(crate::versus_attach::reinforce),
         seq(vec![
             leaf(v::pick_enemy),

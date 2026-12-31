@@ -3021,6 +3021,9 @@ mod tests {
         l.tick(&[FIRE]);
         l.run(5, &[]);
         assert_eq!(l.pilots[b].game.world.weapons.list.len(), 1);
+        // (The shot cost energy, and a change needs all of it.)
+        let ship = &mut l.pilots[a].game.player_mut().ship;
+        ship.energy = ship.max_energy;
         let kind = l.pilots[a].game.kind();
         l.pilots[a].game.change_ship(kind);
         l.run(20, &[]);

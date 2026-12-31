@@ -2422,3 +2422,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   out could be counted on the old seat; "You now watches".
 - Attaching (his wish, same evening): bots attach after a respawn, when asked on team chat, and ask for it when hunting. In 8
   bot matches 8 to 17 rides and 3 to 7 calls each.
+- Owner, same evening: **bots let go at once after attaching** (a rider hit near a fight takes both down). Q50 answered yes:
+  changing ship and watching need full energy in every arena (`Game::low_on_energy`; the ship settings editor is left out, as its
+  panel and ship go together). New questions Q51 and Q52.

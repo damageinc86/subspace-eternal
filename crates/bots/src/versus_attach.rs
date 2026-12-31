@@ -3,7 +3,7 @@
 //! enemy asks the others to attach to him.
 //!
 //! Attaching costs two thirds of the energy, so they do it out of reach of
-//! the enemy, let go soon, and are careful with their last life.
+//! the enemy, let go at once, and are careful with their last life.
 
 use crate::nodes::{dist2, me, pos, target, tiles};
 use crate::perceive::{can_see, is_enemy};
@@ -47,9 +47,6 @@ const SAVES: i64 = 45;
 const NOT_NEARER: i64 = 16;
 const NOT_NEARER_LAST: i64 = 28;
 const NOT_FURTHER: i64 = 70;
-/// Ticks on a teammate: unasked he is slowed down for a moment only.
-const RIDE: u32 = 100;
-const RIDE_ASKED: u32 = 400;
 
 /// Tiles to the nearest enemy of `id` that the radar shows.
 fn enemy_from(w: &World, id: u16) -> Option<i64> {
@@ -103,7 +100,9 @@ fn lives(c: &Ctx, id: u16) -> u32 {
     l.copied().unwrap_or(0)
 }
 
-/// On a teammate: stay a moment, then let go. Failure when on nobody.
+/// On a teammate: let go at once (owner, 2026-12-30). A rider near a fight is
+/// dead weight, and what hits him takes the teammate down as well: better one
+/// dies in a bad spot than two. Failure when on nobody.
 pub fn ride(c: &mut Ctx) -> Status {
     let p = me(c);
     let Some(carrier) = p.attached_to else {
@@ -120,26 +119,8 @@ pub fn ride(c: &mut Ctx) -> Status {
             call.came.push(c.me);
         }
     }
-    let near = enemy_from(c.world, c.me).is_some_and(|d| d <= 22);
-    // The next one who was asked waits for the place.
-    let others = c.cache.calls.list.iter().any(|call| {
-        call.carrier == carrier
-            && call.only.is_none()
-            && (c.world.players.iter()).any(|o| {
-                o.id != c.me
-                    && o.id != carrier
-                    && o.frequency == call.team
-                    && !call.came.contains(&o.id)
-                    && ready(c.world, o.id)
-            })
-    });
-    let left = c.bb.timer(Timer::Spare1);
-    let let_go =
-        left == 0 || near || energy(c.world, c.me) >= 70 || others && left + 60 <= RIDE_ASKED;
-    if let_go {
-        c.bb.wish.attach = Some(c.me);
-        c.bb.set_timer(Timer::Attach, 1000);
-    }
+    c.bb.wish.attach = Some(c.me);
+    c.bb.set_timer(Timer::Attach, 1000);
     Success
 }
 
@@ -167,7 +148,7 @@ pub fn reinforce(c: &mut Ctx) -> Status {
     if let Some(k) = called {
         let to = k.carrier;
         if dist2(pos(&w.players[to as usize]), here) > tiles(20) {
-            return press(c, to, RIDE_ASKED);
+            return press(c, to);
         }
         // Near enough already: he flies there.
         k.came.push(id);
@@ -190,14 +171,13 @@ pub fn reinforce(c: &mut Ctx) -> Status {
         .filter(|(d, _)| (nearest..=NOT_FURTHER).contains(d) && d + SAVES <= mine)
         .min();
     match best {
-        Some((_, to)) => press(c, to, RIDE),
+        Some((_, to)) => press(c, to),
         None => Failure,
     }
 }
 
-fn press(c: &mut Ctx, to: u16, ride: u32) -> Status {
+fn press(c: &mut Ctx, to: u16) -> Status {
     c.bb.wish.attach = Some(to);
-    c.bb.set_timer(Timer::Spare1, ride);
     // (Refused, by antiwarp say: not at once again.)
     c.bb.set_timer(Timer::Spare2, 50);
     Success
@@ -300,23 +280,19 @@ impl Calls {
         self.asked.clear();
     }
 
-    /// A person's line on team chat. Returns the riders to let go.
-    pub fn hear(&mut self, w: &World, sender: u16, bots: &[(u16, String)], text: &str) -> Vec<u16> {
+    /// A person's line on team chat. "Detach" ends his call.
+    pub fn hear(&mut self, w: &World, sender: u16, bots: &[(u16, String)], text: &str) {
         let team = w.players[sender as usize].frequency;
         let (only, to) = match asks(text, bots) {
-            None => return Vec::new(),
+            None => return,
             Some(Asked::Detach) => {
                 self.list.retain(|k| k.carrier != sender);
-                let on = w.turrets_of(sender);
-                return on
-                    .into_iter()
-                    .filter(|r| bots.iter().any(|b| b.0 == *r))
-                    .collect();
+                return;
             }
             Some(Asked::Attach { only, to }) => (only, to.unwrap_or(sender)),
         };
         if !flies(w, to) || bots.is_empty() {
-            return Vec::new();
+            return;
         }
         self.list.retain(|k| k.team != team);
         self.list.push(Call {
@@ -335,7 +311,7 @@ impl Calls {
         let free = |id: u16| ready(w, id) && !busy(w, id);
         let who = (bots.iter().filter(asked)).max_by_key(|b| (free(b.0), energy(w, b.0)));
         let Some(&(who, _)) = who else {
-            return Vec::new();
+            return;
         };
         let text = if limit == 0 {
             "Nobody can attach to that ship here."
@@ -347,7 +323,6 @@ impl Calls {
             "Low on energy, I'll come as soon as I'm full."
         };
         self.said.push((team, who, text.into()));
-        Vec::new()
     }
 }
 
