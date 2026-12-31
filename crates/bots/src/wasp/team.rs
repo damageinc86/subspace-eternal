@@ -42,6 +42,10 @@ pub struct Captain {
     pub jobs: BTreeMap<u16, Job>,
     /// The enemy who pushes or blocks and must go, soon.
     pub urgent: Option<u16>,
+    /// Nobody goes to push before this age of the round.
+    push_from: u32,
+    /// Whoever docks now is to block.
+    pub block: bool,
 }
 
 impl Captain {
@@ -54,6 +58,8 @@ impl Captain {
             rng: VieRng::new(seed),
             jobs: BTreeMap::new(),
             urgent: None,
+            push_from: 0,
+            block: false,
         }
     }
 
@@ -101,6 +107,9 @@ impl Captain {
         }
         self.seen = Some(age);
         let (f, e) = (self.team, 1 - self.team);
+        if fresh {
+            self.push_from = self.dice(1500);
+        }
         if fresh || age >= self.until {
             let plan = self.choose(v);
             if fresh || plan != self.plan {
@@ -162,6 +171,8 @@ impl Captain {
         let want = if blocked {
             // To block is to burn, unless a friend kills the pusher.
             v.way(e) > 0.85 || friend_at(v.docks[e as usize].at, 14.0)
+        } else if age < self.push_from {
+            false
         } else {
             let safe = !near_enemy(dock.at, 12.0);
             match self.plan {
@@ -170,6 +181,7 @@ impl Captain {
                 Plan::Cargo => safe && v.way(f) > 0.6 || v.way(e) > 0.7 || v.pods.is_empty(),
             }
         };
+        self.block = blocked && want;
         if dock.who.is_none() && want {
             // Who is on his way already goes on.
             let best = free

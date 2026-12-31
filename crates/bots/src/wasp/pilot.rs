@@ -67,6 +67,8 @@ pub struct Pilot {
     /// When he may strike at whom he sees.
     trigger: Option<(u16, u32)>,
     pressed: bool,
+    /// His team's.
+    plan: Plan,
 }
 
 /// Whether a ship of `radius` pixels can fly straight from `a` to `b` (tiles).
@@ -99,6 +101,7 @@ impl Pilot {
             sloppy: (0.0, 0),
             trigger: None,
             pressed: false,
+            plan: Plan::Cargo,
         }
     }
 
@@ -121,6 +124,7 @@ impl Pilot {
             (self.looked, self.goal, self.wary) = (None, Goal::None, None);
             return keys;
         };
+        self.plan = captain.plan;
         let now = world.tick;
         let role = v.role(id);
         if world.duty(id).is_some_and(|d| d.hold.is_some()) {
@@ -131,13 +135,21 @@ impl Pilot {
         let threats = self.threats(world, v, &me, role);
         self.look(world, v, captain, &me, role, cache);
 
+        if self.goal == Goal::Dock
+            && v.docks[1 - me.frequency as usize].who.is_some()
+            && !captain.block
+        {
+            // The others were quicker: to dock now is to burn.
+            let away = me.position - v.docks[me.frequency as usize].at;
+            self.goal = Goal::Guard(me.position + normalize(away) * 7.0);
+        }
         let radius = world.ships[p.kind.index()].radius_pixels();
         let mut st = Steering::default();
         let mut burn = false;
         let striking = role != Role::Worker
             && self.fight(world, v, &me, role, skill, &mut st, &mut burn, &mut keys);
         // (A queen has more to lose.)
-        let extra = if role == Role::Queen { 25 } else { 0 };
+        let extra = if role == Role::Queen { 30 } else { 0 };
         let flee = self.alarmed(now, !threats.is_empty(), skill, extra) && !keys.bullet;
         if flee {
             let to = self.way_out(world, &me, &threats, radius);
@@ -264,6 +276,14 @@ impl Pilot {
                 cost,
             });
         }
+        if role == Role::Worker && c.job(me.id) != Some(Job::Dock) {
+            // Who comes too near the dock is caught by it.
+            dangers.push(Danger {
+                at: v.docks[me.frequency as usize].at,
+                radius: 3.0,
+                cost: 10,
+            });
+        }
         if v.carrying(me.id) {
             // A pod in the enemy's bay counts for them.
             for (b, full) in v.ground.bays[e as usize].iter().zip(&v.filled[e as usize]) {
@@ -347,7 +367,7 @@ impl Pilot {
                 .map(|(_, p)| Goal::Pod(p))
         };
         match c.job(me.id) {
-            Some(Job::Dock) => Goal::Dock,
+            Some(Job::Dock) if c.block || v.docks[1 - f as usize].who.is_none() => Goal::Dock,
             Some(Job::Arm(u)) => {
                 let Some((i, side)) = v.station_with(f, u, me.position) else {
                     return bay().or_else(|| pod(true)).unwrap_or(Goal::None);
@@ -403,7 +423,7 @@ impl Pilot {
                 Role::Worker => 1.0,
                 Role::Warrior(_) => 1.4,
                 Role::Queen if c.plan == Plan::Fight => 2.2,
-                Role::Queen => 1.2,
+                Role::Queen => 0.5,
             };
             if v.carrying(p.id) && v.stock(e) >= 0.6 {
                 value *= 1.6;
@@ -417,6 +437,15 @@ impl Pilot {
             if let Some(q) = v.docks[f as usize].who {
                 if at(&world.players[q as usize]).distance(at(p)) < 16.0 && !held {
                     value *= if queen { 1.6 } else { 2.5 };
+                }
+            }
+            // Unless the plan is to fight she keeps near her own.
+            if queen && c.plan != Plan::Fight {
+                let lone = !world.players.iter().any(|q| {
+                    q.frequency == f && q.id != me.id && flying(q) && at(q).distance(at(p)) < 18.0
+                });
+                if lone {
+                    value *= 0.4;
                 }
             }
             // A queen has her lives to lose, a warrior only his weapon.
@@ -517,16 +546,42 @@ impl Pilot {
             Some(_) => 9.0,
         };
         // The nearest he can see, or the one he is after.
+        let guarded = |spot: Vector2f| {
+            role == Role::Queen
+                && world.players.iter().any(|p| {
+                    p.frequency == e
+                        && flying(p)
+                        && matches!(v.role(p.id), Role::Warrior(Upgrade::Mace | Upgrade::Sword))
+                        && at(p).distance(spot) < 6.5
+                        && world.duty(p.id).is_some_and(|d| d.ready_in < 25)
+                })
+        };
         let prey = world
             .players
             .iter()
             .filter(|p| p.frequency == e && flying(p))
             .filter(|p| !world.duty(p.id).is_some_and(|d| d.protected))
+            .filter(|p| {
+                // A queen doesn't fly into a weapon that waits for her.
+                if role != Role::Queen || v.role(p.id) == Role::Worker {
+                    return !guarded(at(p));
+                }
+                // (A mace or a sword is shorter than her dash.)
+                if matches!(v.role(p.id), Role::Warrior(Upgrade::Mace | Upgrade::Sword)) {
+                    return ready < 10 && at(p).distance(me.position) > 5.0;
+                }
+                let d = world.duty(p.id);
+                let away = d.is_some_and(|d| d.ready_in > 20 || d.hold.is_some());
+                let nose = orientation_to_heading(p.ship.direction() as u8);
+                away || nose.dot(normalize(me.position - at(p))) < 0.4
+            })
             .filter_map(|p| {
                 let d = at(p).distance(me.position);
                 let chosen = self.goal == Goal::Enemy(p.id);
-                let order = if chosen { d * 0.45 } else { d };
-                (d < range && sees(world, me.position, at(p))).then_some((order, p))
+                // Only a team that plans to kill the queen looks for her.
+                let queen = v.role(p.id) == Role::Queen && self.plan != Plan::Fight;
+                let order = d * if chosen { 0.45 } else { 1.0 } * if queen { 2.0 } else { 1.0 };
+                (d < range * if queen && !chosen { 0.6 } else { 1.0 } && sees(world, me.position, at(p))).then_some((order, p))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, p)| p);
@@ -584,7 +639,7 @@ impl Pilot {
             }
             Some(Upgrade::Laser) => {
                 let aim = there + moves * 0.04;
-                let dir = rotate(normalize(aim - me.position), self.sloppy.0 * 0.4);
+                let dir = rotate(normalize(aim - me.position), self.sloppy.0 * 0.7);
                 let hits = nose.dot(dir) > 0.0
                     && off_line(me.position + dir * d, me.position, nose) < hull;
                 if may && hits && !shielded {
@@ -662,13 +717,21 @@ impl Pilot {
                         || d.ready_in < 15 && far < 12.0 && ahead > 0.85
                         || far < 5.0,
                     true,
-                    3.0,
+                    3.5,
                 ),
                 Role::Warrior(Upgrade::Laser) => {
                     (d.ready_in < 20 && far < 40.0 && ahead > 0.9 && aside < 3.0, true, 2.5)
                 }
-                Role::Warrior(Upgrade::Mace) => (d.ready_in < 25 && far < 7.5, false, 6.5),
-                Role::Warrior(_) => (d.ready_in < 25 && far < 8.0 && ahead > 0.0, false, 7.0),
+                Role::Warrior(u) => {
+                    let swings = d.strike.is_some() || d.ready_in < 25;
+                    // How near he is in a moment.
+                    let soon = (there + speed * 0.4).distance(me.position + me.velocity * 0.4);
+                    let near = far.min(soon) < 7.5 && (u == Upgrade::Mace || ahead > 0.0);
+                    // Her dash comes first, while it reaches farther.
+                    let ready = world.duty(me.id).is_some_and(|d| d.ready_in < 5);
+                    let first = role == Role::Queen && ready && far > 5.5;
+                    (swings && near && !first, false, 8.5)
+                }
             };
             if !on || !sees(world, me.position, there) {
                 continue;

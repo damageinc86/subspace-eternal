@@ -14,7 +14,7 @@ fn main() {
     let log = args.iter().any(|a| a == "log");
     let all: Vec<_> = std::thread::scope(|s| {
         let play = |seed| {
-            move || zones::wasp_bots::play(5, skills, seed, 360_000, &mut |_, _, _| {})
+            move || zones::wasp_bots::play(5, skills, seed * 7919, 360_000, &mut |_, _, _| {})
         };
         let running: Vec<_> = (first..first + matches).map(|n| s.spawn(play(n))).collect();
         running.into_iter().map(|h| h.join().unwrap()).collect()
