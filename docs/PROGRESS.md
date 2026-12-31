@@ -2449,4 +2449,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   commits is there or was joined with King's.
 - Network version stays 21: this branch changes no messages yet. Part 2 raises it to 22.
 - New rule of the owner (`CLAUDE.md`): every mode records all its statistics in LAN and internet games. For Team versus: part 2.
-- Next: he tests the merged build. **Part 2 only after he says so.**
+- He tested the merged build (2026-12-31): "it works". Next: his squash-merge into `main`. **Part 2 only after he says so.**
