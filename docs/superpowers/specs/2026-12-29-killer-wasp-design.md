@@ -376,5 +376,5 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - The match's end is `kwbell.wav`, his own mix: a bell from the emulated chip on the original bell's tones, with echo, and the original bell under it at 25%.
   That and the chip's bell alone are kept in `docs/sound-ideas/`.
 - The nine other sounds are played by the same chip (he heard them and took all); each has the length and meaning of the one before it.
-- The freighter rumbles low while it is pushed, with faint creaks and scrapes of the track (owner): `kwrumble.wav`, a loop that swells and dies with the push
-  and is softer from afar.
+- The freighter rumbles while it is pushed (owner): `kwrumble.wav`, a loop that swells and dies with the push and is softer from afar. It is noise with the make-up
+  of the original's engine, a little deeper (the chip's version was "just a synth note"), with faint scrapes of steel on steel.

@@ -37,11 +37,8 @@ BLIP = ((0x02, 0x18, 0xF8, 0xF8, 0), (0x01, 0x00, 0xF8, 0xF8, 2), 0x04)
 class Player:
     """Notes on as many cards as they need, all together."""
 
-    def __init__(self, seconds, late=1.0):
-        """`late`: steps after a note's end in which it may be let go. With 1,
-        rounding can miss it, and it rings on until its voice is needed: heard
-        and liked so in four of the sounds, so it stays."""
-        self.seconds, self.notes, self.late = seconds, [], late
+    def __init__(self, seconds):
+        self.seconds, self.notes = seconds, []
 
     def note(self, at, long, instrument, hz, quiet=0):
         """`hz` and `quiet` (steps of 0.75 dB): numbers, or what they are `s`
@@ -83,7 +80,7 @@ class Player:
                 elif STEP - 1e-9 <= s < long:
                     c.pitch(w, hz(s))
                     c.quiet(w, int(max(0, quiet(s))))
-                elif long <= s < long + self.late * STEP:
+                elif long <= s < long + STEP:
                     c.off(w)
             to = int((k + 1) * STEP * RATE)
             for c in cards:
@@ -217,38 +214,53 @@ def forge():
 
 
 def rumble():
-    """The freighter pushed along its rails: a low, slow, uneven rumble, and now
-    and then the metal creaks and scrapes, faintly (owner). Its end runs into
-    its beginning."""
-    long, mix = 9.0, 0.8
-    p, metal = Player(long + mix + 0.1, 1.5), Player(long + mix + 0.1, 1.5)
-    hold = long + mix + 1
-    beat = lambda s, hz, k: 0.5 + 0.5 * math.sin(2 * math.pi * hz * s + k)
-    p.note(0, hold, HUM, 55, lambda s: 2 + 3 * beat(s, 1.5, 0))
-    p.note(0, hold, HUM, 55.5, lambda s: 4 + 3 * beat(s, 2.25, 1))
-    p.note(0, hold, BUZZ, 82.5, lambda s: 13 + 5 * beat(s, 1.75, 2))
-    p.note(0, hold, BUZZ, 110.25, lambda s: 17 + 5 * beat(s, 1.25, 4))
-    p.note(0, hold, AIR, lambda s: 24 + 5 * beat(s, 0.75, 0), lambda s: 15 + 7 * beat(s, 1.5, 3))
-    # Creaks stick and slip, each its own way: when, how long, from and to Hz.
-    for at, took, a, b, slips in ((1.1, 0.7, 210, 285, 17), (3.9, 0.45, 340, 262, 23), (5.2, 0.95, 176, 236, 13), (7.7, 0.55, 300, 338, 19)):
-        for ratio, q in ((1, 0), (2.76, 9)):
-            metal.note(at, took, BUZZ, lambda s, a=a, b=b, r=ratio, k=took: r * (a + (b - a) * s / k + 9 * math.sin(41 * s)),
-                       lambda s, q=q, k=took, n=slips: q + 14 * (n * s % 1) + swell(s, k / 2, k / 2, 18))
-    # And two long scrapes of a wheel's edge.
-    for at, took in ((2.4, 1.1), (6.3, 1.0)):
-        metal.note(at, took, AIR, lambda s: 620 + 90 * math.sin(5 * s), lambda s, k=took: 12 + swell(s, k / 2, k / 2, 26) + 5 * (9 * s % 1))
-    n, m = int(long * RATE), int(mix * RATE)
-    k = np.linspace(0, 1, m)
+    """The freighter pushed along its rails, the only one that isn't the chip's:
+    a roar like the original's engine (`thrust.wa2`), which is rolling noise and
+    no note at all, a little deeper; and now and then steel scrapes on steel,
+    faintly (owner). It is made as a ring, so its end runs into its beginning."""
+    n = 11 * RATE
+    rng = np.random.default_rng(11)
+    t, hz = np.arange(n) / RATE, np.fft.rfftfreq(n, 1 / RATE)
 
-    def around(x, low, high):
-        out = x[:n].copy()
-        out[:m] = x[:m] * np.sqrt(k) + x[n : n + m] * np.sqrt(1 - k)
-        # (Filtered as a ring, so that it stays one.)
-        f, hz = np.fft.rfft(out), np.fft.rfftfreq(n, 1 / RATE)
-        out = np.fft.irfft(f * (hz / low) ** 4 / (1 + (hz / low) ** 4) / (1 + (hz / high) ** 2), n)
-        return out / np.abs(out).max()
+    def noise(shape):
+        """Noise whose loudness at each frequency is `shape`."""
+        f = shape * np.exp(2j * np.pi * rng.uniform(size=len(shape)))
+        x = np.fft.irfft(f, n)
+        return x / np.sqrt((x**2).mean())
 
-    return around(p.play(), 45, 700) + 0.3 * around(metal.play(), 150, 2200), 0.8
+    with wave.open("assets/sounds/thrust.wa2") as w:
+        engine = (np.frombuffer(w.readframes(1 << 30), np.uint8).astype(float) - 128) / 128
+        rate = w.getframerate()
+    loud = np.abs(np.fft.rfft(engine * np.hanning(len(engine)))) ** 2
+    # Smoothed, or its few seconds would ring as notes.
+    loud = np.sqrt(np.convolve(loud, np.hanning(15) / np.hanning(15).sum(), "same"))
+    at = np.fft.rfftfreq(len(engine), 1 / rate) * 0.86
+    roar = noise(np.interp(hz, at, loud, right=0))
+    # It labours: never quite even. (Whole waves in the ring.)
+    heave = 1 + 0.16 * np.sin(2 * np.pi * 7 * t / 11) + 0.10 * np.sin(2 * np.pi * 17 * t / 11 + 1)
+    out = roar * heave
+    # What the wheels do to the rails: grit above it, very soft.
+    out += 0.05 * noise(np.exp(-(((hz - 420) / 260) ** 2))) * (1 + 0.6 * np.sin(2 * np.pi * 23 * t / 11))
+
+    scrapes = np.zeros(n)
+    for start, took, tune, slips in ((1.3, 1.1, 1.0, 31), (3.7, 0.6, 1.21, 44), (5.1, 1.5, 0.87, 26), (7.6, 0.5, 1.33, 52), (8.9, 1.2, 0.95, 35)):
+        m = int(took * RATE)
+        s = np.arange(m) / RATE
+        f = np.fft.rfftfreq(m, 1 / RATE)
+        x = np.zeros(m)
+        # Steel plates ring at tones that don't belong together, each a blurred
+        # band, not a note; and the rubbing itself hisses.
+        for tone, wide, gain in ((1180, 60, 0.7), (1730, 90, 1.0), (2610, 120, 0.9), (3440, 170, 0.6), (4720, 260, 0.4), (3300, 1500, 0.8)):
+            z = np.fft.irfft(np.fft.rfft(rng.normal(size=m)) * np.exp(-(((f - tone * tune) / wide) ** 2)), m)
+            x += gain * z / np.sqrt((z**2).mean())
+        # It catches and lets go, unevenly.
+        grab = np.interp(s, np.arange(0, took + 0.1, 1 / slips), rng.uniform(0.1, 1, len(np.arange(0, took + 0.1, 1 / slips))))
+        x *= grab**1.6 * np.sin(np.pi * s / took) ** 1.3
+        i = int(start * RATE)
+        scrapes[i : i + m] += x / np.abs(x).max()
+    # (As full as the original's: its peaks are rounded off.)
+    out = np.tanh(out / out.std() * 0.62)
+    return out + 0.12 * scrapes, 0.8
 
 
 ALL = {"kwrumble": rumble, "kwstart": start, "kwround": won, "kwsword": sword, "kwmace": mace, "kwdash": dash, "kwlaser": laser,
