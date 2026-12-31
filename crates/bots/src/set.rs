@@ -271,6 +271,7 @@ fn bot(name: &str, ship: ShipKind, freq: Freq, skill: Skill, behaviour: Behaviou
 /// The built-in Base Duel set's name (owner, 2026-12-16): its own entry in
 /// the Bot set editor and on Zone Admin's Base Duel bots page.
 pub const BASE_DUEL_SET: &str = "Base Duel bots";
+pub const KILLER_WASP_SET: &str = "Killer Wasp bots";
 pub const WARZONE_SET: &str = "Warzone Flagging (16)";
 
 pub fn builtin_sets() -> Vec<BotSet> {
@@ -383,6 +384,22 @@ pub fn builtin_sets() -> Vec<BotSet> {
                 names.into_iter().zip(ships).map(move |(name, ship)| {
                     bot(name, ship, Fixed(team), Normal, Behaviour::WarzoneFlagging)
                 })
+            })
+            .collect(),
+        },
+        // Killer Wasp 5 v 5 (owner, 2026-12-30). Their roles, and so their
+        // ships, are the match's business.
+        BotSet {
+            name: KILLER_WASP_SET.into(),
+            bots: [
+                (0u16, ["Amber", "Rust", "Copper", "Saffron", "Cinder"]),
+                (1, ["Azure", "Cobalt", "Frost", "Indigo", "Tide"]),
+            ]
+            .into_iter()
+            .flat_map(|(team, names)| {
+                names
+                    .into_iter()
+                    .map(move |n| bot(n, Spider, Fixed(team), Normal, Behaviour::KillerWasp))
             })
             .collect(),
         },

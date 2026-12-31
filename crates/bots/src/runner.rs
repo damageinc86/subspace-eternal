@@ -32,6 +32,7 @@ pub struct Runner {
     /// Base Duel bots given their attach bounty this life (by id).
     prized: Vec<bool>,
     warzone: Option<crate::warzone_live::Live>,
+    wasp: Option<crate::wasp::Live>,
     pub warzone_chat: Vec<(u16, u16, String)>,
     /// When each bot last said that it has a flag.
     flag_said: std::collections::BTreeMap<u16, u32>,
@@ -51,6 +52,7 @@ impl Runner {
             events: Vec::new(),
             prized: Vec::new(),
             warzone: None,
+            wasp: None,
             warzone_chat: Vec::new(),
             flag_said: Default::default(),
         }
@@ -82,6 +84,9 @@ impl Runner {
             self.events.push(format!("{name} leaves"));
         }
         if let Some(live) = &mut self.warzone {
+            live.forget(id);
+        }
+        if let Some(live) = &mut self.wasp {
             live.forget(id);
         }
         world.remove_player(id);
@@ -296,6 +301,24 @@ impl Runner {
         self.cache.duel = view;
     }
 
+    /// The Killer Wasp match as bots see it this tick (`None`: another mode).
+    pub fn set_wasp(&mut self, view: Option<crate::wasp::View>) {
+        match view {
+            Some(v) => {
+                let seed = self.seed;
+                let live = self
+                    .wasp
+                    .get_or_insert_with(|| crate::wasp::Live::new(seed));
+                live.view = v;
+            }
+            None => self.wasp = None,
+        }
+    }
+
+    pub fn wasp(&self) -> Option<&crate::wasp::Live> {
+        self.wasp.as_ref()
+    }
+
     /// Enable objective-driven bots only for an explicit Warzone arena.
     pub fn set_warzone(&mut self, enabled: bool) {
         if enabled {
@@ -401,6 +424,15 @@ impl Runner {
                 self.cache.picture.corridors = live.corridors();
             }
         }
+        let wasps: Vec<u16> = (0..self.brains.len() as u16)
+            .filter(|&id| {
+                self.brain(id)
+                    .is_some_and(|b| b.behaviour == Some(Behaviour::KillerWasp))
+            })
+            .collect();
+        if let (Some(live), false) = (&mut self.wasp, wasps.is_empty()) {
+            self.events.append(&mut live.refresh(world, &wasps));
+        }
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
                 let _timer = crate::perf::BotTimer::new(id as u16);
@@ -408,6 +440,14 @@ impl Runner {
                     .warzone
                     .as_mut()
                     .and_then(|live| live.effective_role(world, id as u16));
+                if b.behaviour == Some(Behaviour::KillerWasp) {
+                    // (Without a match he waits.)
+                    let keys = self.wasp.as_mut().map_or(Input::NONE, |live| {
+                        live.keys(world, id as u16, b.skill, &mut self.cache)
+                    });
+                    out.push((id as u16, keys));
+                    continue;
+                }
                 let input =
                     if self.warzone.is_some() && b.behaviour == Some(Behaviour::WarzoneFlagging) {
                         b.warzone_situation = self

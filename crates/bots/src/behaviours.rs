@@ -29,10 +29,12 @@ pub enum Behaviour {
     /// Base Duel team rusher.
     BaseDuelRusher,
     WarzoneFlagging,
+    /// Killer Wasp: whatever role he has (owner, 2026-12-30).
+    KillerWasp,
 }
 
 impl Behaviour {
-    pub const ALL: [Behaviour; 12] = [
+    pub const ALL: [Behaviour; 13] = [
         Behaviour::PubFighter,
         Behaviour::Duelist,
         Behaviour::Turret,
@@ -45,6 +47,7 @@ impl Behaviour {
         Behaviour::BaseDuelAnchor,
         Behaviour::BaseDuelRusher,
         Behaviour::WarzoneFlagging,
+        Behaviour::KillerWasp,
     ];
 
     pub fn name(self) -> &'static str {
@@ -61,6 +64,7 @@ impl Behaviour {
             Behaviour::BaseDuelAnchor => "Base Duel anchor",
             Behaviour::BaseDuelRusher => "Base Duel rusher",
             Behaviour::WarzoneFlagging => "Warzone Flagging",
+            Behaviour::KillerWasp => "Killer Wasp",
         }
     }
 
@@ -80,6 +84,7 @@ impl Behaviour {
             "base duel anchor" | "bd anchor" | "bdanchor" => Some(Behaviour::BaseDuelAnchor),
             "base duel rusher" | "bd rusher" | "bdrusher" => Some(Behaviour::BaseDuelRusher),
             "warzone flagging" | "warzone" => Some(Behaviour::WarzoneFlagging),
+            "killer wasp" | "killerwasp" | "wasp" => Some(Behaviour::KillerWasp),
             _ => None,
         }
     }
@@ -117,6 +122,9 @@ impl Behaviour {
             }
             Behaviour::WarzoneFlagging => {
                 "Warzone Flagging: collects, deposits and defends flags with its team."
+            }
+            Behaviour::KillerWasp => {
+                "Killer Wasp: queen, hauler, pusher or fighter, as its team needs it. Only in the Killer Wasp mode."
             }
             Behaviour::BaseDuelRusher => {
                 "Base Duel rusher: pushes through the base toward the enemy tile and touches it to win the round."
@@ -197,7 +205,9 @@ impl Behaviour {
     /// runs zero's trees).
     pub fn tree(self) -> Node {
         match self {
-            Behaviour::PubFighter | Behaviour::WarzoneFlagging => pub_fighter(),
+            Behaviour::PubFighter | Behaviour::WarzoneFlagging | Behaviour::KillerWasp => {
+                pub_fighter()
+            },
             Behaviour::Duelist => duelist(),
             Behaviour::Turret => turret(),
             Behaviour::BaseSpider => crate::basing::spider(),

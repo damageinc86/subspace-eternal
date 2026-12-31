@@ -292,6 +292,15 @@ impl Wasp {
         }
     }
 
+    /// Where each team's ship is when it is docked.
+    pub fn docks(&self) -> Option<[(i64, i64); 2]> {
+        let l = self.layout.as_ref()?;
+        Some([0, 1].map(|f| {
+            let h = self.freighter.dock_place(&l.track, f);
+            (h.x, h.y)
+        }))
+    }
+
     /// The round's running time.
     pub fn round_clock(&self) -> Option<String> {
         match self.phase {
@@ -480,6 +489,10 @@ impl Wasp {
             let s = &self.seats[f as usize];
             s[0].is_some() || bots(f) > 0 || s.iter().flatten().count() < 2
         });
+        // (Only bots: nobody to wait for.)
+        if people.is_empty() && bots(0) + bots(1) > 0 {
+            return true;
+        }
         !people.is_empty() && queens && (full || people.iter().all(|&id| self.seated(id)))
     }
 
