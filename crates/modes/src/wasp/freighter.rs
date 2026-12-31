@@ -60,7 +60,7 @@ pub struct Freighter {
     /// Whom the docks leave alone, and for how many ticks.
     refuses: Vec<(u16, u32)>,
     /// What is left of the last tick's way, in 1/`push ticks` units.
-    rest: i64,
+    pub(super) rest: i64,
 }
 
 impl Freighter {
@@ -183,6 +183,30 @@ impl Freighter {
         out
     }
 
+    /// A computer that only watches: it goes on until the host says more.
+    pub fn watch(&mut self, t: &Track, gear: &[Gear], push_time: u32) {
+        match &mut self.state {
+            State::Pushed(f) => {
+                let f = *f;
+                self.push(t, f, gear, push_time, &mut Vec::new());
+            }
+            State::Blocked {
+                pusher,
+                ticks,
+                heat,
+            } => {
+                let fast = self.dock[*pusher as usize]
+                    .and_then(|p| gear.get(p as usize))
+                    .is_some_and(|g| g.speed);
+                let long = if fast { BURN_SPEED } else { BURN };
+                *ticks = (*ticks + 1).min(long);
+                *heat = *ticks * 1000 / long;
+            }
+            State::Cooling { left, .. } => *left = (*left - 1).max(1),
+            State::Empty => {}
+        }
+    }
+
     fn decide(
         &mut self,
         world: &mut World,
@@ -229,7 +253,9 @@ impl Freighter {
                     let long = if fast { BURN_SPEED } else { BURN };
                     if ticks + 1 >= long {
                         self.dock[1 - pusher as usize] = None;
-                        world.kill(id as usize, id);
+                        // (Somebody else's computer needs a moment for it.)
+                        self.refuses.push((id, REFUSE));
+                        world.doom(id);
                         out.push(FreighterNews::Burnt(id));
                         State::Pushed(pusher)
                     } else {

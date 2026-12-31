@@ -10,6 +10,7 @@
 //! or jumps when it is 4 tiles off or just appeared (nullspace,
 //! `PlayerManager::OnPositionPacket`).
 
+use crate::duty::StrikeKind;
 use crate::flaggame::FlagState;
 use crate::map::Brick;
 use crate::settings::ShipKind;
@@ -124,6 +125,43 @@ pub enum Sent {
         player: u16,
         reset: bool,
     },
+    /// A ship flown here attacks (Killer Wasp).
+    Strike(ToldStrike),
+    /// The shield of a ship flown here stopped `by`'s attack; `left` more.
+    Shield {
+        player: u16,
+        by: u16,
+        left: u8,
+    },
+    /// Member: a key for the game mode went down, while it has our ship in hand.
+    Press(Key),
+    /// Host: a remote ship is to blow up (a game mode's doing).
+    Doom {
+        player: u16,
+    },
+}
+
+/// Keys a game mode hears of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Fire,
+    Left,
+    Right,
+}
+
+/// An attack as it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToldStrike {
+    pub player: u16,
+    pub kind: StrikeKind,
+    /// Whole pixels.
+    pub x: i64,
+    pub y: i64,
+    pub direction: u8,
+    /// Ticks until his next one.
+    pub ready_in: u32,
+    /// The world tick it began on.
+    pub tick: u32,
 }
 
 /// A ship as its own computer reported it.
@@ -193,7 +231,12 @@ impl World {
         entries: u8,
     ) {
         let p = self.players[id as usize];
-        if p.kind != kind || p.entries != entries {
+        // (A mode that has the ships in hand changes them where they are.)
+        if self.duty(id).is_some() && !p.spectating && !spectating {
+            if p.kind != kind {
+                self.refit(id, kind);
+            }
+        } else if p.kind != kind || p.entries != entries {
             self.change_ship(id, kind);
         }
         if p.spectating != spectating {

@@ -2,10 +2,12 @@
 //! computers ([`super::session`]) and the beacon ([`super::host`]).
 
 use modes::turf::View;
+use modes::wasp::stats as wasp;
 use net::msg::{self, FlagNews, Position, Round, Said};
+use sim::duty::StrikeKind;
 use sim::flaggame::FlagState;
 use sim::player::{Player, Score};
-use sim::remote::{Items, RemoteState, Shot};
+use sim::remote::{Items, RemoteState, Shot, ToldStrike};
 use sim::settings::ShipKind;
 use sim::weapon::{BombWeapon, BulletWeapon, WeaponKind};
 use sim::world::Event;
@@ -79,6 +81,11 @@ impl Teller {
     /// The next position is an arrival again (another ship, a death).
     pub fn again(&mut self) {
         self.last = None;
+    }
+
+    /// Its position is due now, however new the last one is.
+    pub fn soon(&mut self) {
+        self.last = self.last.map(|t| t.wrapping_sub(1000));
     }
 
     /// The ship's position at `time`, when it is due. An arrival (`flash`)
@@ -304,6 +311,82 @@ pub fn sim_shot(player: u16, s: &msg::Shot) -> Option<Shot> {
         harmless: s.harmless,
         tick: 0,
     })
+}
+
+/// An attack from this computer, on the server's clock.
+pub fn strike(s: &ToldStrike, tick: u32, now: u32) -> msg::Strike {
+    msg::Strike {
+        time: now.wrapping_sub(tick.wrapping_sub(s.tick)),
+        kind: s.kind as u8,
+        x: small(s.x),
+        y: small(s.y),
+        direction: s.direction,
+        ready_in: s.ready_in.min(u16::MAX.into()) as u16,
+    }
+}
+
+/// The same for player `player` of this world.
+pub fn sim_strike(player: u16, s: &msg::Strike) -> ToldStrike {
+    ToldStrike {
+        player,
+        kind: match s.kind {
+            0 => StrikeKind::Dash,
+            1 => StrikeKind::Mace,
+            2 => StrikeKind::Sword,
+            _ => StrikeKind::Laser,
+        },
+        x: s.x.into(),
+        y: s.y.into(),
+        direction: s.direction,
+        ready_in: s.ready_in.into(),
+        tick: 0,
+    }
+}
+
+/// Killer Wasp's numbers travel as Base Duel's do.
+pub fn wasp_stats(t: &wasp::Table) -> msg::Stats {
+    let line = |l: &wasp::Line| {
+        let mut counts = [0; 12];
+        counts[..11].copy_from_slice(&l.counts());
+        msg::StatLine {
+            id: l.id,
+            name: l.name.clone(),
+            team: l.team,
+            counts,
+            left_arena: l.left,
+            ..Default::default()
+        }
+    };
+    msg::Stats {
+        ticks: t.ticks,
+        winner: t.winner,
+        lines: t.lines.iter().map(line).collect(),
+    }
+}
+
+pub fn wasp_table(s: msg::Stats) -> wasp::Table {
+    wasp::Table {
+        ticks: s.ticks.min(1 << 24),
+        winner: s.winner.filter(|w| *w < 2),
+        lines: (s.lines.into_iter())
+            .filter(|l| l.team < 2)
+            .map(|l| {
+                let mut n = [0; 11];
+                for (n, c) in n.iter_mut().zip(l.counts) {
+                    *n = c.min(1 << 24);
+                }
+                let mut line = wasp::Line {
+                    id: l.id,
+                    name: l.name,
+                    team: l.team,
+                    left: l.left_arena,
+                    ..Default::default()
+                };
+                line.set_counts(n);
+                line
+            })
+            .collect(),
+    }
 }
 
 pub fn flag(f: &FlagState) -> msg::Flag {

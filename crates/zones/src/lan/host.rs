@@ -34,6 +34,8 @@ struct Person {
     rides: Option<u16>,
     /// The arena's tick when he last laid a brick.
     brick: Option<u32>,
+    /// When he last attacked (Killer Wasp), and ticks until he may again.
+    strike: (u32, u32),
     /// Orders to go to a tile sent to him, and those he obeyed.
     warps: u8,
     obeyed: u8,
@@ -101,6 +103,8 @@ pub struct Host {
     round: Option<View>,
     /// Base Duel's match, without its clock.
     duel: Option<Show>,
+    /// Killer Wasp as last told, without its clocks; and when.
+    wasp: (Vec<u8>, u32),
     /// To the host: the bots, and a note about them.
     lineup: Option<(Lineup, Option<String>)>,
     log: Vec<String>,
@@ -128,6 +132,7 @@ impl Host {
             doors: None,
             round: None,
             duel: None,
+            wasp: Default::default(),
             lineup: None,
             log: Vec::new(),
             recorder: Recorder::new(version),
@@ -425,8 +430,18 @@ impl Host {
                     let m = ToClient::Warp { to: None, reset };
                     self.say(To::One(player), true, m);
                 }
+                Sent::Strike(s) => {
+                    let (id, strike) = (s.player, wire::strike(&s, tick, now));
+                    self.all(ToClient::Strike { id, strike });
+                }
+                Sent::Shield { player, by, left } => {
+                    let id = player;
+                    self.all(ToClient::Shield { id, by, left });
+                }
+                Sent::Doom { player } => self.say(To::One(player), true, ToClient::Doom),
                 // Only players' computers say these.
-                Sent::Picked { .. }
+                Sent::Press(_)
+                | Sent::Picked { .. }
                 | Sent::Brick { .. }
                 | Sent::DropRider { .. }
                 | Sent::Hurt { .. } => {}
@@ -549,6 +564,7 @@ impl Host {
             }
         }
         self.tell_duel();
+        self.tell_wasp();
         for o in std::mem::take(&mut self.game.mode_out) {
             self.all(ToClient::Says(wire::said(&o)));
         }
@@ -587,7 +603,47 @@ impl Host {
         }
     }
 
+    /// Killer Wasp: its state when something happened, and every second of a
+    /// round; the numbers every other second, and when a round ends.
+    fn tell_wasp(&mut self) {
+        let Some(w) = self.game.mode.wasp_mut() else {
+            return;
+        };
+        let world = &self.game.world;
+        let still = w.told(world, true);
+        let playing = w.playing();
+        let old = world.tick.wrapping_sub(self.wasp.1) >= 100;
+        if still == self.wasp.0 && !(old && playing) {
+            return;
+        }
+        // (A phase begins: the numbers of what is over.)
+        let turned = still.get(1) != self.wasp.0.get(1);
+        self.wasp = (still, world.tick);
+        w.stats.sum();
+        let all = w.told(world, false);
+        self.all(ToClient::ModeState(all));
+        if turned || playing && world_second(self.now) {
+            for which in 0..3 {
+                if turned || which == 1 {
+                    let m = self.stats(which);
+                    self.all(m);
+                }
+            }
+        }
+    }
+
     fn stats(&self, which: u8) -> ToClient {
+        if let Some(w) = self.game.mode.wasp() {
+            let table = match which {
+                0 => w.stats.last_match.as_ref(),
+                1 => w.stats.this_match.as_ref(),
+                _ => w.stats.last_round.as_ref(),
+            };
+            return ToClient::Stats {
+                which,
+                stats: table.map(wire::wasp_stats),
+            };
+        }
         let table = self.game.mode.stats().and_then(|r| match which {
             0 => r.last_match.as_ref(),
             1 => r.this_match.as_ref(),
@@ -652,6 +708,18 @@ impl Host {
 }
 
 /// Greens as messages, not too many in one.
+/// Every other second.
+fn world_second(now: u32) -> bool {
+    now / 100 % 2 == 0
+}
+
+fn strike_time(m: &ToServer) -> u32 {
+    match m {
+        ToServer::Strike(s) => s.time,
+        _ => 0,
+    }
+}
+
 fn greens(list: &[Known], tick: u32, now: u32) -> Vec<ToClient> {
     let green = |&(x, y, prize, goes): &Known| net::msg::Green {
         x: x as i32,
@@ -688,6 +756,7 @@ impl Arena for Host {
             host,
             rides: None,
             brick: None,
+            strike: (0, 0),
             warps: 0,
             obeyed: 0,
             order: 0,
@@ -743,6 +812,10 @@ impl Arena for Host {
     }
 
     fn position_range(&self) -> i64 {
+        // (Everybody sees the whole board, and there are few.)
+        if self.game.mode.wasp().is_some() {
+            return 1024 * 16;
+        }
         let n = self.game.cfg.number("Net", "PositionExtraPixels");
         n.unwrap_or(8000).clamp(0, 30_000)
     }
@@ -885,6 +958,10 @@ impl Arena for Host {
             all.push(ToClient::Match(wire::duel(&s)));
             all.extend((0..3).map(|which| self.stats(which)));
         }
+        if let Some(w) = self.game.mode.wasp() {
+            all.push(ToClient::ModeState(w.told(&self.game.world, false)));
+            all.extend((0..3).map(|which| self.stats(which)));
+        }
         all
     }
 
@@ -929,6 +1006,53 @@ impl Arena for Host {
                     wire::is_mine(&shot),
                     ToClient::Shot { id, shot },
                 );
+            }
+            ToServer::Strike(s) => {
+                let s = wire::sim_strike(id, s);
+                let may = (self.game.mode.wasp()).is_some_and(|g| g.may_strike(id, s.kind));
+                let me = self.people.iter_mut().find(|p| p.id == id);
+                let (Some(me), true) = (me, may && up) else {
+                    return false;
+                };
+                // Not much faster than his own computer lets him.
+                let soon = w.tick.wrapping_sub(me.strike.0) + 15 < me.strike.1;
+                if soon {
+                    return false;
+                }
+                me.strike = (w.tick, s.ready_in.min(400));
+                let age = wire::age(now, strike_time(m));
+                w.outside(|w| w.strike_remote(&s, age));
+                if let ToServer::Strike(strike) = m {
+                    let strike = *strike;
+                    self.say(To::Others(id), true, ToClient::Strike { id, strike });
+                }
+            }
+            ToServer::Shield { by, left } => {
+                let has = w.duty(id).map_or(0, |d| d.shield);
+                if *left >= has || (w.players.get(*by as usize)).is_none_or(|p| p.left) {
+                    return false;
+                }
+                let (by, left) = (*by, *left);
+                w.outside(|w| w.shield_remote(id, by, left));
+                self.say(To::Others(id), true, ToClient::Shield { id, by, left });
+            }
+            ToServer::Press(k) => {
+                if !up || self.game.mode.wasp().is_none() {
+                    return false;
+                }
+                let key = *k;
+                w.outside(|w| {
+                    w.events.push(match key {
+                        0 => sim::world::Event::Trigger {
+                            player: id,
+                            pressed: true,
+                        },
+                        k => sim::world::Event::Steer {
+                            player: id,
+                            right: k == 2,
+                        },
+                    })
+                });
             }
             ToServer::Died(d) => {
                 if w.players[id as usize].is_dead() {

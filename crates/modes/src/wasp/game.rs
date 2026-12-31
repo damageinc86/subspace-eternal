@@ -30,7 +30,7 @@ const POD_OPENS: u32 = 60;
 const POD_EARLY: u32 = 300;
 const POD_EARLY_NEXT: u32 = 200;
 /// The longest a ship is safe at home after coming back.
-const SAFE: u32 = 500;
+pub(super) const SAFE: u32 = 500;
 
 pub const TEAMS: [&str; 2] = ["Orange", "Blue"];
 
@@ -60,7 +60,7 @@ pub enum Role {
 }
 
 impl Role {
-    fn kind(self) -> ShipKind {
+    pub(super) fn kind(self) -> ShipKind {
         match self {
             Role::Worker => WORKER,
             Role::Queen => QUEEN,
@@ -146,42 +146,49 @@ pub struct View {
 
 #[derive(Clone, Debug)]
 pub struct Wasp {
-    rules: WaspRules,
+    pub(super) rules: WaspRules,
     /// `None`: the map lacks something.
-    layout: Option<Layout>,
+    pub(super) layout: Option<Layout>,
     /// Where each team's ships come back.
-    homes: [Vec<(i64, i64)>; 2],
-    phase: Phase,
-    lives: [u32; 2],
-    rounds: [u32; 2],
-    cargo: Cargo,
-    stations: Stations,
-    freighter: Freighter,
+    pub(super) homes: [Vec<(i64, i64)>; 2],
+    pub(super) phase: Phase,
+    pub(super) lives: [u32; 2],
+    pub(super) rounds: [u32; 2],
+    pub(super) cargo: Cargo,
+    pub(super) stations: Stations,
+    pub(super) freighter: Freighter,
     /// By player id.
-    roles: Vec<Role>,
-    gear: Vec<Gear>,
-    teams: Vec<Option<u16>>,
-    safe: Vec<u32>,
+    pub(super) roles: Vec<Role>,
+    pub(super) gear: Vec<Gear>,
+    pub(super) teams: Vec<Option<u16>>,
+    pub(super) safe: Vec<u32>,
     /// Whose death is counted already.
-    dead: Vec<bool>,
-    queen: [Option<u16>; 2],
-    seats: [Vec<Option<u16>>; 2],
+    pub(super) dead: Vec<bool>,
+    pub(super) queen: [Option<u16>; 2],
+    pub(super) seats: [Vec<Option<u16>>; 2],
     /// Each queen's pods, by number.
-    nests: [Vec<NestState>; 2],
+    pub(super) nests: [Vec<NestState>; 2],
     /// The cargo as every round begins with it.
-    laid_out: Cargo,
+    pub(super) laid_out: Cargo,
     /// By player: the queen's dashes in a row, and ticks since the last.
-    dashes: Vec<(u32, u32)>,
+    pub(super) dashes: Vec<(u32, u32)>,
     /// Ticks without anybody on either team.
-    empty: u32,
+    pub(super) empty: u32,
     /// Which players are bots: nobody waits for them to pick.
     pub bots: Vec<u16>,
     /// The enemy to practise on (`.kw enemy`).
-    dummy: Option<u16>,
+    pub(super) dummy: Option<u16>,
     /// Where he is to appear.
-    put_dummy: Option<(i64, i64)>,
+    pub(super) put_dummy: Option<(i64, i64)>,
     /// What the session log should say.
-    log: Vec<String>,
+    pub(super) log: Vec<String>,
+    /// How many shields each player got from a station, for his own computer.
+    pub(super) given: Vec<u8>,
+    /// A player's own computer: what holds his ship, and how many shields it
+    /// knows of ([`Wasp::watch`]).
+    pub(super) own: super::net::Own,
+    /// What everybody did.
+    pub stats: super::stats::Recorder,
 }
 
 fn say(text: impl Into<String>) -> Out {
@@ -276,6 +283,9 @@ impl Wasp {
             dummy: None,
             put_dummy: None,
             log: Vec::new(),
+            given: Vec::new(),
+            own: Default::default(),
+            stats: Default::default(),
         };
         if let Some(l) = &w.layout {
             w.laid_out = Cargo::new(l, &w.rules, map);
@@ -382,7 +392,7 @@ impl Wasp {
     }
 
     /// The tile player `id` comes back on for team `f`: a queen in her pod.
-    fn home(&self, id: u16, f: u16) -> Option<(i64, i64)> {
+    pub(super) fn home(&self, id: u16, f: u16) -> Option<(i64, i64)> {
         if self.roles.get(id as usize) == Some(&Role::Queen) {
             if let Some(seat) = self.nest_seat(f) {
                 return Some(seat);
@@ -405,7 +415,7 @@ impl Wasp {
     }
 
     /// What the pods do on this tick.
-    fn hatch(&mut self, world: &mut World) {
+    pub(super) fn hatch(&mut self, world: &mut World) {
         for f in 0..2u16 {
             let i = f as usize;
             let (Some(now), Some(l)) = (self.nest(f), &self.layout) else {
@@ -471,6 +481,39 @@ impl Wasp {
                     }
                 }
             }
+        }
+    }
+
+    /// Player `id` gets a shield, as from a station.
+    pub fn give_shield(&mut self, world: &mut World, id: u16) {
+        let i = id as usize;
+        upgrade(world, id, Upgrade::Shield, &mut self.gear[i]);
+        self.given[i] = self.given[i].wrapping_add(1);
+    }
+
+    /// Whether a round is on.
+    pub fn playing(&self) -> bool {
+        matches!(self.phase, Phase::Playing(_))
+    }
+
+    /// Rounds won so far.
+    pub fn score(&self) -> [u32; 2] {
+        self.rounds
+    }
+
+    /// Player `id` did something for his line in the stats.
+    fn did(
+        &mut self,
+        id: u16,
+        name: &dyn Fn(u16) -> String,
+        what: impl FnOnce(&mut super::stats::Line),
+    ) {
+        // (The one to practise with doesn't count.)
+        if self.dummy == Some(id) {
+            return;
+        }
+        if let Some(Some(team)) = self.teams.get(id as usize).copied() {
+            what(self.stats.round.line(id, team, name));
         }
     }
 
@@ -547,6 +590,7 @@ impl Wasp {
         let size = self.rules.team_size as usize;
         self.seats = [vec![None; size], vec![None; size]];
         self.phase = Phase::Choosing(CHOOSE);
+        self.stats.match_begins();
         self.log.push(format!("match started by {}", name(player)));
         vec![say(format!(
             "{} started a Killer Wasp match: first to {} rounds. Click your role.",
@@ -884,6 +928,7 @@ impl Wasp {
         let n = world.players.len();
         self.roles.resize(n, Role::Worker);
         self.gear.resize(n, Gear::default());
+        self.given.resize(n, 0);
         self.teams.resize(n, None);
         self.safe.resize(n, 0);
         self.dead.resize(n, false);
@@ -916,6 +961,7 @@ impl Wasp {
                     }
                 }
                 self.unseat(id);
+                self.stats.gone(id, f);
                 if let (Some(f), true) = (f, new && on && alive(world, id)) {
                     let homes = &self.homes[f as usize];
                     if let Some(&(x, y)) = homes.get(self.spot(id) % homes.len().max(1)) {
@@ -1083,6 +1129,7 @@ impl Wasp {
 
     fn start_round(&mut self, world: &mut World, out: &mut Vec<Out>) {
         self.phase = Phase::Playing(0);
+        self.stats.round_begins();
         self.safe.fill(0);
         world.set_doors(0);
         for id in 0..world.players.len() as u16 {
@@ -1129,6 +1176,28 @@ impl Wasp {
 
     fn play(&mut self, world: &mut World, name: &dyn Fn(u16) -> String, out: &mut Vec<Out>) {
         let Some(l) = self.layout.clone() else { return };
+        self.stats.round.ticks += 1;
+        for id in 0..world.players.len() as u16 {
+            self.did(id, name, |l| l.ticks += 1);
+        }
+        if let super::freighter::State::Pushed(f) = self.freighter.state {
+            if let Some(id) = self.freighter.dock[f as usize] {
+                self.did(id, name, |l| l.pushed += 1);
+            }
+        }
+        for e in &world.events {
+            if let Event::Killed { player, killer } = *e {
+                let team = |id: u16| self.teams.get(id as usize).copied().flatten();
+                let queen = self.queen.contains(&Some(player));
+                if team(player).is_some() && team(killer).is_some() && team(player) != team(killer)
+                {
+                    self.did(killer, name, |l| {
+                        l.kills += 1;
+                        l.queens += u32::from(queen);
+                    });
+                }
+            }
+        }
         for id in 0..world.players.len() as u16 {
             let dead = world.players[id as usize].is_dead();
             if dead && !self.dead[id as usize] {
@@ -1136,6 +1205,11 @@ impl Wasp {
             }
             // Out of her pod she comes nose down.
             let back = std::mem::replace(&mut self.dead[id as usize], dead) && !dead;
+            if back && world.players[id as usize].remote.is_some() {
+                if let Some(d) = world.duty_mut(id) {
+                    d.protected = true;
+                }
+            }
             if back && self.roles[id as usize] == Role::Queen {
                 let f = world.players[id as usize].frequency;
                 if f < 2 && self.nest(f).is_some() {
@@ -1170,11 +1244,22 @@ impl Wasp {
         {
             self.log.push(format!("station {n:?}"));
             match n {
+                StationNews::Claimed { by, .. } => self.did(by, name, |l| l.claims += 1),
+                StationNews::Upgraded { player, .. } => {
+                    self.did(player, name, |l| l.upgrades += 1);
+                }
+                _ => {}
+            }
+            match n {
                 StationNews::Claimed { team, .. } => out.push(say(format!(
                     "{}'s queen claimed a station.",
                     TEAMS[team as usize]
                 ))),
                 StationNews::Upgraded { player, upgrade } => {
+                    if upgrade == Upgrade::Shield {
+                        let n = &mut self.given[player as usize];
+                        *n = n.wrapping_add(1);
+                    }
                     if upgrade.is_weapon() {
                         self.roles[player as usize] = Role::Warrior(upgrade);
                     }
@@ -1192,6 +1277,17 @@ impl Wasp {
         }
         for n in self.cargo.tick(world, &l) {
             self.log.push(format!("cargo {n:?}"));
+            if let CargoNews::Delivered { player, team, .. }
+            | CargoNews::ThrownIn { player, team, .. } = n
+            {
+                let own = self.teams.get(player as usize) == Some(&Some(team));
+                let thrown = matches!(n, CargoNews::ThrownIn { .. });
+                self.did(player, name, |l| match (own, thrown) {
+                    (false, _) => l.gifts += 1,
+                    (true, true) => l.thrown += 1,
+                    (true, false) => l.delivered += 1,
+                });
+            }
             let f = match n {
                 CargoNews::Delivered { player, team, .. }
                 | CargoNews::ThrownIn { player, team, .. } => {
@@ -1226,6 +1322,9 @@ impl Wasp {
             .tick(world, &l.track, &self.gear, self.rules.push_time);
         for n in news {
             self.log.push(format!("freighter {n:?}"));
+            if let FreighterNews::Blocked(id) = n {
+                self.did(id, name, |l| l.blocks += 1);
+            }
             let side = |id: u16| TEAMS[(world.players[id as usize].frequency % 2) as usize];
             match n {
                 FreighterNews::Blocked(id) => out.push(call(
@@ -1291,6 +1390,7 @@ impl Wasp {
         let i = id as usize;
         let role = self.roles.get(i).copied().unwrap_or_default();
         self.log.push(format!("{} ({role:?}) died", name(id)));
+        self.did(id, name, |l| l.deaths += 1);
         self.gear[i] = Gear::default();
         let Some(f) = self.teams[i] else { return };
         if role == Role::Queen {
@@ -1310,11 +1410,12 @@ impl Wasp {
     }
 
     /// The fire key of player `id` is down.
-    fn attack(&mut self, world: &mut World, id: u16) {
+    pub(super) fn attack(&mut self, world: &mut World, id: u16) {
         let i = id as usize;
         let fast = self.gear[i].speed;
         let pick = |slow: u32, quick: u32| if fast { quick } else { slow };
-        if self.teams[i].is_none() {
+        // (Who flies elsewhere attacks there, and tells.)
+        if self.teams[i].is_none() || world.players[i].remote.is_some() {
             return;
         }
         match self.roles[i] {
@@ -1352,6 +1453,7 @@ impl Wasp {
     /// Nobody plays any more: back to how it was before `.startkw`.
     fn abandon(&mut self, world: &mut World, out: &mut Vec<Out>) {
         self.end_round(world);
+        self.stats.match_ends(None);
         self.remove_dummy(world);
         self.phase = Phase::Idle;
         self.seats = Default::default();
@@ -1381,6 +1483,7 @@ impl Wasp {
 
     fn nobody(&mut self, world: &mut World, out: &mut Vec<Out>, text: &str) {
         self.log.push(text.to_owned());
+        self.stats.round_ends(None);
         self.end_round(world);
         out.push(call(text, SOUND_OHHHH));
         out.push(Out::Announce {
@@ -1391,6 +1494,7 @@ impl Wasp {
 
     fn win(&mut self, world: &mut World, f: u16, how: &str, out: &mut Vec<Out>) {
         let t = TEAMS[f as usize];
+        self.stats.round_ends(Some(f));
         self.end_round(world);
         self.rounds[f as usize] += 1;
         let [a, b] = self.rounds;
@@ -1401,6 +1505,7 @@ impl Wasp {
         // (Rounds and matches have their own sounds, played by the client.)
         out.push(say(text));
         if over {
+            self.stats.match_ends(Some(f));
             self.phase = Phase::Idle;
             self.seats = Default::default();
             out.push(Out::MatchWon { team: f });

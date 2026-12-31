@@ -6,8 +6,9 @@
 use crate::player::Note;
 
 /// Raised whenever the messages change, or the rules every player's game
-/// must share (20: walls as solid as they look); other versions are refused.
-pub const PROTOCOL: u16 = 20;
+/// must share (20: walls as solid as they look; 21: Killer Wasp); other
+/// versions are refused.
+pub const PROTOCOL: u16 = 21;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -116,6 +117,22 @@ pub struct Shot {
     pub harmless: bool,
     pub weapon: Weapon,
 }
+
+/// An attack without a shot (`sim::duty::StrikeKind`), as it began.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Strike {
+    /// The server's clock then.
+    pub time: u32,
+    pub kind: u8,
+    pub x: i16,
+    pub y: i16,
+    pub direction: u8,
+    /// Ticks until his next one.
+    pub ready_in: u16,
+}
+
+/// Longest state of a game mode ([`ToClient::ModeState`]).
+pub const MODE_STATE: usize = 16 * 1024;
 
 /// Where and when a ship died, and who killed it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -420,6 +437,15 @@ pub enum ToServer {
         w: u16,
         h: u16,
     },
+    /// My ship attacks.
+    Strike(Strike),
+    /// My shield stopped `by`'s attack, and takes `left` more.
+    Shield {
+        by: u16,
+        left: u8,
+    },
+    /// A key for the game mode, which has my ship in hand: fire (0), left, right.
+    Press(u8),
     /// I'm about to go: write down what I did, for me to sign.
     Leaving,
     /// I have a copy of this arena's record that has more in it.
@@ -445,6 +471,20 @@ pub struct Offer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToClient {
+    /// The running game mode, in its own words (up to [`MODE_STATE`]).
+    ModeState(Vec<u8>),
+    Strike {
+        id: u16,
+        strike: Strike,
+    },
+    /// `id`'s shield stopped `by`'s attack.
+    Shield {
+        id: u16,
+        by: u16,
+        left: u8,
+    },
+    /// Your ship blows up: the game mode's doing.
+    Doom,
     /// Requests about your pilot this zone knows of (`accounts::book`).
     PilotAsks(Vec<u8>),
     /// The answer to a look; `files` of them are listed next.
@@ -711,6 +751,14 @@ impl W {
         self = self.u16(n as u16);
         all[..n].iter().fold(self, each)
     }
+    pub(crate) fn strike(self, s: &Strike) -> Self {
+        self.u32(s.time)
+            .u8(s.kind)
+            .i16(s.x)
+            .i16(s.y)
+            .u8(s.direction)
+            .u16(s.ready_in)
+    }
     pub(crate) fn shot(self, s: &Shot) -> Self {
         let w = &s.weapon;
         self.u32(s.time)
@@ -906,6 +954,16 @@ impl R<'_> {
             return None;
         }
         (0..n).map(|_| each(self)).collect()
+    }
+    pub(crate) fn strike(&mut self) -> Option<Strike> {
+        Some(Strike {
+            time: self.u32()?,
+            kind: self.u8().filter(|k| *k < 4)?,
+            x: self.i16()?,
+            y: self.i16()?,
+            direction: self.u8().filter(|d| *d < 40)?,
+            ready_in: self.u16()?,
+        })
     }
     pub(crate) fn shot(&mut self) -> Option<Shot> {
         Some(Shot {
@@ -1134,6 +1192,9 @@ impl ToServer {
             ToServer::Remembers(n) => W::new(21).u32(*n),
             ToServer::Whole => W::new(22),
             ToServer::Leaving => W::new(26),
+            ToServer::Strike(s) => W::new(30).strike(s),
+            ToServer::Shield { by, left } => W::new(31).u16(*by).u8(*left),
+            ToServer::Press(k) => W::new(32).u8(*k),
             ToServer::Screen { w, h } => W::new(29).u16(*w).u16(*h),
             ToServer::Notes(all) => W::new(23).notes(all),
             ToServer::Offer(o) => W::new(24)
@@ -1244,6 +1305,12 @@ impl ToServer {
             21 => ToServer::Remembers(r.u32()?),
             22 => ToServer::Whole,
             26 => ToServer::Leaving,
+            30 => ToServer::Strike(r.strike()?),
+            31 => ToServer::Shield {
+                by: r.u16()?,
+                left: r.u8()?,
+            },
+            32 => ToServer::Press(r.u8().filter(|k| *k < 3)?),
             29 => ToServer::Screen {
                 w: r.u16()?,
                 h: r.u16()?,
@@ -1323,6 +1390,10 @@ impl ToClient {
             ToClient::Notes(all) => W::new(34).notes(all),
             ToClient::Give => W::new(35),
             ToClient::Goodbye => W::new(36),
+            ToClient::ModeState(b) => W::new(41).bytes(b),
+            ToClient::Strike { id, strike } => W::new(42).u16(*id).strike(strike),
+            ToClient::Shield { id, by, left } => W::new(43).u16(*id).u16(*by).u8(*left),
+            ToClient::Doom => W::new(44),
             ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
             ToClient::Since { last, data } => W::new(31).u8(u8::from(*last)).bytes(data),
             ToClient::Whole { last, data } => W::new(32).u8(u8::from(*last)).bytes(data),
@@ -1487,6 +1558,17 @@ impl ToClient {
             34 => ToClient::Notes(r.notes()?),
             35 => ToClient::Give,
             36 => ToClient::Goodbye,
+            41 => ToClient::ModeState(r.bytes(MODE_STATE)?),
+            42 => ToClient::Strike {
+                id: r.u16()?,
+                strike: r.strike()?,
+            },
+            43 => ToClient::Shield {
+                id: r.u16()?,
+                by: r.u16()?,
+                left: r.u8()?,
+            },
+            44 => ToClient::Doom,
             30 => ToClient::Entry {
                 last: r.flag()?,
                 data: r.bytes(PIECE)?,
@@ -1661,6 +1743,17 @@ mod tests {
         }
     }
 
+    fn strike() -> Strike {
+        Strike {
+            time: 9,
+            kind: 2,
+            x: 70,
+            y: -5,
+            direction: 39,
+            ready_in: 400,
+        }
+    }
+
     fn shot() -> Shot {
         Shot {
             time: 5,
@@ -1790,6 +1883,9 @@ mod tests {
             ToServer::Remembers(70_000),
             ToServer::Whole,
             ToServer::Leaving,
+            ToServer::Strike(strike()),
+            ToServer::Shield { by: 3, left: 2 },
+            ToServer::Press(1),
             ToServer::Screen { w: 1024, h: 768 },
             ToServer::Notes(vec![a_note()]),
             ToServer::Offer(Offer {
@@ -1905,6 +2001,17 @@ mod tests {
             ToClient::Notes(vec![a_note(), a_note()]),
             ToClient::Give,
             ToClient::Goodbye,
+            ToClient::ModeState(vec![1, 2, 3]),
+            ToClient::Strike {
+                id: 4,
+                strike: strike(),
+            },
+            ToClient::Shield {
+                id: 4,
+                by: 3,
+                left: 0,
+            },
+            ToClient::Doom,
             ToClient::Entry {
                 last: true,
                 data: vec![1, 2],

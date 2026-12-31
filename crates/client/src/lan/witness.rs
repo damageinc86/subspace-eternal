@@ -262,6 +262,8 @@ pub struct Witness {
     tally: BTreeMap<String, Tally>,
     /// The zone plays Base Duel: rounds don't end a match there.
     duel: bool,
+    /// So does Killer Wasp, whose teams have names.
+    wasp: bool,
     /// Matches that were won or ended since the last page.
     results: Vec<Result<String, String>>,
     /// The last matches that ended, and whether all pages of each while we were
@@ -380,6 +382,7 @@ impl Witness {
             seen: [(me.id, seen)].into(),
             tally: BTreeMap::new(),
             duel: false,
+            wasp: false,
             results: Vec::new(),
             told_of: [0; 3],
             over: Vec::new(),
@@ -752,18 +755,23 @@ impl Witness {
                 _ => {}
             },
             ToClient::Match(_) => self.duel = true,
+            ToClient::ModeState(_) => self.wasp = true,
             ToClient::Says(s) => match *s {
                 Said::RoundWon { team } => {
                     self.told_of[1] += 1;
                     self.won(team, |t| &mut t.rounds);
-                    if !self.duel {
+                    if !self.duel && !self.wasp {
                         self.results.push(Ok(format!("Freq {team} won")));
                     }
                 }
                 Said::MatchWon { team } => {
                     self.told_of[2] += 1;
                     self.won(team, |t| &mut t.matches);
-                    self.results.push(Ok(format!("Freq {team} won ")));
+                    let name = match self.wasp {
+                        true => modes::wasp::game::TEAMS[usize::from(team == 1)].to_owned(),
+                        false => format!("Freq {team}"),
+                    };
+                    self.results.push(Ok(format!("{name} won ")));
                 }
                 Said::Tag { player } => self.of(player).into_iter().for_each(|t| t.tags += 1),
                 _ => {}

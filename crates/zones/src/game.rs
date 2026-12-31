@@ -577,7 +577,7 @@ impl Game {
         tick_stage(4, tick);
         let out = if self.world.role == sim::remote::Role::Member {
             // The beacon runs the mode; we only watch it.
-            self.mode.watch();
+            self.mode.watch(&mut self.world);
             Vec::new()
         } else {
             self.mode.tick(&mut self.world, &name)

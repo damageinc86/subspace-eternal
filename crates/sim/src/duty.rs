@@ -6,6 +6,7 @@
 //! mode, nothing here does anything.
 
 use crate::player::Player;
+use crate::remote::{Key, Role, Sent, ToldStrike};
 use crate::settings::ShipKind;
 use crate::ship::Input;
 use crate::trig::{scale_to, scaled, scaled_angle, ANGLE_PER_DEGREE};
@@ -59,6 +60,13 @@ fn dash_speed(age: u32, out: i64) -> i64 {
     let k = (i64::from(age) - (long - ease)).max(0);
     v - (v - out) * k / ease
 }
+/// How far the dash has come at `age`.
+fn dash_way(age: u32, out: i64) -> i64 {
+    (1..=age.min(StrikeKind::Dash.ticks()))
+        .map(|a| dash_speed(a, out))
+        .sum()
+}
+
 /// The beam: ticks in which it kills (then it only fades), and half its
 /// width in pixels.
 pub const BEAM_KILLS: u32 = 12;
@@ -81,8 +89,10 @@ pub struct Strike {
     pub age: u32,
     /// Ticks it lasts: the usual, or less for who strikes faster.
     pub long: u32,
-    /// The dash's direction, and the speed she glides on with after it.
+    /// The dash's direction, where it began, and the speed she glides on with
+    /// after it.
     pub direction: u8,
+    from: (i64, i64),
     out: i64,
     /// The beam's start and end.
     pub beam: Option<[(i64, i64); 2]>,
@@ -216,10 +226,97 @@ impl World {
     /// Player `id` attacks; `ready_in` ticks until he can again. False if he
     /// can't now.
     pub fn strike(&mut self, id: u16, kind: StrikeKind, ready_in: u32) -> bool {
+        if !self.begin_strike(id, kind, ready_in) {
+            return false;
+        }
+        let p = &self.players[id as usize];
+        if self.role != Role::Alone && p.remote.is_none() {
+            let told = ToldStrike {
+                player: id,
+                kind,
+                x: p.ship.x.div_euclid(UNITS_PER_PIXEL),
+                y: p.ship.y.div_euclid(UNITS_PER_PIXEL),
+                direction: p.ship.direction() as u8,
+                ready_in,
+                tick: self.tick,
+            };
+            self.sent.push(Sent::Strike(told));
+        }
+        true
+    }
+
+    /// Remote player `s.player` attacked, `age` ticks ago. Whoever is hit here
+    /// sees it begin first: it counts as at most a few ticks old, or a beam
+    /// would be over before it is heard of.
+    pub fn strike_remote(&mut self, s: &ToldStrike, age: u32) -> bool {
+        const OLDEST: u32 = 3;
+        let i = s.player as usize;
+        let Some(p) = self.players.get(i) else {
+            return false;
+        };
+        if p.remote.is_none() || p.is_dead() || !p.in_game {
+            return false;
+        }
+        let was = p.ship;
+        let ship = &mut self.players[i].ship;
+        (ship.x, ship.y) = (s.x * UNITS_PER_PIXEL, s.y * UNITS_PER_PIXEL);
+        ship.rotation = i64::from(s.direction) * 1000;
+        if let Some(d) = self.duty_mut(s.player) {
+            // (His own computer knows what is ready.)
+            (d.ready_in, d.strike, d.hold) = (0, None, None);
+        }
+        let ok = self.begin_strike(s.player, s.kind, s.ready_in);
+        let ship = &mut self.players[i].ship;
+        (ship.x, ship.y) = (was.x, was.y);
+        if let Some(k) = self.duty_mut(s.player).and_then(|d| d.strike.as_mut()) {
+            k.age = age.min(OLDEST);
+        }
+        ok
+    }
+
+    /// Remote player `id`'s shield stopped an attack by `by`: what is left of
+    /// it. If the attack came from here it ends, and pushes back.
+    pub fn shield_remote(&mut self, id: u16, by: u16, left: u8) {
+        let Some(d) = self.duty_mut(id) else { return };
+        d.shield = left;
+        self.events.push(Event::ShieldHit {
+            player: id,
+            by,
+            left,
+        });
+        let here = |p: &Player| p.remote.is_none() && !p.is_dead() && p.in_game;
+        let i = by as usize;
+        if !self.players.get(i).is_some_and(here) {
+            return;
+        }
+        let kind = self
+            .duty(by)
+            .and_then(|d| d.strike.as_ref())
+            .map(|s| s.kind);
+        match kind {
+            None | Some(StrikeKind::Laser) => return,
+            Some(StrikeKind::Dash) => self.end_strike(i),
+            Some(_) => {}
+        }
+        let at = self.players[id as usize].ship;
+        self.push_from(i, at.x, at.y);
+    }
+
+    /// A game mode blows player `id` up. A remote ship's own computer does it.
+    pub fn doom(&mut self, id: u16) {
+        if self.players[id as usize].remote.is_some() {
+            self.sent.push(Sent::Doom { player: id });
+        } else {
+            self.kill(id as usize, id);
+        }
+    }
+
+    fn begin_strike(&mut self, id: u16, kind: StrikeKind, ready_in: u32) -> bool {
         let Some(p) = self.players.get(id as usize) else {
             return false;
         };
         let direction = p.ship.direction() as u8;
+        let from = (p.ship.x, p.ship.y);
         // After a dash she keeps what she flew forward before it, half her
         // top speed at least; never what she drifted aside or backwards.
         let (hx, hy) = scaled(u32::from(direction), 1000);
@@ -246,6 +343,7 @@ impl World {
             age: 0,
             long,
             direction,
+            from,
             out,
             beam,
             hit: Vec::new(),
@@ -367,7 +465,14 @@ impl World {
                     player: i as u16,
                     right,
                 });
+                if self.role == Role::Member {
+                    let key = if right { Key::Right } else { Key::Left };
+                    self.sent.push(Sent::Press(key));
+                }
             }
+        }
+        if pressed && flying && self.role == Role::Member {
+            self.sent.push(Sent::Press(Key::Fire));
         }
         if input.bullet && flying {
             self.events.push(Event::Trigger {
@@ -427,6 +532,22 @@ impl World {
                 };
                 return ex * ex + ey * ey < r * r;
             }
+            StrikeKind::Dash if p.remote.is_some() => {
+                // Where his own computer has him by now, not where the last
+                // news of him left him: that jumps over whom he meets.
+                let thick = self.duties[a].as_ref().map_or(0, |d| d.thick);
+                let way = dash_way(s.age, s.out);
+                let way = if thick > 0 {
+                    way * i64::from(thick) / 100
+                } else {
+                    way
+                };
+                let (hx, hy) = scaled(u32::from(s.direction), 10_000);
+                let at = (s.from.0 + hx * way / 10_000, s.from.1 + hy * way / 10_000);
+                let (dx, dy) = (q.ship.x - at.0, q.ship.y - at.1);
+                let r = radius(p) + radius(q);
+                return dx * dx + dy * dy < r * r && self.open_line(s.from, at, p.frequency);
+            }
             StrikeKind::Dash => radius(p) + radius(q),
             StrikeKind::Mace => radius(p) + radius(q) + MACE_REACH * UNITS_PER_PIXEL,
             StrikeKind::Sword => {
@@ -452,15 +573,47 @@ impl World {
     /// No wall on the straight line between two ships.
     fn open_between(&self, a: usize, b: usize) -> bool {
         let (p, q) = (&self.players[a].ship, &self.players[b].ship);
-        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        self.open_line((p.x, p.y), (q.x, q.y), p.frequency)
+    }
+
+    fn open_line(&self, p: (i64, i64), q: (i64, i64), frequency: u16) -> bool {
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
         let steps = dx.abs().max(dy.abs()) / (4 * UNITS_PER_PIXEL) + 1;
         (1..steps).all(|k| {
             !self.map.is_wall_pixel(
-                (p.x + dx * k / steps).div_euclid(UNITS_PER_PIXEL),
-                (p.y + dy * k / steps).div_euclid(UNITS_PER_PIXEL),
-                p.frequency,
+                (p.0 + dx * k / steps).div_euclid(UNITS_PER_PIXEL),
+                (p.1 + dy * k / steps).div_euclid(UNITS_PER_PIXEL),
+                frequency,
             )
         })
+    }
+
+    /// A dash from here meets the shield of a remote ship: it ends at once and
+    /// not only when that ship's computer says so.
+    fn dash_meets_shield(&mut self, a: usize) {
+        let dash = |d: &Duty| matches!(&d.strike, Some(s) if s.kind == StrikeKind::Dash);
+        if self.players[a].remote.is_some() || !self.duties[a].as_ref().is_some_and(dash) {
+            return;
+        }
+        let me = self.players[a].ship;
+        let hit = (0..self.players.len()).find(|&b| {
+            let q = &self.players[b];
+            let shield = self
+                .duty(b as u16)
+                .is_some_and(|d| d.shield > 0 && d.open == 0);
+            shield
+                && q.remote.is_some()
+                && q.frequency != self.players[a].frequency
+                && q.in_game
+                && !q.is_dead()
+                && in_front(q.ship.direction(), me.x - q.ship.x, me.y - q.ship.y)
+                && self.strike_touches(a, b)
+        });
+        if let Some(b) = hit {
+            let at = self.players[b].ship;
+            self.end_strike(a);
+            self.push_from(a, at.x, at.y);
+        }
     }
 
     /// Whether `b`'s shield stops something that comes from (`x`, `y`), and
@@ -481,6 +634,13 @@ impl World {
             by,
             left,
         });
+        if self.role != Role::Alone {
+            self.sent.push(Sent::Shield {
+                player: b as u16,
+                by,
+                left,
+            });
+        }
         self.push_from(b, x, y);
         true
     }
@@ -562,6 +722,11 @@ impl World {
         for i in 0..n {
             if self.players[i].ship.bounced {
                 self.dash_meets_wall(i);
+            }
+        }
+        if self.role != Role::Alone {
+            for a in 0..n {
+                self.dash_meets_shield(a);
             }
         }
         let mut hits = Vec::new();

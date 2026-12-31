@@ -117,6 +117,39 @@ fn open_nose(world: &World, id: u16) -> (i64, i64) {
     }
 }
 
+/// A pod's next step, in small ones so that no wall is jumped: where it is, and
+/// its speed after what it bounced off.
+fn roll(world: &World, (mut x, mut y): (i64, i64), v: (i64, i64)) -> (i64, i64, i64, i64) {
+    let (mut vx, mut vy) = v;
+    let wall = |x: i64, y: i64| {
+        !(0..1024 * TILE).contains(&x)
+            || !(0..1024 * TILE).contains(&y)
+            || world
+                .map
+                .is_wall_pixel(x.div_euclid(PIXEL), y.div_euclid(PIXEL), 9999)
+    };
+    let steps = vx.abs().max(vy.abs()) / (4 * PIXEL) + 1;
+    for _ in 0..steps {
+        if wall(x + vx / steps, y) {
+            vx = -vx;
+        } else {
+            x += vx / steps;
+        }
+        if wall(x, y + vy / steps) {
+            vy = -vy;
+        } else {
+            y += vy / steps;
+        }
+    }
+    (x, y, vx, vy)
+}
+
+/// It rolls out as the original's ball does.
+fn slower((vx, vy): (i64, i64), ticks: u32) -> (i64, i64) {
+    let left = (1_000_000 - FRICTION * i64::from(ticks)).max(0) / 1000;
+    (vx * left / 1000, vy * left / 1000)
+}
+
 /// A pod at `at` with speed `v` bounces off ship `id` as a ball off a round
 /// wall that moves: its new speed. None if they are moving apart.
 fn knocked(world: &World, id: u16, at: (i64, i64), v: (i64, i64)) -> Option<(i64, i64)> {
@@ -237,6 +270,25 @@ impl Cargo {
             .map(|(_, id)| id)
     }
 
+    /// A computer that only watches: what flies flies on until the host says more.
+    pub fn watch(&mut self, world: &World) {
+        for pod in &mut self.pods {
+            if let Place::Flying {
+                x,
+                y,
+                vx,
+                vy,
+                ticks,
+                ..
+            } = &mut pod.place
+            {
+                (*x, *y, *vx, *vy) = roll(world, (*x, *y), (*vx, *vy));
+                (*vx, *vy) = slower((*vx, *vy), *ticks);
+                *ticks += 1;
+            }
+        }
+    }
+
     pub fn tick(&mut self, world: &mut World, l: &Layout) -> Vec<CargoNews> {
         let mut out = Vec::new();
         let returns = self.returns;
@@ -318,27 +370,7 @@ impl Cargo {
             else {
                 continue;
             };
-            let wall = |x: i64, y: i64| {
-                !(0..1024 * TILE).contains(&x)
-                    || !(0..1024 * TILE).contains(&y)
-                    || world
-                        .map
-                        .is_wall_pixel(x.div_euclid(PIXEL), y.div_euclid(PIXEL), 9999)
-            };
-            // In small steps, so that no wall is jumped.
-            let steps = vx.abs().max(vy.abs()) / (4 * PIXEL) + 1;
-            for _ in 0..steps {
-                if wall(x + vx / steps, y) {
-                    vx = -vx;
-                } else {
-                    x += vx / steps;
-                }
-                if wall(x, y + vy / steps) {
-                    vy = -vy;
-                } else {
-                    y += vy / steps;
-                }
-            }
+            (x, y, vx, vy) = roll(world, (x, y), (vx, vy));
             // It counts for whoever has the bay, as in the original.
             let hit = [0, 1]
                 .into_iter()
@@ -353,9 +385,7 @@ impl Cargo {
                 });
                 continue;
             }
-            // It rolls out as the original's ball does.
-            let left = (1_000_000 - FRICTION * i64::from(ticks)).max(0) / 1000;
-            (vx, vy) = (vx * left / 1000, vy * left / 1000);
+            (vx, vy) = slower((vx, vy), ticks);
             match self.touched(world, (x, y), by, from, loose) {
                 Some(id) if world.players[id as usize].frequency == from => {
                     self.pods[i].place = Place::Carried(id);

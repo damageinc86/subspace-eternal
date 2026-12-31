@@ -19,7 +19,7 @@ pub const OUT: u32 = 280;
 /// The opening: this far around the station's middle, in pixels.
 const OPENING: i64 = 22;
 /// How fast he comes out (pixels per 10 seconds).
-const PUSH: i64 = 1600;
+pub(super) const PUSH: i64 = 1600;
 /// What a new shield stops.
 pub const SHIELD: u8 = 4;
 

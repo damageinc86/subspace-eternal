@@ -82,6 +82,7 @@ fn kind_of(game: &Game) -> (&'static str, bool) {
     let f = &game.world.arena.flags;
     match game.mode_info.kind {
         ModeKind::BaseDuel(_) => ("Base Duel", false),
+        ModeKind::KillerWasp(_) => ("Killer Wasp", false),
         ModeKind::Turf(_) => ("Turf round", false),
         _ if !game.world.flags_off && f.max_flags > 0 && (0..=1).contains(&f.flag_mode) => {
             ("Flag game", true)
@@ -187,7 +188,7 @@ impl Recorder {
         }
         self.put(id, None);
         let anybody = self.who.iter().flatten().any(|w| !w.bot);
-        let goes_on = |o: &Open| matches!(o.kind, "Base Duel" | "Turf round");
+        let goes_on = |o: &Open| matches!(o.kind, "Base Duel" | "Turf round" | "Killer Wasp");
         if !anybody && !self.open.as_ref().is_none_or(goes_on) {
             self.close("not finished");
         }
@@ -489,6 +490,26 @@ impl Recorder {
 
     fn mode(&mut self, game: &Game, o: &Out) {
         let duel = game.mode.duel_shown();
+        if let Some(w) = game.mode.wasp() {
+            // A match is one game, rounds and all.
+            let name = |t: u16| modes::wasp::game::TEAMS[usize::from(t == 1)];
+            match o {
+                Out::RoundStarted => self.begin(kind_of(game).0),
+                Out::RoundWon { team } => {
+                    self.tell(What::Told(format!("{} won the round", name(*team))));
+                    self.won(game, *team, Number::RoundsWon, Number::RoundsLost);
+                }
+                Out::MatchWon { team } => {
+                    self.won(game, *team, Number::MatchesWon, Number::MatchesLost);
+                    let t = usize::from(*team == 1);
+                    let (a, b) = (w.score()[t], w.score()[1 - t]);
+                    self.close(&format!("{} won {a} - {b}", name(*team)));
+                    self.ended = true;
+                }
+                _ => {}
+            }
+            return;
+        }
         match (o, &duel) {
             (Out::RoundStarted, _) => {
                 // A turf round begins anew; a Base Duel goes on.

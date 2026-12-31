@@ -127,10 +127,9 @@ impl Runner {
         self.turf.show(v);
     }
 
-    pub fn watch(&mut self) {
-        // (Killer Wasp over a network comes later.)
-        if self.wasp.is_some() {
-            return;
+    pub fn watch(&mut self, world: &mut World) {
+        if let Some(w) = &mut self.wasp {
+            return w.watch(world);
         }
         match &mut self.duel {
             Some(d) => d.watch(),

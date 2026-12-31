@@ -1857,6 +1857,14 @@ impl Room {
                 p.newest = Some(d.time);
                 self.arena.hear(id, &m, now);
             }
+            ToServer::Strike(s) => {
+                if !p.flying.spectating && believable(s.x, s.y, s.time, now) {
+                    self.arena.hear(id, &m, now);
+                }
+            }
+            ToServer::Shield { .. } | ToServer::Press(_) => {
+                self.arena.hear(id, &m, now);
+            }
             ToServer::Picked { .. }
             | ToServer::Brick { .. }
             | ToServer::Hurt(_)

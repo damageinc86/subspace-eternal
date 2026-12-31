@@ -156,3 +156,39 @@ pub fn shared(base: &Path) -> Vec<server::SharedFile> {
     assert_eq!(notes, [""; 0]);
     files
 }
+
+/// `Wasps`: one arena, Killer Wasp on its built-in map, won by two rounds.
+pub fn build_wasp(base: &Path) {
+    let map = include_bytes!("../../../../assets/maps/killer-wasp.lvl");
+    let conf = include_str!("../../../../assets/ships/killer-wasp.conf");
+    let rules = modes::wasp::rules::WaspRules {
+        map: "killer-wasp.lvl".into(),
+        map_size: map.len() as u64,
+        map_check: baseduel::crc32(map),
+        rounds: 2,
+        ..Default::default()
+    };
+    let p = ArenaPack {
+        number: String::new(),
+        name: "Wasps".into(),
+        settings_name: "killer-wasp.conf".into(),
+        settings: conf.into(),
+        map_name: "killer-wasp.lvl".into(),
+        map: map.to_vec(),
+        mode_name: "Wasps.mode".into(),
+        mode: modes::wasp::rules::mode_text("Wasps", &rules),
+        graphics: None,
+        from: Default::default(),
+        extended: BTreeMap::new(),
+        assignments: None,
+    };
+    let arenas = [ZoneArena {
+        name: "wasps".into(),
+        source: ArenaSource::Pack(pack::encode(&p)),
+    }];
+    put(base, "crates/Wasps.crate", &write_zone("Wasps", &arenas));
+}
+
+pub fn shared_wasp(base: &Path) -> Vec<server::SharedFile> {
+    super::files::collect(base, "wasps").unwrap().0
+}

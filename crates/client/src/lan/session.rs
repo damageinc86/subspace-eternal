@@ -570,6 +570,35 @@ impl Session {
                     }
                 }
             }
+            ToClient::Strike { id, strike } => {
+                let Some(here) = self.here(id) else { return };
+                let s = wire::sim_strike(here, &strike);
+                let age = wire::age(clock, strike.time);
+                game.world.outside(|w| w.strike_remote(&s, age));
+            }
+            ToClient::Shield { id, by, left } => {
+                let by = self.anyone(by, game).unwrap_or(u16::MAX);
+                if let Some(here) = self.here(id) {
+                    game.world.outside(|w| w.shield_remote(here, by, left));
+                }
+            }
+            ToClient::Doom => {
+                let me = game.me;
+                let p = game.player();
+                if p.in_game && !p.is_dead() {
+                    game.world.outside(|w| w.kill(me as usize, me));
+                }
+            }
+            ToClient::ModeState(b) => {
+                let ids: Vec<(u16, u16)> = (self.others.iter())
+                    .map(|o| (o.server, o.here))
+                    .chain([(self.welcome.id, game.me)])
+                    .collect();
+                let here = |id: u16| ids.iter().find(|i| i.0 == id).map(|i| i.1);
+                if let Some(w) = game.mode.wasp_mut() {
+                    w.hear(&mut game.world, &b, &here);
+                }
+            }
             ToClient::Killed { id, death } => {
                 let killer = self.anyone(death.killer, game);
                 let Some(o) = self.others.iter_mut().find(|o| o.server == id) else {
@@ -670,7 +699,16 @@ impl Session {
             ToClient::Round(r) => game.mode.show(&wire::view(&r)),
             ToClient::Match(m) => game.mode.show_duel(&wire::duel_shown(&m)),
             ToClient::Stats { which, stats } => {
-                game.mode.show_stats(which, stats.map(wire::table));
+                if let Some(w) = game.mode.wasp_mut() {
+                    let table = stats.map(wire::wasp_table);
+                    match which {
+                        0 => w.stats.last_match = table,
+                        1 => w.stats.this_match = table,
+                        _ => w.stats.last_round = table,
+                    }
+                } else {
+                    game.mode.show_stats(which, stats.map(wire::table));
+                }
             }
             ToClient::Says(s) => game.mode_out.extend(wire::mode_out(s)),
             ToClient::Rights(r) => {
@@ -809,6 +847,28 @@ impl Session {
                     self.teller.again();
                     self.send(true, &ToServer::Died(death));
                 }
+                Done::Strike(s) => {
+                    if let Some(t) = clock {
+                        self.send(true, &ToServer::Strike(wire::strike(&s, tick, t)));
+                    }
+                }
+                Done::Shield { by, left, .. } => {
+                    if let Some(by) = self.server_id(by, game) {
+                        self.send(true, &ToServer::Shield { by, left });
+                    }
+                }
+                Done::Press(key) => {
+                    // Where he is and looks when he presses it.
+                    self.teller.soon();
+                    if let Some(t) = clock {
+                        let wait = wire::position_wait(&game.cfg);
+                        if let Some(mut at) = self.teller.tell(game.player(), t, wait) {
+                            at.warps = self.warps;
+                            self.send(true, &ToServer::Position(at));
+                        }
+                    }
+                    self.send(true, &ToServer::Press(key as u8));
+                }
                 Done::Picked { px, py } => {
                     let (x, y) = (px as i32, py as i32);
                     self.send(true, &ToServer::Picked { x, y });
@@ -829,6 +889,7 @@ impl Session {
                 }
                 // Only a beacon says these; damage was told above.
                 Done::Bricks { .. }
+                | Done::Doom { .. }
                 | Done::Warp { .. }
                 | Done::ToStart { .. }
                 | Done::Hurt { .. } => {}
@@ -3449,6 +3510,334 @@ mod tests {
             assert!(p.game.mode_out.contains(&modes::Out::MatchWon { team: 0 }));
         }
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    use modes::wasp::game::{Phase, PodView, Role, View as WaspView};
+
+    /// Everybody's game shows the same Killer Wasp match as the host's.
+    fn wasps_agree(l: &Lan) {
+        let host = l.host.0.borrow();
+        let real = host.game.mode.wasp().unwrap().view();
+        for (i, p) in l.pilots.iter().enumerate() {
+            let v = p.game.mode.wasp().unwrap().view();
+            let here = |id: u16| p.session.anyone(id, &p.game);
+            let same = |a: Option<u16>, b: Option<u16>| assert_eq!(a.and_then(here), b, "{i}");
+            assert_eq!((v.lives, v.rounds), (real.lives, real.rounds), "{i}");
+            assert_eq!(v.filled, real.filled, "{i}");
+            assert_eq!(
+                std::mem::discriminant(&v.phase),
+                std::mem::discriminant(&real.phase)
+            );
+            let (a, b) = (real.freighter.unwrap(), v.freighter.unwrap());
+            assert!(a.along.abs_diff(b.along) < 12, "{} {}", a.along, b.along);
+            for f in 0..2 {
+                same(a.dock[f], b.dock[f]);
+                for (a, b) in real.seats[f].iter().zip(&v.seats[f]) {
+                    same(*a, *b);
+                }
+            }
+            for (a, b) in real.stations.iter().zip(&v.stations) {
+                assert_eq!(a.owner, b.owner);
+                same(a.inside.map(|x| x.player), b.inside.map(|x| x.player));
+            }
+            for (a, b) in real.pods.iter().zip(&v.pods) {
+                match (*a, *b) {
+                    (PodView::Carried(a), PodView::Carried(b)) => same(Some(a), Some(b)),
+                    (PodView::Flying(..), PodView::Flying(..)) => {}
+                    (a, b) => assert_eq!(a, b),
+                }
+            }
+            for q in host.game.world.players.iter().filter(|q| !q.left) {
+                let me = here(q.id).unwrap() as usize;
+                assert_eq!(real.roles[q.id as usize], v.roles[me], "{i}");
+                assert_eq!(q.kind, p.game.world.players[me].kind, "{i}");
+                let shield = |w: &sim::world::World, id| w.duty(id).map_or(0, |d| d.shield);
+                assert_eq!(
+                    shield(&host.game.world, q.id),
+                    shield(&p.game.world, me as u16)
+                );
+            }
+        }
+    }
+
+    fn wasp_view(l: &Lan) -> WaspView {
+        l.host.0.borrow().game.mode.wasp().unwrap().view()
+    }
+
+    fn killer_wasp(delay: u32, loss: u32, jitter: u32) {
+        let d = testzone::folder(&format!("wasp{delay}"));
+        testzone::build_wasp(&d);
+        let zone = Zone::own(testzone::shared_wasp(&d)).unwrap();
+        let mut l = Lan::arena(zone, 0, delay, loss, jitter);
+        for (i, name) in ["Ann", "Bob", "Cy", "Di"].iter().enumerate() {
+            l.join(name, 10 * i as u32);
+        }
+        let slow = 4 * delay + 4 * jitter + 60;
+        l.run(200, &[]);
+        let say = |l: &mut Lan, i: usize, text: &str| {
+            let line = Sent {
+                kind: Kind::Public,
+                to: None,
+                text: text.into(),
+            };
+            let p = &mut l.pilots[i];
+            p.session.say(&line, None, &p.game);
+        };
+        say(&mut l, 1, ".startkw");
+        l.run(slow, &[]);
+        assert!(matches!(wasp_view(&l).phase, Phase::Choosing(_)));
+        wasps_agree(&l);
+        // Ann and Bob are queens.
+        for (i, seat) in ["0 0", "1 0", "0 1", "1 1"].iter().enumerate() {
+            say(&mut l, i, &format!(".kwpick {seat}"));
+            l.run(slow, &[]);
+        }
+        wasps_agree(&l);
+        let wait = |l: &mut Lan, most: u32, what: &str, f: &dyn Fn(&WaspView) -> bool| {
+            let since = l.now;
+            while !f(&wasp_view(l)) {
+                l.tick(&[]);
+                assert!(l.now < since + most, "never: {what}");
+            }
+        };
+        wait(&mut l, 1000, "countdown", &|v| {
+            matches!(v.phase, Phase::Countdown(..))
+        });
+        l.run(slow, &[]);
+        let layout = {
+            let h = l.host.0.borrow();
+            h.game.mode.wasp().unwrap().layout().unwrap().clone()
+        };
+        // Bob is shut in his first pod, on every screen.
+        let near = |l: &Lan, i: usize, t: (i64, i64), far: i64| {
+            let s = l.pilots[i].game.ship();
+            let off = |a: i64, b: i64| (a.div_euclid(UNITS_PER_TILE) - b).abs();
+            assert!(off(s.x, t.0) <= far && off(s.y, t.1) <= far, "{i} {t:?}");
+        };
+        near(&l, 0, layout.pods[0][0].seat, 0);
+        near(&l, 1, layout.pods[1][0].seat, 0);
+        assert!(l.pilots[1].game.world.duty(1).is_some() || l.pilots[1].game.me != 1);
+        wait(&mut l, 1500, "round", &|v| {
+            matches!(v.phase, Phase::Playing(_))
+        });
+        l.run(slow, &[]);
+        wasps_agree(&l);
+        for (i, k) in [(0, 8), (1, 8), (2, 2), (3, 2)] {
+            assert_eq!(l.pilots[i].game.kind().index(), k, "{i}");
+        }
+
+        // Cy fetches a pod, throws it, fetches another and takes it home.
+        let pods: Vec<(i64, i64)> = (wasp_view(&l).pods.iter())
+            .filter_map(|p| match *p {
+                PodView::Lying(x, y) => Some((x / UNITS_PER_TILE, y / UNITS_PER_TILE)),
+                _ => None,
+            })
+            .collect();
+        let carried = |v: &WaspView| v.pods.iter().any(|p| matches!(p, PodView::Carried(_)));
+        l.put(2, pods[0].0, pods[0].1);
+        wait(&mut l, slow, "a pod is taken", &carried);
+        l.run(slow, &[]);
+        wasps_agree(&l);
+        let fire = Input {
+            bullet: true,
+            ..Input::NONE
+        };
+        let none = Input::NONE;
+        l.run(3, &[none, none, fire]);
+        l.run(slow, &[]);
+        assert!(!carried(&wasp_view(&l)), "thrown");
+        l.put(2, pods[8].0, pods[8].1);
+        wait(&mut l, slow, "another pod is taken", &carried);
+        let bay = layout.bays[0][5][0];
+        l.put(2, bay.0, bay.1);
+        wait(&mut l, slow, "a bay is filled", &|v| v.filled[0][5]);
+        l.run(slow, &[]);
+        wasps_agree(&l);
+
+        // He pushes the freighter, and lets go.
+        let dock = |l: &Lan, f: usize| {
+            let h = l.host.0.borrow();
+            let (x, y) = h.game.mode.wasp().unwrap().docks().unwrap()[f];
+            (x / UNITS_PER_TILE, y / UNITS_PER_TILE)
+        };
+        let at = dock(&l, 0);
+        l.put(2, at.0, at.1);
+        wait(&mut l, slow, "docked", &|v| {
+            v.freighter.unwrap().dock[0].is_some()
+        });
+        l.run(400 + slow, &[]);
+        wasps_agree(&l);
+        near(&l, 2, dock(&l, 0), 1);
+        assert!(wasp_view(&l).freighter.unwrap().along < 480);
+        // Di blocks him and burns up.
+        let at = dock(&l, 1);
+        l.put(3, at.0, at.1);
+        wait(&mut l, slow, "blocked", &|v| {
+            v.freighter.unwrap().heat[1] > 0
+        });
+        l.run(slow, &[]);
+        assert!(l.pilots[3].game.player().in_game && !l.pilots[3].game.player().is_dead());
+        l.run(460 + slow, &[]);
+        assert!(l.pilots[3].game.player().is_dead() || l.pilots[3].game.player().losses > 0);
+        l.run(3, &[none, none, fire]);
+        l.run(slow, &[]);
+        assert_eq!(wasp_view(&l).freighter.unwrap().dock[0], None, "let go");
+        let v = l.pilots[2].game.ship();
+        assert!(v.vx != 0, "and pushed off");
+        wasps_agree(&l);
+
+        // Ann claims a station; Cy comes out of it with a mace.
+        let s = &layout.stations[2];
+        let middle = {
+            let t = &s.sides[1].1;
+            t[0]
+        };
+        l.put(0, middle.0, middle.1);
+        wait(&mut l, slow, "claimed", &|v| v.stations[2].owner == Some(0));
+        l.put(0, 512, 500);
+        l.put(2, pods[16].0, pods[16].1);
+        wait(&mut l, slow, "a third pod", &carried);
+        let c = wasp_view(&l).stations[2];
+        l.put(2, c.x / UNITS_PER_TILE, c.y / UNITS_PER_TILE);
+        wait(&mut l, slow, "inside", &|v| v.stations[2].inside.is_some());
+        l.run(delay + jitter + 4, &[]);
+        let right = Input {
+            right: true,
+            ..Input::NONE
+        };
+        l.run(3, &[none, none, right]);
+        l.run(300 + slow, &[]);
+        wasps_agree(&l);
+        let warrior = Role::Warrior(modes::wasp::scan::Upgrade::Mace);
+        assert_eq!(l.pilots[2].game.kind(), sim::settings::ShipKind::Javelin);
+        assert!(wasp_view(&l).roles.contains(&warrior));
+
+        // His mace kills Di, and Ann's dash Bob, on everybody's screen.
+        l.run(400, &[]);
+        let deaths = |l: &Lan, i: usize| l.pilots[i].game.player().losses;
+        let _ = deaths;
+        let spot = (505, 500);
+        for (by, who, lives) in [(2, 3, 3), (0, 1, 2)] {
+            l.put(by, spot.0, spot.1);
+            l.put(who, spot.0 + if by == 0 { 5 } else { 2 }, spot.1);
+            for i in [by, who] {
+                let g = &mut l.pilots[i].game;
+                let me = g.me;
+                g.world.players[me as usize].ship.rotation = 10_000;
+                g.world.duty_mut(me).unwrap().protected = false;
+            }
+            l.run(slow, &[]);
+            let mut keys = [none; 4];
+            keys[by] = fire;
+            l.run(2, &keys);
+            l.run(slow, &[]);
+            assert!(l.pilots[who].game.player().is_dead(), "{by} hits {who}");
+            assert_eq!(wasp_view(&l).lives, [3, lives]);
+            let her = l.pilots[who].session.welcome.id;
+            for i in (0..4).filter(|&i| i != who) {
+                let here = l.pilots[i].session.here(her).unwrap();
+                assert!(l.pilots[i].game.world.players[here as usize].is_dead());
+            }
+            wasps_agree(&l);
+        }
+        // Bob's screen waits at his next pod, and he comes out of it.
+        l.run(80, &[]);
+        let seat = layout.pods[1][1].seat;
+        let v = l.pilots[1].game.view_ship();
+        assert_eq!((v.x / UNITS_PER_TILE, v.y / UNITS_PER_TILE), seat);
+        l.run(280, &[]);
+        assert!(!l.pilots[1].game.player().is_dead());
+        near(&l, 1, seat, 1);
+        assert!(
+            l.pilots[1]
+                .game
+                .world
+                .duty(l.pilots[1].game.me)
+                .unwrap()
+                .protected
+        );
+
+        // A shield takes Ann's dash; she is thrown back.
+        l.run(400, &[]);
+        {
+            let mut h = l.host.0.borrow_mut();
+            let id = l.pilots[3].session.welcome.id;
+            let g = &mut h.game;
+            g.mode.wasp_mut().unwrap().give_shield(&mut g.world, id);
+        }
+        l.run(slow, &[]);
+        wasps_agree(&l);
+        l.put(0, spot.0, spot.1);
+        l.put(3, spot.0 + 5, spot.1);
+        for (i, way) in [(0, 10_000), (3, 30_000)] {
+            let g = &mut l.pilots[i].game;
+            let me = g.me;
+            g.world.players[me as usize].ship.rotation = way;
+            g.world.duty_mut(me).unwrap().protected = false;
+        }
+        l.run(slow, &[]);
+        l.run(2, &[fire]);
+        l.run(slow, &[]);
+        assert!(!l.pilots[3].game.player().is_dead());
+        let di = &l.pilots[3].game;
+        assert_eq!(di.world.duty(di.me).unwrap().shield, 3);
+        let x = l.pilots[0].game.ship().x / UNITS_PER_TILE;
+        assert!(x < spot.0 + 5, "{x}");
+        wasps_agree(&l);
+
+        // Bob dies until the match is over.
+        for round in 1..=2 {
+            wait(&mut l, 2000, "a round", &|v| {
+                matches!(v.phase, Phase::Playing(_))
+            });
+            l.run(slow, &[]);
+            while wasp_view(&l).rounds[0] < round {
+                let ann = l.pilots[1].session.here(0).unwrap();
+                let g = &mut l.pilots[1].game;
+                let me = g.me;
+                if !g.player().is_dead() && g.player().in_game {
+                    g.world.outside(|w| w.kill(me as usize, ann));
+                }
+                l.run(20, &[]);
+                assert!(l.now < 60_000);
+            }
+        }
+        l.run(slow, &[]);
+        assert!(matches!(wasp_view(&l).phase, Phase::Idle));
+        let v = l.records(1);
+        let n = |name: &str, n| of(&v, name).stats.get(n);
+        assert_eq!(
+            (n("Ann", Number::MatchesWon), n("Bob", Number::MatchesLost)),
+            (1, 1)
+        );
+        let m = l.a_match(0, v.matches[0].number);
+        assert_eq!(m.head.kind, "Killer Wasp");
+        assert_eq!(m.head.result, "Orange won 2 - 0");
+        let host = l.host.0.borrow();
+        let table = host.game.mode.wasp().unwrap().stats.last_match.clone();
+        let table = table.expect("a match's stats");
+        let line = |n: &str| table.lines.iter().find(|l| l.name == n).unwrap().clone();
+        assert_eq!((line("Ann").queens, line("Bob").deaths), (6, 6));
+        assert_eq!((line("Cy").delivered, line("Cy").upgrades), (1, 1));
+        assert_eq!((line("Cy").kills, line("Di").blocks), (1, 1));
+        assert!(line("Cy").pushed > 700 && line("Ann").claims == 1);
+        for p in &l.pilots {
+            let mine = &p.game.mode.wasp().unwrap().stats;
+            assert_eq!(mine.last_match.as_ref(), Some(&table));
+            assert!(p.game.mode_out.contains(&modes::Out::MatchWon { team: 0 }));
+        }
+        drop(host);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_killer_wasp_match() {
+        killer_wasp(2, 0, 0);
+    }
+
+    #[test]
+    fn a_killer_wasp_match_over_a_bad_connection() {
+        killer_wasp(9, 5, 4);
     }
 
     /// Bob dies while the order to go into the base is on its way to him.
