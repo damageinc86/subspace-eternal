@@ -244,6 +244,41 @@ mod tests {
         assert!(!g.may_change_team());
     }
 
+    /// "Attach" on team chat: one after the other comes (a ship carries one)
+    /// and lets go again.
+    #[test]
+    fn teammates_attach_when_asked() {
+        use bots::zero::commands::ChatType;
+        let (mut g, _) = begun();
+        let me = g.me;
+        let team = g.world.players[me as usize].frequency;
+        // Far away from all, on the other start spot of our side.
+        let spots = modes::versus::start_spots(&g.world.map, &g.world.arena).unwrap();
+        let here = g.world.players[me as usize].ship.x / sim::UNITS_PER_TILE;
+        let far = |s: &&(i64, i64)| (s.0 - here).abs() > 40;
+        let (x, y) = *spots[team as usize].iter().find(far).unwrap();
+        g.world.warp_to_tile(me, x, y, false);
+        g.run_tick(Input::NONE);
+        g.bots.warzone_chat.clear();
+        let say = |g: &mut Game, text: &str| {
+            let (w, b) = (&g.world, &mut g.bots);
+            b.hear(w, Some(me), "You", 0, ChatType::Team, None, text);
+        };
+        say(&mut g, "attach to me");
+        g.run_tick(Input::NONE);
+        assert!(
+            g.bots.warzone_chat.iter().any(|c| c.0 == team),
+            "one answers"
+        );
+        let mut came = std::collections::BTreeSet::new();
+        for _ in 0..1500 {
+            g.run_tick(Input::NONE);
+            came.extend(g.world.turrets_of(me));
+        }
+        assert_eq!(came.len(), 3, "each of the three: {came:?}");
+        assert!(g.world.turrets_of(me).is_empty(), "and off again");
+    }
+
     /// From either pair of start spots, and with a pilot who stays at his:
     /// the search for the way never makes a tick late (owner's log,
     /// 2026-12-30: 10 frames a second from the second pair).
@@ -295,6 +330,7 @@ mod tests {
             let began = std::time::Instant::now();
             let mut still = 0;
             let mut ticks = 0u32;
+            let (mut rides, mut calls) = (0, 0);
             let mut longest = std::time::Duration::ZERO;
             while g
                 .mode
@@ -305,6 +341,10 @@ mod tests {
                 g.run_tick(Input::NONE);
                 longest = longest.max(one.elapsed());
                 ticks += 1;
+                let on = |e: &&sim::world::Event| matches!(e, sim::world::Event::Attached { .. });
+                rides += g.events.iter().filter(on).count();
+                calls += std::mem::take(&mut g.bots.warzone_chat).len();
+                g.events.clear();
                 assert!(ticks < 230_000);
                 if ticks.is_multiple_of(100) {
                     let slow = |p: &&sim::player::Player| {
@@ -316,7 +356,7 @@ mod tests {
             }
             let t = g.mode.versus().unwrap().stats.last_match.clone().unwrap();
             println!(
-                "match {run}: {} score {:?} winner {:?}, {:.2} ms/tick, longest {longest:?}, most searched {}, {:.1} pilots still",
+                "match {run}: {} score {:?} winner {:?}, {:.2} ms/tick, longest {longest:?}, most searched {}, {rides} rides, {calls} calls, {:.1} pilots still",
                 modes::versus::clock(t.ticks),
                 t.score,
                 t.winner,

@@ -309,6 +309,9 @@ impl Runner {
 
     /// The Team versus match this tick (`None`: another mode).
     pub fn set_versus(&mut self, view: Option<crate::versus::VersusView>) {
+        if view.as_ref().is_none_or(|v| !v.playing) {
+            self.cache.calls.clear();
+        }
         self.cache.versus = view;
     }
 
@@ -439,6 +442,7 @@ impl Runner {
                 out.push((id as u16, input));
             }
         }
+        self.warzone_chat.append(&mut self.cache.calls.said);
         let lines = std::mem::take(&mut self.cache.events);
         for line in lines {
             let named = self.named(&line);
@@ -531,6 +535,24 @@ impl Runner {
                 }
             }
             return out;
+        }
+        // Team versus: a teammate wants them to attach to him.
+        let playing = self.cache.versus.as_ref().is_some_and(|v| v.playing);
+        if let (true, ChatType::Team, Some(from)) = (playing, chat, sender) {
+            let bots: Vec<(u16, String)> = (world.players.iter())
+                .filter(|p| !p.left && Some(p.frequency) == sender_freq && p.id != from)
+                .filter(|p| {
+                    let does = |b: &Brain| b.behaviour == Some(Behaviour::VersusFighter);
+                    self.brain(p.id).is_some_and(does)
+                })
+                .filter_map(|p| Some((p.id, self.name_of(p.id)?.to_owned())))
+                .collect();
+            for rider in self.cache.calls.hear(world, from, &bots, text) {
+                if let Some(b) = &mut self.brains[rider as usize] {
+                    // (Off on his next move.)
+                    b.bb.set_timer(crate::tree::Timer::Spare1, 0);
+                }
+            }
         }
         // Base Duel bots: Marvin's `!lagattach [on|off]` (owner,
         // 2026-12-16). Said publicly it sets every Base Duel bot (one

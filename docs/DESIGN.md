@@ -3242,4 +3242,9 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
 - **Greens of killed ships** follow `[DPrizeWeight]` where `Prize:UseDeathPrizeWeights` is 1 (as ASSS), and **energy
   beside ships** follows `Misc:SeeEnergy` and `SpecSeeEnergy`. Both are off where a settings file doesn't name them.
 - Gigamon's server is GPLv2 without "or later", which our licence can't take in: read for facts only, nothing copied.
+- **Attaching** (owner, 2026-12-30: pilots attach after a respawn to be back in the fight quickly, and a hunter asks for
+  reinforcements). Bots (`bots::versus_attach`) attach to a teammate at least 45 tiles nearer to the enemy, but not into the
+  middle of a fight, and let go soon; they come when a person says "attach" on team chat (also "rigel attach",
+  "attach to rigel", "detach"), one after the other because `TurretLimit` is 1; and they ask for it themselves on a hunt.
+- Team versus bots search long ways greedily (`Mover::go_far`); zero's own search gives up on this map.
 - The session log has a line `versus: ...` whenever a seat, the score or the course of a match changes.

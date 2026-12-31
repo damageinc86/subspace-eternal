@@ -273,8 +273,11 @@ fn versus_fighter() -> Node {
             leaf(portal_laid),
             leaf(warp_out),
         ]),
+        leaf(crate::versus_attach::ride),
+        leaf(crate::versus_attach::reinforce),
         seq(vec![
             leaf(v::pick_enemy),
+            leaf(crate::versus_attach::ask),
             ok(leaf(multifire_by_range)),
             ok(leaf(antiwarp_by_energy)),
             ok(leaf(lay_portal)),

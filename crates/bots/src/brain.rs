@@ -1098,6 +1098,8 @@ pub struct MapCache {
     pub duel: Option<crate::duelview::DuelView>,
     /// The Team versus match (set by [`crate::runner::Runner::set_versus`]).
     pub versus: Option<crate::versus::VersusView>,
+    /// Who asked for teammates to attach to him there.
+    pub calls: crate::versus_attach::Calls,
     /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
     pub events: Vec<String>,
     /// Base Duel (Marvin) path graphs by ship radius (pixels), the search

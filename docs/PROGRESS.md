@@ -2420,3 +2420,5 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   Whole bot matches: 0.14 ms a tick, longest 7 ms here. Other modes keep zero's search exactly.
 - Also from that log: the bots learn the map while loading (0.6 s freeze at "GO!"); a bot who got the number of one who was
   out could be counted on the old seat; "You now watches".
+- Attaching (his wish, same evening): bots attach after a respawn, when asked on team chat, and ask for it when hunting. In 8
+  bot matches 8 to 17 rides and 3 to 7 calls each.
