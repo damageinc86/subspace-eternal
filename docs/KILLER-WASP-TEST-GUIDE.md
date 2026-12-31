@@ -1,6 +1,7 @@
 # Killer Wasp: try it with friends, or alone
 
-**Everybody needs this same download.** Older builds can't join it, and it can't join zones that run an older build (network version 22).
+**Everybody needs this same download.** Older builds can't join it, and it can't join zones that run an older build (network version 23).
+**Your directory server and Zone Host programs need the new download too**, or they refuse the longer records.
 
 ## With friends
 
@@ -13,10 +14,11 @@
    Zone Admin, Bots, **Recall all**.
 6. Anybody types `.startkw`. The role window opens on every screen; each clicks a role. (Clicking a role of the other team moves you there.)
 7. Play. After the match the stats show for five seconds; the button **Stats for last match** (left of the energy bar) opens them any time, with
-   the tabs Last match, This match and Last round. **Records** keeps the matches.
+   the tabs Last match, This match and Last round, each with five pages: Overview, Victories, Fights, Pods and stations, Roles and freighter.
+   **Click a pilot** for everything about him, beside his team and the enemy. **Records** keeps it all: click a match, then a pilot in it. `?stats` tells your sums.
 
 **Coming into a match that is on:** he watches first. He types `.join` (or presses F11), and the window shows who is a person ("taken") and who is a bot. He
-clicks a bot, and has its place once that bot has died and its wait is over, or when the next round begins. Clicking outside the window closes it.
+clicks a bot: the bot is gone and he is in the hive **at once**, as a worker, or as the queen just outside her first pod. Clicking outside the window closes it.
 
 Worth trying: two queens dash at each other; one dashes into the other's shield; a friend joins in the middle of a round; the queen's player
 leaves in the middle of a round (another one must take over); throw a pod to a friend; block a friend at the freighter.

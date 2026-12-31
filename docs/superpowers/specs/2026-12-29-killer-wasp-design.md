@@ -441,7 +441,22 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - Picking a role and going to watch (F11) ask for no energy, alone and online, unlike every other mode.
 - **Who comes into a match that is on watches.** `.join` opens the window with the places: people "(taken)", bots "Bot: name". F11 or a ship while watching
   opens it too [call]. He may just watch as long as he likes.
-- **A bot's place** is his when that bot has died and its wait is over; he comes in where it would have. An empty place is his at once. Between two rounds
-  nobody has to wait: he comes in with the next one [call]. One waits for each place; another click gives it up; a yellow line says what he waits for.
+- **A bot's place is his at once** (owner, 2026-12-31, later: "a player should never have to wait for the bot to resolve anything"), whatever the bot is doing,
+  dead or alive. The bot goes; what it carried, pushed or sat in is free. A worker's place, also of a bot who had become a warrior: he appears in the hive as a
+  worker. A queen's: he is the queen and appears just outside the pod that opened first; the lives stay as they are [call]. Before a round he comes out of the
+  pod with the others. For a moment nobody can hurt him, as after every return.
 - While roles are being picked before a match, who watches may click a role as well and comes in with it [call].
 - Who goes to watch in a match gives his place up (a bot takes it) and comes back with `.join`. Nobody changes team in a match.
+
+## 24. Every number there is (owner, 2026-12-31: "a thorough drill-down of their performance, and their team's performance")
+
+- One list of numbers, `modes::wasp::stats::Stat` (78), in seven groups: matches and rounds, roles, kills, deaths, cargo, stations, freighter. The bookkeeping is in
+  `wasp/score.rs`. The record book has the same numbers under the same names ("kw-..."), so a new one needs a line in both lists; a test compares them.
+- **How a round was won** counts for everybody who was in it, by kind: queen kills, cargo, freighter, time; and lost the same way. Beside it: who **decided** it (the
+  last queen kill, the last pod, the push over the line) and who **had a part** in it (did some of what won it) [call].
+- A team's column adds its pilots up, but a round won is one round, and the best streak is the best one's.
+- **Window**: tabs as before, each with five pages; a click on a pilot shows all his numbers beside his team's and the enemy's. The first page lists the rounds: who won,
+  how, who decided it, how long it took. The chat says who decided a round, too.
+- **Records** (LAN and internet): the match with everybody's numbers (a click opens a pilot's), his sums, `?stats`. The story of a match says how each round ended.
+- A player's game checks what it checked before (kills, deaths, rounds and matches won and lost); the other numbers are the host's word [call].
+- Clashes of two strikes aren't counted: the host doesn't hear of those between two other computers.

@@ -3311,7 +3311,7 @@ How it is built (2026-12-30):
   set's bots are not rationed: `king_bots_timing` in `zones::game` measures both.
 - In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
 - [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
-- Network version 21; 22 since Killer Wasp was put on top of it (2026-12-30).
+- Network version 21; 22 since Killer Wasp was put on top of it (2026-12-30); 23 with Team versus over a network and the modes' many numbers (2026-12-31).
 
 ## Team versus (owner, 2026-12-30; branch `kill-game-K4-Team-versus`)
 
@@ -3339,6 +3339,9 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
   Every other mode and arena keeps the rule (`Game::low_on_energy`). Roles go to the match and not through the Ships menu,
   so the rule about one's own ship never stands in their way.
 - **Killer Wasp has no ship changes at all** (owner, 2026-12-31), in a match or between matches. Who comes into a match that is on watches; `.join` shows him
-  the places, and he takes a bot's after its next death (section 23 of the mode's design).
+  the places, and he takes a bot's at once (section 23 of the mode's design). Nobody ever waits for a bot.
 - Team versus bots search long ways greedily (`Mover::go_far`); zero's own search gives up on this map.
+- **Over a network** since 2026-12-31, with substitutes, `?return` after leaving, groups, ratings (`modes::rating`) and all its numbers in the records: section 10 of its design.
+- **Modes with many numbers of their own** (Killer Wasp, Team versus) name them once in the mode and once in `server::records::Number`; tests keep both lists the
+  same. A pilot's list of numbers may be 9,000 letters long (2,500 before), so directories must be of this build.
 - The session log has a line `versus: ...` whenever a seat, the score or the course of a match changes.

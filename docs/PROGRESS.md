@@ -2537,3 +2537,16 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - The state of a match as told has a new form (`VERSION` 2 in `modes/wasp/net.rs`) while the network version stays 22 as he wants: everybody needs this build.
 - Next: his test; the merge into `main` is his.
 
+## 2026-12-31 — The final build of the branch: `.join` at once, all numbers, Team versus online (owner)
+
+- His words: "never have to wait for the bot", stats with "a thorough drill-down", and "a 100% complete status, including the networking for the team versus and king of
+  the hill modes".
+- `.join`: at once, whatever the bot does (`wasp/join.rs`); no more waiting line. A queen starts just outside the first pod.
+- Killer Wasp keeps 78 numbers (`wasp/stats.rs`, `wasp/score.rs`), in the window (five pages, a sheet for each pilot), the records and `?stats`.
+- Team versus over LAN and internet, in the list of ready-made zones: seats, substitutes, `?return`, groups, waits, ratings, records. Tests: `a_team_versus_match`, also over a
+  bad connection; two real programs on one machine.
+- King of the Hill was online already (its tests: `king_of_the_hill`, also over a bad connection); crowns beside Killer Wasp and Team versus are tested now.
+- **Network version 23.** Directories and Zone Hosts must be of this build: a pilot's numbers can be longer than older ones take.
+- Not built, from Team versus' design: several matches at once (L63), its numbers in the Game mode editor (L64).
+- Not tried: two separate computers, and a Killer Wasp or Team versus match over the real internet. That is his test.
+- Next: his test; the squash-merge into `main` is his.

@@ -385,17 +385,18 @@ that it still happens before fixing it.
   into bays, catch throws, and do what a teammate types on team chat; step 4, polish. To ask him: is Normal too easy or too hard, is the push of 45 seconds
   too fast, is the laser too strong on the open map; does he like bots filling up the ready-made zone from the start.
 
-- **L55. Killer Wasp's own numbers in the records and `?stats`** (2026-12-31; his rule of 2026-12-30: a mode isn't finished before they are): kills, deaths,
-  rounds, matches and time are kept; pods home, thrown in, claims, upgrades, pushing and blocks are only in the stats window. They need new
-  names in `server::records::Number`, which every directory must know first.
-
 **Team versus** (2026-12-30; numbers left free for other branches before these)
 
 - **L60. The league version and captains picking teams** (idea K5): rosters, `?allowsub`, burned items. Left out by agreement.
 - **L61. Team versus bots and their rockets**: they seldom use them, so most are lost with the ship.
 - **L62. The arena builder doesn't check the start spots** a Team versus map needs; `?next` says what is missing.
+- **L63. Several Team versus matches at once** (approved design, part 5): copies of the arena and one queue for all. Now each arena has one match; more arenas with the
+  mode in a zone give more matches, each with its own queue.
+- **L64. Team versus numbers in the Game mode editor** (part 6): lives, times, pilots per team and so on are changed in the mode's file with Notepad.
 
 ## Settled
+
+- **L55. Killer Wasp's own numbers in the records and `?stats`**: built 2026-12-31, all 78 (design, section 24).
 
 - **Q47** (2026-12-30): a thrown nugget rolls out like the original's ball, but **only teammates catch it**; an enemy knocks it away, and then nobody
   has it until it lies still. Built the same day.

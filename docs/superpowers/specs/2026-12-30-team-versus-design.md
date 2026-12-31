@@ -211,3 +211,16 @@ substitute over a bad connection; two matches at once with sixteen simulated pla
 mode give the very same results as before; ratings against the published method's worked examples.
 
 **Session log**: queue, teams with ratings, every change of a seat, ship changes, the end and its reason, penalties.
+
+## 10. Over a network (2026-12-31, on the Killer Wasp branch: the owner wants "the networking for the team versus and king of the hill modes" in the final build)
+
+- The host runs the match; everybody else shows it (`Versus::told` and `hear`). Commands and the wish for a ship go to him as quiet lines (".tv next").
+- In a match a player's own computer changes neither ship nor team; the host puts it right if it does. Who comes into the arena watches.
+- Who leaves the arena finds his seat again by his name: `?return`. A connection that broke is given up after 30 s; his own 30 s begin then.
+- Limited items: his computer is told what his ship may have. Hits and damage are counted from what each player's game says it took.
+- **Records**: 23 numbers ("tv-...") in `versus_stats::NUMBERS`; matches as "Freq 1 won 12 - 9" or "Draw 5 - 5". Won and lost count for everybody who kept his seat, out of lives or not.
+- **Ratings** (`modes::rating`) are built more simply than section 5 says [call]: each kill between people moves both at once by the same points (Elo's rule, larger while
+  they are new) instead of Weng and Lin's method at the end of the match. So a rating is 1500 plus the points won less those lost: two sums, like every other number in the
+  signed record, and nobody dodges a loss by leaving. Who meets whom counts as the owner decided: never bots, never the result.
+- **Groups** and the **wait** after spoiling a match are as in sections 2 and 5; alone with bots there is no wait.
+- **Not built**: several matches at once (part 5), and the list of numbers in the Game mode editor (part 6). Leftovers L63, L64.
