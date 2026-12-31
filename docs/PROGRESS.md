@@ -2384,6 +2384,16 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 
 - The owner wants to talk about more game modes in a new chat. `docs/HANDOFF.md` is new, for that; the old one is `docs/HANDOFF-internet.md`.
 
+## 2026-12-30 — King of the Hill (branch `legacy-mode-king-of-the-hill`)
+
+- The original mode with the disc's KING map and settings, the Crowns switch in every arena, bots who know about
+  crowns, LAN, internet and records. `docs/DESIGN.md`, last section; design and plan in `docs/superpowers/`.
+- Everybody he plays with needs the build (network version 21). If the Killer Wasp branch raised it too, whichever is merged second
+  raises it again.
+- After his question about smooth play: the King bots' route searches are rationed. The SVS bots stay as they are (his
+  decision, L53 in the leftovers).
+- He tested the build of run 52877116490: "that worked great". Next: his squash-merge into `main`.
+
 ## 2026-12-30 — Team versus (K4): questions answered, design written
 
 - Branch `kill-game-K4-Team-versus` from `main` (git allows no space in the owner's name for it).
@@ -2426,3 +2436,17 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   changing ship and watching need full energy in every arena (`Game::low_on_energy`; the ship settings editor is left out, as its
   panel and ship go together). New questions Q51 and Q52.
 - Owner's answers: Q51 no (changing arena stays free of the energy rule), Q52 yes (your own ship again: nothing happens). Built.
+
+## 2026-12-30 — King of the Hill merged into Team versus
+
+- `main` (a0333cc, King of the Hill) merged into `kill-game-K4-Team-versus`, before part 2 (owner). State before it: branch
+  `backup-team-versus-before-king`.
+- Route searches (`nodes::path_to`): each kind of bot keeps its own limit. King bots `thrifty` (also in a Team versus arena), Team
+  versus arenas `go_far`, all others zero's search. Test: `each_kind_of_bot_has_its_own_limit`.
+- Crowns can be switched on beside a Team versus match (`crowns_beside_a_match`). One message for one player: `Out::Private` (ours was
+  called `Tell`).
+- Checked: SVS, King, Trench Wars and Team versus bots fly tick for tick as before the merge; every line of this branch's 13
+  commits is there or was joined with King's.
+- Network version stays 21: this branch changes no messages yet. Part 2 raises it to 22.
+- New rule of the owner (`CLAUDE.md`): every mode records all its statistics in LAN and internet games. For Team versus: part 2.
+- Next: he tests the merged build. **Part 2 only after he says so.**

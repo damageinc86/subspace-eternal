@@ -312,7 +312,7 @@ fn all(text: String) -> Out {
 }
 
 fn tell(player: u16, text: impl Into<String>) -> Out {
-    Out::Tell {
+    Out::Private {
         player,
         text: text.into(),
     }

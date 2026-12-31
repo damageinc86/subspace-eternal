@@ -42,7 +42,7 @@ Don't ask these again.
   single-player test bench too.
 - **Custom rules later through a sandboxed script language** (Lua or Rhai, a goal
   in DESIGN). Nothing of it is built.
-- **King of the Hill** (crowns): later, as a module a zone admin can switch on
+- **King of the Hill** (crowns): built 2026-12-30 (`docs/DESIGN.md`, last section). It was: later, as a module a zone admin can switch on
   in a running zone, or as a mode with its own arena. Some day all of ASSS's
   modules should run in any zone crate.
 - Ideas he named: a **TF2-style payload mode**, **racing**, custom digit sheets
@@ -68,7 +68,7 @@ Don't ask these again.
 
 - **The ball.** No powerball in `sim`: no ball, no goals, no `[Soccer]` rules.
   Goal tiles (172) are read from the map and do nothing.
-- **Crowns** (`[King]`), the **jackpot**, **speed games**, `[Cost]` (buying),
+- (Crowns are built since 2026-12-30.) The **jackpot**, **speed games**, `[Cost]` (buying),
   `[Territory]`.
 - Rounds, lives, time limits and teams picked by the game, as parts that any mode
   could use. Turf and Base Duel each have their own rounds and countdowns.

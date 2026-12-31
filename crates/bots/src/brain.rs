@@ -1073,6 +1073,8 @@ pub struct MapCache {
     /// Last answers to throttled route questions, by (bot, goal tile x,
     /// goal tile y, frequency). See [`MapCache::recent_route`].
     route_memo: std::collections::HashMap<(u16, u16, u16, u16), RouteMemo>,
+    /// When the next thrifty bot may search a route ([`crate::nodes::path_to`]).
+    pub next_search: u32,
     /// The tick `route_work` counts for, and the search work spent in it.
     route_tick: u32,
     route_work: usize,
@@ -1100,6 +1102,9 @@ pub struct MapCache {
     pub versus: Option<crate::versus::VersusView>,
     /// Who asked for teammates to attach to him there.
     pub calls: crate::versus_attach::Calls,
+    /// The King of the Hill round, while one is on (set by
+    /// [`crate::runner::Runner::set_king`]).
+    pub king: Option<crate::king::KingView>,
     /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
     pub events: Vec<String>,
     /// Base Duel (Marvin) path graphs by ship radius (pixels), the search
@@ -1189,8 +1194,7 @@ impl MapCache {
     }
 
     /// Note what a search of [`crate::nodes::path_to`] cost.
-    pub(crate) fn worked(&mut self, tick: u32) {
-        let n = self.search.as_ref().map_or(0, |s| s.last_expansions());
+    pub(crate) fn worked(&mut self, tick: u32, n: usize) {
         if self.work_tick.0 != tick {
             self.work_tick = (tick, 0);
         }

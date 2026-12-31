@@ -123,7 +123,7 @@ impl Arena {
 
     fn said(&self, what: &str) -> bool {
         self.out.iter().any(|o| match o {
-            Out::Message { text, .. } | Out::Tell { text, .. } => text.contains(what),
+            Out::Message { text, .. } | Out::Private { text, .. } => text.contains(what),
             _ => false,
         })
     }
@@ -638,7 +638,7 @@ fn the_file_and_its_limits() {
         panic!("{m:?}")
     };
     assert_eq!((r.size, r.lives, r.bots, r.time_limit), (2, 5, false, 1800));
-    assert!(m.no_flags() && !m.no_flags_no_warp());
+    assert!(m.no_flags() && !m.no_warp());
     let bad = crate::parse(&format!("{text}lives = 0\n")).unwrap_err();
     assert_eq!(bad, "line 6: lives must be a whole number from 1 to 99");
     // Other kinds don't know these lines.

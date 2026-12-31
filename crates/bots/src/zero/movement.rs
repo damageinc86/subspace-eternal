@@ -47,6 +47,9 @@ pub struct Mover {
     /// Drop the path on any door change, not only a path past doors
     /// (Trench Wars does).
     pub clear_on_doors: bool,
+    /// Look for no new path now: go on along the old one, as if none was
+    /// found.
+    pub hold: bool,
     // Blackboard keys of `FollowPathNode`.
     last_bounce_tick: u32,
     last_bounce_tick_check: u32,
@@ -146,7 +149,7 @@ impl Mover {
                 build = false;
             }
         }
-        if build {
+        if build && !self.hold {
             // Keep the old path if no new one is found.
             let new_path = find_path(graph, search, map, me.position, target, freq);
             if !new_path.is_empty() {

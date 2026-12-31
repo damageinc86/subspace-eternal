@@ -12,6 +12,7 @@ pub mod behaviours;
 pub mod brain;
 pub mod command;
 pub mod duelview;
+pub mod king;
 pub mod lineup;
 pub mod maths;
 pub mod nodes;

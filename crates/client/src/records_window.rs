@@ -9,7 +9,7 @@ use crate::world_records;
 use accounts::results::{Played, Told};
 use macroquad::prelude::*;
 use net::player::Id;
-use server::records::{Entrant, Head, Mark, Match, Number, Pilot, Record, View};
+use server::records::{Entrant, Head, Mark, Match, Number, Pilot, Record, View, KING};
 use sim::settings::ShipKind;
 
 const COLUMNS: usize = 90;
@@ -173,8 +173,9 @@ pub fn ratio(kills: u64, deaths: u64) -> String {
 fn won_lost(r: &Record<String>) -> (u64, u64) {
     let s = |a, b, c| r.stats.get(a) + r.stats.get(b) + r.stats.get(c);
     (
-        s(Number::MatchesWon, Number::RoundsWon, Number::GamesWon),
-        s(Number::MatchesLost, Number::RoundsLost, Number::GamesLost),
+        s(Number::MatchesWon, Number::RoundsWon, Number::GamesWon) + r.stats.get(Number::KingWon),
+        s(Number::MatchesLost, Number::RoundsLost, Number::GamesLost)
+            + r.stats.get(Number::KingLost),
     )
 }
 
@@ -238,6 +239,14 @@ fn pilot_lines(p: &Pilot, r: &Record<String>, sure: [(u64, u64); 2]) -> Vec<Line
         n(Number::Rides),
         n(Number::Riders)
     )));
+    out.push(line(format!(
+        "Greens {}   Bricks {}   Rockets {}   Decoys {}   Portals {}",
+        n(Number::Greens),
+        n(Number::Bricks),
+        n(Number::Rockets),
+        n(Number::Decoys),
+        n(Number::Portals)
+    )));
     out.push(line(String::new()));
     out.push(heading(
         "Weapon                Shots     Hits  Kills with it",
@@ -294,6 +303,35 @@ fn pilot_lines(p: &Pilot, r: &Record<String>, sure: [(u64, u64); 2]) -> Vec<Line
                 n(lost)
             )));
         }
+    }
+    let rounds = n(Number::KingRounds) + n(Number::KingWon) + n(Number::CrownsBack);
+    if rounds > 0 {
+        out.push(line(String::new()));
+        out.push(heading("King of the Hill"));
+        out.push(line(format!(
+            "Rounds played {}   won {}   points won {}",
+            n(Number::KingRounds),
+            n(Number::KingWon),
+            n(Number::KingPoints)
+        )));
+        out.push(line(format!(
+            "Crowns earned back {}   lost by dying {}, by time {}, by leaving {}",
+            n(Number::CrownsBack),
+            n(Number::CrownsDied),
+            n(Number::CrownsExpired),
+            n(Number::CrownsLeft)
+        )));
+        out.push(line(format!(
+            "Killed with a crown: people {}, bots {}   Kills while crowned {}",
+            n(Number::CrownKills),
+            n(Number::CrownKillsBots),
+            n(Number::CrownedKills)
+        )));
+        out.push(line(format!(
+            "Time with a crown {}   longest {}",
+            hours(n(Number::CrownTime)),
+            clock(n(Number::Reign) / 100)
+        )));
     }
     if n(Number::Tags) > 0 {
         out.push(line(format!("Warp-in tiles touched {}", n(Number::Tags))));
@@ -378,19 +416,14 @@ fn match_lines(m: &Match) -> Vec<Line> {
             out.push(line(format!("{what}: {}", names.join(", "))));
         }
     }
-    let mut team = None;
-    for e in &m.entrants {
-        if team != Some(e.team) {
-            team = Some(e.team);
-            out.push(line(String::new()));
-            out.push(heading(&format!(
-                "{:<20}    K     D | Bots K     D |  Given  Taken  Flags Tags    Time",
-                format!("Freq {}", e.team)
-            )));
-        }
-        out.push(entrant_row(e));
-    }
+    let all: Vec<&Entrant> = m.entrants.iter().collect();
+    out.extend(table(&h.kind, all));
     out.push(line(String::new()));
+    if h.kind == KING {
+        out.push(line(
+            "Crown: kills of pilots who had a crown. King: 1 for the winner.".into(),
+        ));
+    }
     out.push(line(
         "(b): a bot. Bots have no records of their own.".into(),
     ));
@@ -408,8 +441,47 @@ fn match_lines(m: &Match) -> Vec<Line> {
     out
 }
 
-pub fn entrant_row(e: &Entrant) -> Line {
+fn crown_kills(e: &Entrant) -> u64 {
+    e.stats.get(Number::CrownKills) + e.stats.get(Number::CrownKillsBots)
+}
+
+/// Everybody's numbers in a match of that kind.
+pub fn table(kind: &str, mut all: Vec<&Entrant>) -> Vec<Line> {
+    let king = kind == KING;
+    let head = |who: String| {
+        let last = if king { "Crown King" } else { "Flags Tags" };
+        heading(&format!(
+            "{who:<20}    K     D | Bots K     D |  Given  Taken  {last}    Time"
+        ))
+    };
+    let mut out = Vec::new();
+    if king {
+        // Everybody for himself: one list, the king on top.
+        all.sort_by_key(|e| std::cmp::Reverse((e.stats.get(Number::KingWon), crown_kills(e))));
+        out.push(line(String::new()));
+        out.push(head("Pilot".into()));
+    }
+    let mut team = None;
+    for e in all {
+        if !king && team != Some(e.team) {
+            team = Some(e.team);
+            out.push(line(String::new()));
+            out.push(head(format!("Freq {}", e.team)));
+        }
+        out.push(entrant_row(e, king));
+    }
+    out
+}
+
+/// `king`: with crowns in place of flags and tiles.
+fn entrant_row(e: &Entrant, king: bool) -> Line {
     let n = |x| e.stats.get(x);
+    let (a, b) = if king {
+        (crown_kills(e), n(Number::KingWon))
+    } else {
+        let flags = n(Number::FlagsTaken) + n(Number::FlagsClaimed);
+        (flags, n(Number::Tags))
+    };
     let name = if e.bot {
         format!("{} (b)", cut(&e.name, 16))
     } else {
@@ -423,8 +495,8 @@ pub fn entrant_row(e: &Entrant) -> Line {
         n(Number::DeathsBots),
         n(Number::Given),
         n(Number::Taken),
-        n(Number::FlagsTaken) + n(Number::FlagsClaimed),
-        n(Number::Tags),
+        a,
+        b,
         clock(n(Number::Played) / 100),
     );
     Line {

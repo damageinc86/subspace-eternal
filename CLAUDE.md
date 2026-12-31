@@ -34,6 +34,10 @@ owner (damageinc86). Keep it up to date when decisions change.
   (owner, 2026-12-08; see "Session log in every build" in `docs/DESIGN.md`).
   Keep it, add events for new systems, and ask for the log when
   troubleshooting.
+- Every game mode, and every add-on ticked in an arena (Crowns, for example),
+  always records and saves all its statistics, in LAN and internet games
+  (owner, 2026-12-30). A new mode isn't finished before its numbers are in the
+  records and `?stats`.
 - Every list in every menu moves with the mouse wheel (owner,
   2026-12-09): any new menu or list gets wheel scrolling from the start.
 - Whatever takes longer than a few seconds shows a progress bar (owner,

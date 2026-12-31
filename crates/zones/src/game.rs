@@ -40,6 +40,8 @@ pub struct ZoneArenas {
     pub zone: crate::zonecrate::ZoneCrate,
     /// The arena we're in (index in `zone.arenas`; 0 is the main arena).
     pub current: usize,
+    /// Its Crowns switch as the file has it.
+    pub crowns: bool,
 }
 
 /// The local game: one arena ([`World`]) with our player in it, stepped at
@@ -114,6 +116,10 @@ pub struct Game {
     pub arena_counts: Vec<u16>,
     /// Our name there (else we are "You").
     pub my_name: Option<String>,
+    /// Crowns switched on beside the arena's mode (owner, 2026-12-30).
+    pub crowns: bool,
+    /// In somebody's beacon: `?resetkoth` was typed, to be told to him.
+    pub king_reset: bool,
 }
 
 /// A player's name as the mode says it.
@@ -167,6 +173,7 @@ impl Game {
         g.cfg = cfg;
         g.mode = modes::Runner::new(&mode);
         g.mode_info = mode;
+        g.crowns = c.crowns();
         g.apply_mode_rules();
         let (mut lineup, perms, problems) = match &c.lineup {
             Some(text) => crate::bot_files::parse_zone(text),
@@ -269,7 +276,12 @@ impl Game {
                 g
             }
         };
+        if let Some(on) = crate::zonecrate::arena_crowns(c, &a.name) {
+            g.crowns = on;
+            g.apply_mode_rules();
+        }
         g.zone_arenas = Some(ZoneArenas {
+            crowns: g.crowns,
             file: file.to_owned(),
             zone: c.clone(),
             current: i,
@@ -309,7 +321,16 @@ impl Game {
         if self.lan {
             return Err("A LAN beacon can't keep its bots yet. Use Save as set.".into());
         }
-        if self.zone_arenas.is_some() {
+        if let Some(z) = &mut self.zone_arenas {
+            if z.crowns != self.crowns {
+                let arena = &z.zone.arenas[z.current].name;
+                crate::bot_files::save_arena_crowns(&z.file, arena, self.crowns)?;
+                z.crowns = self.crowns;
+                return Err(
+                    "The Crowns switch is saved. Bots can't be saved in zones of several arenas yet."
+                        .into(),
+                );
+            }
             return Err("Saving bots isn't available for zones of several arenas yet.".into());
         }
         let mut text = crate::bot_files::zone_text(&self.bots.lineup, &self.permissions);
@@ -318,6 +339,7 @@ impl Game {
         }
         match &mut self.zone {
             Some((file, c)) => {
+                c.set_crowns(self.crowns);
                 c.lineup = Some(text);
                 crate::bot_files::save_crate(file, c)
             }
@@ -381,6 +403,8 @@ impl Game {
             lan: false,
             arena_counts: Vec::new(),
             my_name: None,
+            crowns: false,
+            king_reset: false,
         };
         // The ship appears on the first tick.
         game.run_tick(Input::NONE);
@@ -555,6 +579,21 @@ impl Game {
         }));
         self.bots
             .set_warzone(!member && matches!(self.mode_info.kind, modes::ModeKind::Warzone));
+        let king = self.mode.king().filter(|k| k.playing()).map(|k| {
+            let rules = &self.world.arena.king;
+            bots::king::KingView {
+                pilots: (0..self.world.players.len() as u16)
+                    .map(|id| bots::king::KingPilot {
+                        time: k.time_left(id),
+                        deaths_left: k.deaths_left(rules, id).unwrap_or(0),
+                        kills_left: k.kills_left(rules, id),
+                    })
+                    .collect(),
+                full: rules.expire_time,
+                min_bounty: rules.min_bounty,
+            }
+        });
+        self.bots.set_king(king);
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
         }
@@ -582,13 +621,14 @@ impl Game {
         tick_stage(4, tick);
         let out = if self.world.role == sim::remote::Role::Member {
             // The beacon runs the mode; we only watch it.
-            self.mode.watch();
+            self.mode.watch(&self.world, self.me);
             Vec::new()
         } else {
             self.mode.tick(&mut self.world, &name)
         };
         tick_stage(5, tick);
         self.log_versus(&out);
+        self.log_crowns(&out);
         self.mode_out.extend(out);
         let mut events = std::mem::take(&mut self.world.events);
         self.region_events(&events);
@@ -698,11 +738,65 @@ impl Game {
     }
 
     /// The mode's rules for the world: Base Duel turns the flag game and
-    /// warping to a random spot off.
+    /// warping to a random spot off, King of the Hill the flags.
     pub fn apply_mode_rules(&mut self) {
-        let off = self.mode_info.no_flags_no_warp();
         self.world.flags_off = self.mode_info.no_flags() || self.world.arena.sniper_1996;
-        self.world.warp_off = off;
+        self.world.warp_off = self.mode_info.no_warp();
+        let crowns = self.crowns_on();
+        self.mode.set_crowns(crowns);
+    }
+
+    /// Whether King of the Hill is the mode itself.
+    pub fn king_mode(&self) -> bool {
+        self.mode_info.kind == modes::ModeKind::King
+    }
+
+    /// Whether there are crowns here: the mode's own, or switched on.
+    pub fn crowns_on(&self) -> bool {
+        self.king_mode() || self.crowns
+    }
+
+    /// The Crowns switch of this arena (arena builder, Zone Admin; owner,
+    /// 2026-12-30). On: a round begins within five seconds. Off: all crowns
+    /// go, nobody wins.
+    pub fn set_crowns(&mut self, on: bool) {
+        if self.crowns != on {
+            let word = if on { "on" } else { "off" };
+            crate::freeze_log::event(format_args!("{}crowns switched {word}", self.log_name()));
+        }
+        self.crowns = on;
+        let on = self.crowns_on();
+        self.mode.set_crowns(on);
+    }
+
+    /// The answer to `?crown` for player `id`.
+    pub fn crown_line(&self, id: u16) -> String {
+        match self.mode.king() {
+            Some(k) => k.line(&self.world.arena.king, id),
+            None => "No crowns in this arena.".into(),
+        }
+    }
+
+    /// `?resetkoth`: a new round now. False: no crowns here.
+    pub fn restart_king(&mut self) -> bool {
+        if self.world.role == sim::remote::Role::Member {
+            self.king_reset = true;
+            return true;
+        }
+        match self.mode.restart_king(&self.world) {
+            Some(out) => {
+                self.log_crowns(&out);
+                self.mode_out.extend(out);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// While we have a crown: its seconds left, as Continuum shows them.
+    pub fn crown_timer_text(&self) -> Option<String> {
+        let t = self.mode.king()?.time_left(self.me)?;
+        Some(format!("{}.{}", t / 100, t / 10 % 10))
     }
 
     /// A chat line we typed, offered to the game mode first (Base Duel's
@@ -770,7 +864,9 @@ impl Game {
         self.mode_out.extend(out);
         match answer {
             ShipAnswer::Free => return false,
-            ShipAnswer::Refused(text) => self.mode_out.push(modes::Out::Tell { player: me, text }),
+            ShipAnswer::Refused(text) => {
+                self.mode_out.push(modes::Out::Private { player: me, text })
+            }
             ShipAnswer::Done => {}
         }
         true
@@ -812,6 +908,31 @@ impl Game {
             _ => 2,
         };
         shown.then_some((energy, part))
+    }
+
+    fn log_crowns(&self, out: &[modes::Out]) {
+        use modes::Out;
+        for o in out {
+            let line = match o {
+                Out::CrownsGiven { pilots } => format!("round starts, {} crowns", pilots.len()),
+                Out::Crown { player, on, cause } => {
+                    let word = if *on {
+                        "gets a crown"
+                    } else {
+                        "loses his crown"
+                    };
+                    let (name, left) = (self.player_name(*player), cause.text());
+                    let there = self.mode.king().map_or(0, |k| k.crowns().len());
+                    format!("{name} {word} ({left}), {there} left")
+                }
+                Out::KingWon { winners, points } => {
+                    let names: Vec<_> = winners.iter().map(|w| self.player_name(*w)).collect();
+                    format!("won by {}, {points} points each", names.join(", "))
+                }
+                _ => continue,
+            };
+            crate::freeze_log::event(format_args!("{}king: {line}", self.log_name()));
+        }
     }
 
     /// What tells a beacon's lines in the session log from ours.
@@ -1209,6 +1330,7 @@ impl Game {
         g.mode = modes::Runner::new(&mode);
         g.extended = crate::extended::ExtendedPlan::for_arena(&mode, start);
         g.mode_info = mode;
+        g.crowns = start.crowns;
         g.apply_mode_rules();
         Ok((g, warnings))
     }
@@ -1235,6 +1357,12 @@ impl Game {
             self.world.change_ship(id, kind);
             let p = &mut self.world.players[i];
             p.set_score(Default::default());
+        }
+        // A round for the crown begins anew too.
+        if self.world.role != sim::remote::Role::Member
+            && self.mode.king().is_some_and(|k| k.playing())
+        {
+            self.restart_king();
         }
     }
 
@@ -1453,6 +1581,7 @@ mod tests {
         crate::arena_builder::Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name: "trench-turf.mode".into(),
             mode_text: include_str!("../../../assets/modes/trench-turf.mode").into(),
             settings_name: "trench.conf".into(),
@@ -1636,6 +1765,167 @@ mod tests {
         assert!(started, "the first round starts after 40 s");
         assert_eq!(g.world.flag_game.flags.len(), 3);
         assert!(g.time_text().contains("flag"), "{}", g.time_text());
+    }
+
+    /// The original's zone, played by bots: rounds are fought out and won,
+    /// and there is nothing but crowns.
+    #[test]
+    fn the_king_of_the_hill_zone_plays() {
+        let mut g = from_builtin("king");
+        assert!(g.king_mode() && g.crowns_on() && g.world.flags_off);
+        let k = g.world.arena.king;
+        assert_eq!((k.death_count, k.expire_time), (1, 30000), "the disc's");
+        assert_eq!((k.min_bounty, k.recover_kills), (75, 2));
+        assert_eq!(k.adjust_time, 3000);
+        assert_eq!(g.bots.lineup.bots.len(), 8);
+        g.start_greens(Some(4711));
+        let (mut won, mut back) = (Vec::new(), 0);
+        // Half an hour.
+        for t in 0..180_000u32 {
+            g.run_tick(Input::NONE);
+            for o in std::mem::take(&mut g.mode_out) {
+                match o {
+                    modes::Out::KingWon { winners, points } => won.push((t, winners, points)),
+                    modes::Out::Crown { on: true, .. } => back += 1,
+                    _ => {}
+                }
+            }
+            g.events.clear();
+        }
+        println!("{won:?} won back {back}");
+        assert!(won.len() >= 2, "{won:?}");
+        assert!(won.iter().all(|w| w.2 == 81 / w.1.len() as i64), "{won:?}");
+        assert!(g.world.flag_game.flags.is_empty());
+    }
+
+    /// Who wins rounds: bots who know about crowns, or the same bots
+    /// without that? Same pilots, sides swapped.
+    /// cargo test -p zones king_bots_report -- --ignored --nocapture
+    #[test]
+    #[ignore = "a report"]
+    fn king_bots_report() {
+        use bots::behaviours::Behaviour;
+        let (mut wins, mut rounds) = ([0, 0], 0);
+        for seed in 0..8i32 {
+            let mut g = from_builtin("king");
+            // (Nobody idles on a team.)
+            let me = g.me;
+            g.world.spectate(me, true);
+            for (i, b) in g.bots.lineup.bots.iter_mut().enumerate() {
+                b.spec.ship = ShipKind::Warbird;
+                b.spec.skill = bots::skill::Skill::Normal;
+                b.spec.freq = bots::set::Freq::Fixed(i as u16);
+                let knows = (i as i32 + seed) % 2 == 0;
+                b.spec.behaviour = match knows {
+                    true => Behaviour::KingFighter,
+                    false => Behaviour::PubFighter,
+                };
+            }
+            g.start_greens(Some(100 + seed));
+            for _ in 0..240_000u32 {
+                g.run_tick(Input::NONE);
+                for o in std::mem::take(&mut g.mode_out) {
+                    let modes::Out::KingWon { winners, .. } = o else {
+                        continue;
+                    };
+                    rounds += 1;
+                    for w in winners {
+                        let name = g.player_name(w);
+                        let b = (g.bots.lineup.bots.iter())
+                            .find(|b| b.spec.name == name)
+                            .unwrap();
+                        wins[usize::from(b.spec.behaviour == Behaviour::KingFighter)] += 1;
+                    }
+                }
+                g.events.clear();
+            }
+        }
+        println!("{rounds} rounds: {} without, {} with", wins[0], wins[1]);
+    }
+
+    /// How long bots with crowns take to think, beside the same without.
+    /// cargo test --release -p zones king_bots_timing -- --ignored --nocapture
+    #[test]
+    #[ignore = "timing: run with --release -- --ignored"]
+    fn king_bots_timing() {
+        use bots::behaviours::Behaviour::{KingFighter, PubFighter};
+        for (zone, count) in [("king", 8), ("king", 32), ("svs", 32), ("trench", 32)] {
+            for behaviour in [PubFighter, KingFighter] {
+                let mut g = from_builtin(zone);
+                let me = g.me;
+                g.world.spectate(me, true);
+                g.world.arena.king.expire_time = 30_000;
+                g.world.arena.king.recover_kills = 2;
+                g.set_crowns(true);
+                // (Some zones begin without bots.)
+                g.bots.lineup.load(&bots::set::builtin_sets()[0]);
+                let one = g.bots.lineup.bots[0].clone();
+                g.bots.lineup.bots = (0..count)
+                    .map(|i| {
+                        let mut b = one.clone();
+                        b.spec.name = format!("Bot {i}");
+                        b.spec.ship = ShipKind::ALL[i % 8];
+                        b.spec.behaviour = behaviour;
+                        b.spec.freq = bots::set::Freq::Fixed(i as u16);
+                        b
+                    })
+                    .collect();
+                // (All at once they would only blow each other up.)
+                g.bots.lineup.dispersal.bring_in = bots::lineup::BringIn::Every(1);
+                g.bots.lineup.deploy_all = true;
+                g.start_greens(Some(7));
+                for _ in 0..6000 {
+                    g.run_tick(Input::NONE);
+                }
+                let mut all = Vec::new();
+                let (mut kills, mut shots) = (0, 0);
+                for _ in 0..30_000 {
+                    let start = std::time::Instant::now();
+                    g.run_tick(Input::NONE);
+                    all.push(start.elapsed().as_micros());
+                    for e in &g.events {
+                        kills += u32::from(matches!(e, Event::Killed { .. }));
+                        shots += u32::from(matches!(e, Event::Fired { .. }));
+                    }
+                    g.events.clear();
+                    g.mode_out.clear();
+                }
+                all.sort_unstable();
+                let mean = all.iter().sum::<u128>() / all.len() as u128;
+                let (high, most) = (all[all.len() * 999 / 1000], all[all.len() - 1]);
+                let flying = g.world.players.iter().filter(|p| !p.left && !p.spectating);
+                println!(
+                    "{zone}, {} {behaviour:?}: {mean} us a tick, 1 in 1000 over {high}, most {most}; \
+                     {kills} kills, {shots} shots",
+                    flying.count()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crowns_switch_on_and_off_beside_another_mode() {
+        let mut g = from_builtin("svs");
+        g.bots.lineup.load(&bots::set::builtin_sets()[0]);
+        g.bots.lineup.dispersal.bring_in = bots::lineup::BringIn::AllAtOnce;
+        g.bots.lineup.deploy_all = true;
+        for _ in 0..1000 {
+            g.run_tick(Input::NONE);
+        }
+        assert_eq!(g.crown_line(g.me), "No crowns in this arena.");
+        assert!(!g.restart_king());
+        g.set_crowns(true);
+        for _ in 0..500 {
+            g.run_tick(Input::NONE);
+        }
+        assert!(g.mode.has_crown(g.me));
+        assert_eq!(g.crown_timer_text().as_deref(), Some("300.0"));
+        assert!(!g.world.flags_off, "the flag game goes on");
+        g.mode_out.clear();
+        g.set_crowns(false);
+        g.run_tick(Input::NONE);
+        assert!(!g.mode.has_crown(g.me) && g.crown_timer_text().is_none());
+        assert!(g.mode_out.is_empty(), "nobody wins");
     }
 
     /// The whole game of a built-in zone, bots, greens and mode, as it was
@@ -2063,6 +2353,27 @@ mod tests {
     }
 
     #[test]
+    fn an_arenas_crowns_switch_is_kept_in_its_zone() {
+        use crate::zonecrate::{read_zone, with_arena_crowns, write_zone};
+        let lib = crate::library::Library::builtin();
+        let mut bytes = write_zone("My zone", &arena_zone().arenas);
+        let on = |bytes: &[u8], i| {
+            let c = read_zone(bytes).unwrap();
+            let g = Game::from_zone_arena("z", &c, i, &lib, ShipKind::Warbird).unwrap();
+            assert_eq!(g.mode.king().is_some(), g.crowns_on());
+            g.crowns_on()
+        };
+        assert!(!on(&bytes, 0) && !on(&bytes, 1));
+        for (name, i) in [("svs", 0), ("mine", 1)] {
+            bytes = with_arena_crowns(&bytes, name, true).unwrap();
+            assert!(on(&bytes, i));
+            assert_eq!(on(&bytes, 1), i == 1);
+        }
+        bytes = with_arena_crowns(&bytes, "mine", false).unwrap();
+        assert!(on(&bytes, 0) && !on(&bytes, 1));
+    }
+
+    #[test]
     fn arena_zones_dont_save_lineups() {
         let lib = crate::library::Library::builtin();
         let mut g = Game::from_crate("z", &arena_zone(), &lib, ShipKind::Warbird, None).unwrap();
@@ -2321,6 +2632,7 @@ mod region_tests {
         let start = crate::arena_builder::Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name: "bd.mode".into(),
             mode_text: modes::baseduel::mode_text("BD", &rules),
             settings_name: "svs.conf".into(),
@@ -2353,6 +2665,7 @@ mod region_tests {
         let pack = crate::arena_builder::pack::ArenaPack {
             number: String::new(),
             assignments: None,
+            crowns: false,
             name: "Duel".into(),
             settings_name: "svs.conf".into(),
             settings: include_str!("../../../assets/ships/svs.conf").into(),

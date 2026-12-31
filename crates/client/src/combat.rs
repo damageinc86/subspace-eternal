@@ -541,6 +541,8 @@ const RADAR_PRIZE: u32 = 23;
 const RADAR_PORTAL: u32 = 25;
 const RADAR_TEAM_FLAG: u32 = 26;
 const RADAR_ENEMY_FLAG: u32 = 31;
+/// With a King of the Hill crown.
+const RADAR_ENEMY_CROWN: u32 = 32;
 const RADAR_ENEMY_TARGET: u32 = 33;
 const RADAR_ENEMY: u32 = 34;
 const RADAR_BOMB: u32 = 35;
@@ -566,6 +568,8 @@ pub fn dot_size(flags: u16) -> f32 {
 fn enemy_row(game: &Game, enemy: &sim::player::Player, target: u32) -> u32 {
     if enemy.ship.flags > 0 && game.world.arena.flags.flagger_on_radar {
         RADAR_ENEMY_FLAG
+    } else if game.mode.has_crown(enemy.id) {
+        RADAR_ENEMY_CROWN
     } else if u32::from(enemy.ship.bounty) >= target {
         RADAR_ENEMY_TARGET
     } else {
@@ -1218,6 +1222,18 @@ mod tests {
             g.world.players[enemy as usize].ship.bounty = bounty;
             assert_eq!(colours(&g, target), [YELLOW, colour], "{bounty} {target}");
         }
+        // A crown counts for more (Continuum), in purple; not a teammate's.
+        g.set_crowns(true);
+        let id = enemy;
+        g.mode.show_king(
+            g.me,
+            Some(&modes::king::Show {
+                playing: true,
+                crowns: vec![mate, id],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(colours(&g, 20), [YELLOW, [173, 107, 247]]);
         // Flags count for more.
         g.world.players[enemy as usize].ship.bounty = 90;
         g.world.players[enemy as usize].ship.flags = 1;

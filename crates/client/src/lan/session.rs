@@ -10,7 +10,9 @@ use accounts::results::{Game as Over, Signed};
 use bots::lineup::Lineup;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
-use net::msg::{cut, BotAsk, BotRights, ChatKind, Flying, Hurt, ToClient, ToServer, MAX_TEXT};
+use net::msg::{
+    cut, BotAsk, BotRights, ChatKind, Flying, Hurt, Item, ToClient, ToServer, MAX_TEXT,
+};
 use net::player::Key;
 use server::records::Period;
 use sim::greens::Green;
@@ -669,6 +671,17 @@ impl Session {
             }
             ToClient::Round(r) => game.mode.show(&wire::view(&r)),
             ToClient::Match(m) => game.mode.show_duel(&wire::duel_shown(&m)),
+            ToClient::King(k) => {
+                let me = game.me;
+                let shown = k.map(|mut k| {
+                    // (Numbers here are ours, not the server's.)
+                    k.crowns = (k.crowns.iter())
+                        .filter_map(|&id| self.anyone(id, game))
+                        .collect();
+                    wire::crowns_shown(k)
+                });
+                game.mode.show_king(me, shown.as_ref());
+            }
             ToClient::Stats { which, stats } => {
                 game.mode.show_stats(which, stats.map(wire::table));
             }
@@ -758,6 +771,9 @@ impl Session {
             self.score = Score::default();
             self.send(true, &ToServer::ScoreReset);
         }
+        if std::mem::take(&mut game.king_reset) {
+            self.send(true, &ToServer::ResetKing);
+        }
         if let Some(time) = self.clock.server_tick(now) {
             let wait = wire::position_wait(&game.cfg);
             if let Some(mut at) = self.teller.tell(game.player(), time, wait) {
@@ -822,6 +838,8 @@ impl Session {
                     };
                     self.send(true, &m);
                 }
+                Done::Rocket { .. } => self.send(true, &ToServer::Used(Item::Rocket)),
+                Done::Portal { .. } => self.send(true, &ToServer::Used(Item::Portal)),
                 Done::DropRider { player } => {
                     if let Some(id) = self.server_id(player, game) {
                         self.send(true, &ToServer::DropRider(id));
@@ -1107,7 +1125,11 @@ mod tests {
             let mut news = self.0.borrow_mut().take_news(all);
             for n in news.iter_mut().filter(|_| self.1.get() > 0) {
                 if let Some(p) = n.people.first_mut() {
-                    p.2.stats.add(Number::KillsPeople, self.1.take());
+                    // (100 and more: crowns.)
+                    match self.1.take() {
+                        n @ 100.. => p.2.stats.add(Number::KingWon, n - 99),
+                        n => p.2.stats.add(Number::KillsPeople, n),
+                    }
                 }
             }
             news
@@ -2163,14 +2185,19 @@ mod tests {
         let var = |k: &str, or: u64| std::env::var(k).map_or(or, |v| v.parse().unwrap());
         let first = var("FIRST", 1);
         for seed in first..first + var("SEEDS", 1) {
-            for zone in ["trench", "svs"] {
+            for zone in ["trench", "svs", "king", "crowns"] {
                 busy(zone, seed, var("TICKS", 12_000) as u32);
             }
         }
     }
 
     fn busy(zone: &str, seed: u64, ticks: u32) {
-        let mut l = Lan::zone(zone, 6, 6, 5);
+        // ("crowns": as an add-on, beside the flag game.)
+        let of = if zone == "crowns" { "trench" } else { zone };
+        let mut l = Lan::zone(of, 6, 6, 5);
+        if zone == "crowns" {
+            l.host.0.borrow_mut().game.set_crowns(true);
+        }
         let mut rng = net::memory::Rng(seed * 7919 + 3);
         l.checks = true;
         l.join_as_host("Dave");
@@ -2225,6 +2252,9 @@ mod tests {
                     g.world.change_frequency(me, f);
                 }
                 39 => l.pilots[i].game.toggle_spectate(),
+                42 if rng.below(8) == 0 => {
+                    l.host.0.borrow_mut().game.restart_king();
+                }
                 40 if rng.below(3) == 0 => {
                     l.pilots[i].game.player_mut().set_score(Score::default())
                 }
@@ -2344,6 +2374,24 @@ mod tests {
         }
         // (The match's own table says the truth: they don't fit.)
         assert_eq!(marks(&l), [Mark::Altered]);
+    }
+
+    /// Nor one with a round for the crown that nobody won.
+    #[test]
+    fn a_false_crown_isnt_signed() {
+        let mut l = Lan::zone("king", 2, 0, 0);
+        l.cheated = true;
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        l.run(700, &[]);
+        l.host.1.set(100);
+        die(&mut l, a, b);
+        l.run(7000, &[]);
+        let f = [l.faults(a), l.faults(b)].concat();
+        assert!(
+            f.iter()
+                .any(|f| f.contains("rounds for the crown won or lost")),
+            "{f:?}"
+        );
     }
 
     /// Her connection breaks and she joins again at once: her old self makes
@@ -3317,6 +3365,137 @@ mod tests {
     #[test]
     fn a_trench_round_over_a_bad_connection() {
         trench(8, 5, 4);
+    }
+
+    /// The original's King of the Hill zone: everybody sees the same crowns
+    /// and his own time, wins one back, wins the round; one comes late.
+    fn king(delay: u32, loss: u32, jitter: u32) {
+        let mut l = Lan::zone("king", delay, loss, jitter);
+        l.join_as_host("Dave");
+        for (i, name) in ["Ann", "Bob"].iter().enumerate() {
+            l.join(name, 10 * i as u32);
+        }
+        let slow = 4 * delay + 4 * jitter + 60;
+        l.run(600 + slow, &[]);
+        l.pilots[0].game.bots.lineup.bots.clear();
+        l.run(slow, &[]);
+        // Without bots: a round of three.
+        l.host.0.borrow_mut().game.restart_king();
+        l.run(slow, &[]);
+        let crowns = |l: &Lan, i: usize| {
+            let p = &l.pilots[i];
+            let k = p.game.mode.king().unwrap();
+            let mut all: Vec<u16> = (k.crowns().into_iter())
+                .map(|c| p.session.server_id(c, &p.game).unwrap())
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        let same = |l: &Lan| {
+            let host = l.host.0.borrow();
+            let real = host.game.mode.king().unwrap();
+            for (i, p) in l.pilots.iter().enumerate() {
+                assert_eq!(crowns(l, i), real.crowns(), "pilot {i}");
+                let mine = p.game.mode.king().unwrap().time_left(p.game.me);
+                let told = real.time_left(l.id(i));
+                assert_eq!(mine.is_some(), told.is_some());
+                if let (Some(a), Some(b)) = (mine, told) {
+                    assert!(a.abs_diff(b) <= slow, "{a} {b}");
+                }
+            }
+        };
+        assert_eq!(crowns(&l, 1).len(), 3);
+        same(&l);
+        // Bob dies twice: his crown is gone.
+        for _ in 0..2 {
+            die(&mut l, 0, 2);
+            l.run(700, &[]);
+        }
+        let (dave, ann, bob) = (l.id(0), l.id(1), l.id(2));
+        assert!(!crowns(&l, 1).contains(&bob));
+        same(&l);
+        // He comes back with two crowned kills, and only he is told.
+        let heard = |l: &Lan, i: usize, t: &str| {
+            let all = &l.pilots[i].chat.messages;
+            all.iter().filter(|m| m.text == t).count()
+        };
+        die(&mut l, 2, 0);
+        l.run(700, &[]);
+        assert_eq!(heard(&l, 2, "1 kill left to earn back a crown."), 1);
+        assert_eq!(
+            l.pilots[2].game.crown_line(l.pilots[2].game.me),
+            "1 kill left to earn back a crown."
+        );
+        die(&mut l, 2, 1);
+        l.run(700, &[]);
+        assert_eq!(heard(&l, 2, "You earned back a crown."), 1);
+        assert_eq!(heard(&l, 1, "You earned back a crown."), 0);
+        assert_eq!(crowns(&l, 0), [dave, ann, bob]);
+        // Somebody new sees them, and has none.
+        l.join("Cy", 5);
+        l.run(slow, &[]);
+        assert_eq!(crowns(&l, 3).len(), 3);
+        same(&l);
+        // Only the host may begin anew.
+        for i in [1, 0] {
+            assert!(l.pilots[i].game.restart_king());
+            l.run(slow, &[]);
+            assert_eq!(crowns(&l, 1).len(), if i == 0 { 4 } else { 3 });
+        }
+        assert_eq!(
+            heard(&l, 1, "Only the host of this zone can use ?resetkoth."),
+            1
+        );
+        // The others lose theirs: Ann is king.
+        for who in [0, 2, 3] {
+            for _ in 0..2 {
+                assert!(crowns(&l, 1).len() > 1);
+                die(&mut l, 1, who);
+                l.run(700, &[]);
+            }
+        }
+        for p in &l.pilots {
+            assert!(p.game.mode_out.iter().any(|o| matches!(o,
+                modes::Out::Message { text, .. }
+                    if text == "King of the Hill: Ann awarded 16 points")));
+        }
+        // All of it is in the records, and nobody's game says otherwise.
+        l.run(1000, &[]);
+        let v = l.records(1);
+        let n = |who: &str, n| of(&v, who).stats.get(n);
+        assert_eq!(n("Ann", Number::KingWon), 1);
+        assert_eq!(n("Ann", Number::KingPoints), 16);
+        assert_eq!(n("Ann", Number::CrownKills), 6);
+        assert!(n("Ann", Number::CrownedKills) >= 6);
+        assert!(n("Ann", Number::CrownTime) >= n("Ann", Number::Reign));
+        assert!(n("Ann", Number::Reign) > 1000);
+        assert_eq!(n("Bob", Number::KingWon), 0);
+        assert_eq!(n("Bob", Number::KingLost), 1);
+        assert_eq!(n("Bob", Number::CrownsBack), 1);
+        assert_eq!(n("Bob", Number::CrownsDied), 2);
+        assert_eq!(n("Bob", Number::CrownsLeft), 0);
+        assert!(n("Bob", Number::KingRounds) >= 2);
+        let won = v.matches.iter().find(|m| m.result == "Ann is king");
+        let won = won.expect("the round is a match").clone();
+        assert_eq!((&won.kind[..], won.people), (server::records::KING, 4));
+        let m = l.a_match(2, won.number);
+        let ann = m.entrants.iter().find(|e| e.name == "Ann").unwrap();
+        assert_eq!(ann.stats.get(Number::KingWon), 1);
+        assert_eq!(ann.stats.get(Number::FlagPoints), 16);
+        for p in &l.pilots {
+            let w = p.session.witness.as_ref().unwrap();
+            assert_eq!(w.memory.faults, [], "{}", p.session.welcome.name);
+        }
+    }
+
+    #[test]
+    fn king_of_the_hill() {
+        king(0, 0, 0);
+    }
+
+    #[test]
+    fn king_of_the_hill_over_a_bad_connection() {
+        king(8, 5, 4);
     }
 
     /// Two on two in a zone of the host's own: rounds won by tagging and by

@@ -117,6 +117,7 @@ pub fn build(base: &Path) {
         from: from("My Duel", "bd/bdeg.lvl"),
         extended: picture("red/won.png"),
         assignments: Some(vec![(GraphicSlot::MatchVictory, "red/won.png".into())]),
+        crowns: false,
     };
     let mut files = built_in.files.clone();
     files.insert("pack.txt".into(), txt.into_bytes());
@@ -131,6 +132,7 @@ pub fn build(base: &Path) {
         extended: picture("red/flag.png"),
         // As older packs: the graphics hang on the map's folder.
         assignments: None,
+        crowns: false,
         ..duel.clone()
     };
     let mut arenas = Vec::new();

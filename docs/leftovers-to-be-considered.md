@@ -225,7 +225,9 @@ that it still happens before fixing it.
 
 - **L1.** Online play: designed and approved 2026-12-25
   (`docs/superpowers/specs/2026-12-25-internet-play-design.md`), built in eight steps.
-- **L2.** King of the Hill (crowns), as an add-on module or its own mode.
+- **L53. Ration the route searches of the SVS bots?** (2026-12-30.) Done for the King bots only. The SVS bots still ask for a long way on
+  every tick while they chase: up to 14 ms a tick with 32 of them on the SVS map, about 50 ms at worst with 8 on the King map.
+  **Owner, 2026-12-30: don't touch them.** He will open a branch of its own for the SVS bots some day, if need be.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
   notices, extra announcements, flair).
 - **L4.** Bots inside arena packs, and saving bot line-ups in zones with
@@ -389,6 +391,9 @@ that it still happens before fixing it.
 - **Q52. Picking the ship you already fly** (asked and answered 2026-12-30): **yes**, nothing happens, as in Continuum. Done.
 
 - **Q50. Full energy to change ship or watch** (asked and answered 2026-12-30): **yes**, in every arena, as in Continuum. Done.
+
+- **L2. King of the Hill** (crowns, 2026-12-30): **both**, its own mode and a "Crowns" switch in each arena. Built on the branch
+  `legacy-mode-king-of-the-hill`; `docs/DESIGN.md`, "King of the Hill and crowns in any arena".
 
 - **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.
 

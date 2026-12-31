@@ -100,6 +100,18 @@ pub(crate) fn connected(c: &mut Ctx, a: (i64, i64), b: (i64, i64)) -> bool {
 /// was seen in the last few seconds; otherwise the nearest visible enemy
 /// we can reach, after the skill's reaction delay.
 pub fn pick_nearest_enemy(c: &mut Ctx) -> Status {
+    if keep_target(c) {
+        return Success;
+    }
+    let mine = pos(me(c));
+    let candidate = visible_enemies(c.world, c.me)
+        .into_iter()
+        .find(|&e| connected(c, mine, pos(&c.world.players[e as usize])));
+    notice(c, candidate)
+}
+
+/// Whether we still have a target: an enemy seen in the last few seconds.
+pub(crate) fn keep_target(c: &mut Ctx) -> bool {
     let tick = c.world.tick;
     if let Some(t) = c.bb.target {
         if is_enemy(c.world, c.me, t) {
@@ -107,16 +119,18 @@ pub fn pick_nearest_enemy(c: &mut Ctx) -> Status {
                 c.bb.target_seen_tick = tick;
             }
             if tick.wrapping_sub(c.bb.target_seen_tick) <= FORGET_TICKS {
-                return Success;
+                return true;
             }
         }
         c.bb.target = None;
         c.bb.aim = None;
     }
-    let mine = pos(me(c));
-    let candidate = visible_enemies(c.world, c.me)
-        .into_iter()
-        .find(|&e| connected(c, mine, pos(&c.world.players[e as usize])));
+    false
+}
+
+/// Take `candidate` as the target, after the skill's reaction delay.
+pub(crate) fn notice(c: &mut Ctx, candidate: Option<u16>) -> Status {
+    let tick = c.world.tick;
     let Some(e) = candidate else {
         c.bb.noticed = None;
         return Failure;
@@ -294,11 +308,23 @@ pub(crate) fn path_to(c: &mut Ctx, goal: (i64, i64)) -> Status {
     let target = to_tiles(goal.0, goal.1);
     let map = ZMap::new(&c.world.map);
     let tick = c.world.tick;
-    // (Zero's search as it is gives up on Team versus' wide open map.)
-    let far = c.cache.versus.is_some();
+    // A long way round on a wide map costs up to 17 ms to look for, and a
+    // moving target asked for it on every tick: a thrifty bot looks less far,
+    // and waits the longer the more its last search cost; the others wait a
+    // little too, so that they don't all look at once.
+    // (King of the Hill's bots.)
+    let thrifty = c.bb.thrifty;
+    let early = |next: u32| (next.wrapping_sub(tick) as i32) > 0;
+    c.bb.mover.hold = thrifty && (early(c.bb.next_search) || early(c.cache.next_search));
+    // Zero's search as it is gives up on Team versus' wide open map: the
+    // others there look greedily, and share the work of a tick.
+    let far = c.cache.versus.is_some() && !thrifty;
     let may = c.cache.may_search(tick);
     let (graph, search) = c.cache.zero_graph(&c.world.map, radius_px);
     search.begin();
+    if thrifty {
+        search.thrifty(true);
+    }
     let mut st = Steering::default();
     let mover = &mut c.bb.mover;
     let went = if far {
@@ -306,7 +332,15 @@ pub(crate) fn path_to(c: &mut Ctx, goal: (i64, i64)) -> Status {
     } else {
         mover.go_to(&m, map, graph, search, target, tick, &mut st)
     };
-    c.cache.worked(tick);
+    let cost = search.last_expansions();
+    if thrifty {
+        search.thrifty(false);
+        if cost > 0 {
+            c.bb.next_search = tick.wrapping_add(cost as u32 / 250);
+            c.cache.next_search = tick.wrapping_add(cost as u32 / 5000);
+        }
+    }
+    c.cache.worked(tick, cost);
     if went.is_none() {
         return Failure;
     }
@@ -996,6 +1030,54 @@ mod trench_tests {
             assert_eq!(i.attach, None, "no F7 without a teammate Terrier");
             w.step(&inputs);
         }
+    }
+
+    /// Three ways to limit the search for a way, each for its own bots: the
+    /// King of the Hill's look less far and wait, Team versus' look greedily,
+    /// and the SVS bots search as zero does, on every tick if they must.
+    #[test]
+    fn each_kind_of_bot_has_its_own_limit() {
+        use crate::brain::MapCache;
+        use crate::perceive::tests::world_with;
+        use crate::skill::Skill;
+        use crate::tree::{Blackboard, Ctx, Status::*};
+        use sim::rng::VieRng;
+        // Behind a wall as high as the map with one gap far away.
+        let mut w = world_with(&[(0, (480 * 16, 300 * 16)), (1, (520 * 16, 300 * 16))]);
+        for y in (0..1024).filter(|y| !(100..110).contains(y)) {
+            w.map.set(500, y, 1);
+        }
+        w.tick = 100;
+        let goal = pos(&w.players[1]);
+        let run = |thrifty: bool, versus: bool| {
+            let mut cache = MapCache::default();
+            if versus {
+                cache.versus = Some(Default::default());
+            }
+            let mut bb = Blackboard {
+                thrifty,
+                ..Default::default()
+            };
+            let went = path_to(
+                &mut Ctx {
+                    world: &w,
+                    me: 0,
+                    bb: &mut bb,
+                    rng: &mut VieRng::new(3),
+                    skill: Skill::Hard,
+                    cache: &mut cache,
+                },
+                goal,
+            );
+            (went, cache.most_work, bb.next_search > w.tick)
+        };
+        let (went, svs, waits) = run(false, false);
+        assert!(went == Success && svs > 25_000 && !waits, "{svs}");
+        // King: a quarter of the work, no way found, and a pause.
+        assert_eq!(run(true, false), (Failure, 25_000, true));
+        assert_eq!(run(true, true), (Failure, 25_000, true));
+        let (_, versus, waits) = run(false, true);
+        assert!(versus <= 30_000 && versus != svs && !waits, "{versus}");
     }
 
     #[test]

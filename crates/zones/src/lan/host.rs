@@ -17,9 +17,9 @@ use bots::set::BotSet;
 use bots::zero::commands::{ChatType, DEFAULT_SECURITY_LEVEL, OPERATOR_LEVEL};
 use modes::duel::Show;
 use modes::turf::View;
-use net::msg::{BotAsk, BotRights, ChatKind, Flying, Position, ToClient, ToServer, MOST};
+use net::msg::{BotAsk, BotRights, ChatKind, Flying, Item, Position, ToClient, ToServer, MOST};
 use server::arena::{Arena, BotOrder, BotsNow, Out, To};
-use server::records::{Period, Stats};
+use server::records::{Number, Period, Stats};
 use sim::flaggame::FlagState;
 use sim::player::Score;
 use sim::remote::Sent;
@@ -45,7 +45,12 @@ struct Person {
     changed: Option<u32>,
     /// Who he is in the zone's pilot database.
     pilot: Option<net::player::Id>,
+    /// The crowns as last told to him, and when.
+    king: Option<(modes::king::Show, u32)>,
 }
+
+/// His crown's time is told again this often: his own clock runs meanwhile.
+const KING_TIME: u32 = 500;
 
 /// Between two changes of the bots by one player (three seconds).
 const CHANGE_WAIT: u32 = 300;
@@ -428,6 +433,8 @@ impl Host {
                 // Only players' computers say these.
                 Sent::Picked { .. }
                 | Sent::Brick { .. }
+                | Sent::Rocket { .. }
+                | Sent::Portal { .. }
                 | Sent::DropRider { .. }
                 | Sent::Hurt { .. } => {}
             }
@@ -549,9 +556,40 @@ impl Host {
             }
         }
         self.tell_duel();
+        self.tell_king();
         for o in std::mem::take(&mut self.game.mode_out) {
-            if let Some(s) = wire::said(&o) {
-                self.all(ToClient::Says(s));
+            match (wire::said(&o), o) {
+                (Some(s), _) => self.all(ToClient::Says(s)),
+                (None, modes::Out::Private { player, text }) => {
+                    self.arena_says(To::One(player), text);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The crowns, to each person: when any came or went, when his own time
+    /// was filled up, and every five seconds.
+    fn tell_king(&mut self) {
+        let now = self.now;
+        for i in 0..self.people.len() {
+            let id = self.people[i].id;
+            let new = self.game.mode.king().map(|k| k.shown(id));
+            let had = self.people[i].king.as_ref();
+            let same = match (&new, had) {
+                (None, None) => true,
+                (Some(n), Some((h, at))) => {
+                    n.time <= h.time
+                        && now.wrapping_sub(*at) < KING_TIME
+                        && (n.playing, &n.crowns, n.deaths, n.kills)
+                            == (h.playing, &h.crowns, h.deaths, h.kills)
+                }
+                _ => false,
+            };
+            if !same {
+                self.people[i].king = new.clone().map(|n| (n, now));
+                let crowns = new.as_ref().map(wire::crowns);
+                self.say(To::One(id), true, ToClient::King(crowns));
             }
         }
     }
@@ -696,6 +734,7 @@ impl Arena for Host {
             seen: false,
             changed: None,
             pilot: None,
+            king: None,
         });
         (id, flying)
     }
@@ -951,6 +990,16 @@ impl Arena for Host {
                 let list = &mut w.greens.list;
                 if let Some(i) = list.iter().position(|g| (g.px, g.py) == at) {
                     list.remove(i);
+                    self.recorder.used(id, Number::Greens);
+                }
+            }
+            ToServer::Used(item) => {
+                if up {
+                    let what = match item {
+                        Item::Rocket => Number::Rockets,
+                        Item::Portal => Number::Portals,
+                    };
+                    self.recorder.used(id, what);
                 }
             }
             ToServer::Brick { x, y, direction } => {
@@ -1036,6 +1085,19 @@ impl Arena for Host {
                         });
                     }
                 }
+            }
+            ToServer::ResetKing => {
+                let owner = (self.people.iter()).any(|p| p.id == id && p.host);
+                let done = owner && self.game.restart_king();
+                if !done {
+                    let why = if owner {
+                        "No crowns in this arena."
+                    } else {
+                        "Only the host of this zone can use ?resetkoth."
+                    };
+                    self.arena_says(To::One(id), why.into());
+                }
+                return done;
             }
             ToServer::ScoreReset => {
                 w.players[id as usize].set_score(Score::default());

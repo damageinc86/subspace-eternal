@@ -274,9 +274,14 @@ pub const BASE_DUEL_SET: &str = "Base Duel bots";
 pub const WARZONE_SET: &str = "Warzone Flagging (16)";
 /// The bots who take empty seats in Team versus (owner, 2026-12-30).
 pub const VERSUS_SET: &str = "Team versus";
+/// The King of the Hill zone's: a copy of the SVS set whose pilots know
+/// about crowns (owner, 2026-12-30).
+pub const KING_SET: &str = "King of the Hill";
 
 pub fn builtin_sets() -> Vec<BotSet> {
-    use Behaviour::{BaseShark, BaseSpider, BaseTerrier, Duelist, PubFighter, Turret};
+    use Behaviour::{
+        BaseShark, BaseSpider, BaseTerrier, Duelist, KingDuelist, KingFighter, PubFighter, Turret,
+    };
     use Freq::{Auto, Fixed};
     use ShipKind::*;
     use Skill::{Easy, Hard, Normal};
@@ -403,6 +408,19 @@ pub fn builtin_sets() -> Vec<BotSet> {
                 })
             })
             .collect(),
+        },
+        BotSet {
+            name: KING_SET.into(),
+            bots: vec![
+                bot("Raptor", Warbird, Fixed(1), Hard, KingFighter),
+                bot("Viper", Javelin, Fixed(1), Normal, KingFighter),
+                bot("Hornet", Terrier, Fixed(1), Easy, KingFighter),
+                bot("Ghost", Warbird, Fixed(0), Normal, KingDuelist),
+                bot("Brick", Leviathan, Fixed(0), Normal, KingFighter),
+                bot("Sting", Shark, Fixed(0), Easy, KingFighter),
+                bot("Moth", Weasel, Auto, Normal, KingFighter),
+                bot("Lance", Lancaster, Auto, Hard, KingDuelist),
+            ],
         },
     ]
 }
@@ -531,6 +549,20 @@ mod tests {
     }
 
     #[test]
+    fn the_king_set_is_the_svs_set_with_other_heads() {
+        let sets = builtin_sets();
+        let mut king = sets.iter().find(|s| s.name == KING_SET).unwrap().clone();
+        for b in &mut king.bots {
+            b.behaviour = match b.behaviour {
+                Behaviour::KingFighter => Behaviour::PubFighter,
+                Behaviour::KingDuelist => Behaviour::Duelist,
+                other => other,
+            };
+        }
+        assert_eq!(king.bots, sets[0].bots);
+    }
+
+    #[test]
     fn round_trip_builtins() {
         let sets = builtin_sets();
         let names: Vec<&str> = sets.iter().map(|s| s.name.as_str()).collect();
@@ -543,7 +575,8 @@ mod tests {
                 "TW base (16)",
                 "Base Duel bots",
                 VERSUS_SET,
-                WARZONE_SET
+                WARZONE_SET,
+                KING_SET
             ]
         );
         for set in &sets {

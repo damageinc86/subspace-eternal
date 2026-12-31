@@ -69,6 +69,25 @@ fn same_seed_same_fight() {
     assert_eq!(snapshot(11), snapshot(11));
 }
 
+/// Without a round the King of the Hill set flies as the SVS set does, key
+/// for key (owner, 2026-12-30: a copy; the SVS set stays as it is).
+#[test]
+fn king_bots_without_crowns_are_the_svs_bots() {
+    let sets = builtin_sets();
+    let king = sets.iter().find(|s| s.name == bots::set::KING_SET).unwrap();
+    let play = |set: &BotSet| {
+        let mut w = arena(5);
+        let mut r = runner_with(set, 5);
+        for _ in 0..20_000 {
+            tick(&mut w, &mut r);
+        }
+        (w.players.iter())
+            .map(|p| (p.ship.x, p.ship.y, p.ship.energy, p.points, p.losses))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(play(king), play(&sets[0]));
+}
+
 #[test]
 fn two_v_two_has_kills_and_respawns() {
     let bot = |name: &str, freq: u16| BotSpec {

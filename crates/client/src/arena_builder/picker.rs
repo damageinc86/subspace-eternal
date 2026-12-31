@@ -780,6 +780,7 @@ impl Picker {
         let mut start = Start {
             number: String::new(),
             assignments: None,
+            crowns: false,
             mode_name,
             mode_text: m.text.clone(),
             settings_name: s.file_name.clone(),
@@ -2400,6 +2401,7 @@ mod tests {
             &pack::ArenaPack {
                 number: String::new(),
                 assignments: None,
+                crowns: false,
                 name: "Duel".into(),
                 settings_name: start.settings_name.clone(),
                 settings: start.settings_text.clone(),
@@ -2452,6 +2454,7 @@ mod tests {
             &pack::ArenaPack {
                 number: String::new(),
                 assignments: None,
+                crowns: false,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),
@@ -2488,6 +2491,7 @@ mod tests {
             &pack::ArenaPack {
                 number: String::new(),
                 assignments: None,
+                crowns: false,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),
@@ -2647,6 +2651,7 @@ mod tests {
         let pack = super::super::pack::ArenaPack {
             number: String::new(),
             assignments: Some(own.clone()),
+            crowns: false,
             name: "A".into(),
             settings_name: "x.conf".into(),
             settings: "[Flag]\nFlagMode=2\nCarryFlags=0\n[Periodic]\nRewardDelay=100\n".into(),
@@ -2685,6 +2690,7 @@ mod tests {
         let pack = super::super::pack::ArenaPack {
             number: String::new(),
             assignments: None,
+            crowns: false,
             name: "A".into(),
             settings_name: "x.conf".into(),
             settings: "[Flag]\nFlagMode=2\nCarryFlags=0\n[Periodic]\nRewardDelay=100\n".into(),
@@ -2724,6 +2730,7 @@ mod tests {
             &pack::ArenaPack {
                 number: String::new(),
                 assignments: None,
+                crowns: false,
                 name: "Preview".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),

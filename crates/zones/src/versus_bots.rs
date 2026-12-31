@@ -244,6 +244,29 @@ mod tests {
         assert!(!g.may_change_team());
     }
 
+    /// Crowns can be switched on beside any mode (owner, 2026-12-30), and the
+    /// match goes on as without them.
+    #[test]
+    fn crowns_beside_a_match() {
+        let (mut g, _) = begun();
+        assert!(g.mode.king().is_none() && !g.king_mode());
+        g.set_crowns(true);
+        // (This arena's file leaves the time at 0: nobody gets one.)
+        g.world.arena.king.expire_time = 30_000;
+        for _ in 0..600 {
+            g.run_tick(Input::NONE);
+        }
+        assert!(g.mode.has_crown(g.me), "{}", g.crown_line(g.me));
+        assert!(g.mode.versus().is_some_and(|v| v.bot_view().playing));
+        assert_eq!(in_play(&g), 7);
+        // Their long ways stay cheap, too.
+        assert!(g.bots.most_work() < 40_000, "{}", g.bots.most_work());
+        g.set_crowns(false);
+        g.run_tick(Input::NONE);
+        assert!(!g.mode.has_crown(g.me));
+        assert!(g.mode.versus().is_some_and(|v| v.bot_view().playing));
+    }
+
     /// "Attach" on team chat: one after the other comes (a ship carries one)
     /// and lets go again.
     #[test]

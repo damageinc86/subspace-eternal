@@ -1,6 +1,7 @@
 //! The running game mode: the turf rounds or Base Duel, behind one face.
 
 use crate::duel::Duel;
+use crate::king::{self, King};
 use crate::turf::{self, Out};
 use crate::versus::Versus;
 use sim::world::World;
@@ -13,6 +14,9 @@ pub struct Runner {
     versus: Option<Versus>,
     /// Base Duel's stats.
     stats: Option<crate::stats::Recorder>,
+    /// Crowns: King of the Hill, or switched on beside another mode
+    /// (owner, 2026-12-30).
+    king: Option<King>,
 }
 
 impl Runner {
@@ -29,6 +33,39 @@ impl Runner {
                 crate::ModeKind::TeamVersus(r) => Some(Versus::new(r.clone())),
                 _ => None,
             },
+            king: matches!(mode.kind, crate::ModeKind::King).then(King::new),
+        }
+    }
+
+    /// Switch crowns on or off beside a mode that has none of its own. Off:
+    /// all crowns go and nobody wins.
+    pub fn set_crowns(&mut self, on: bool) {
+        if on != self.king.is_some() {
+            self.king = on.then(King::new);
+        }
+    }
+
+    /// The crowns, where there are any.
+    pub fn king(&self) -> Option<&King> {
+        self.king.as_ref()
+    }
+
+    pub fn has_crown(&self, id: u16) -> bool {
+        self.king.as_ref().is_some_and(|k| k.has_crown(id))
+    }
+
+    /// `?resetkoth` (ASSS): the crown round begins anew. `None`: no crowns
+    /// here.
+    pub fn restart_king(&mut self, world: &World) -> Option<Vec<Out>> {
+        let k = self.king.as_mut()?;
+        (world.arena.king.expire_time > 0).then(|| k.restart(world))
+    }
+
+    /// The host's crowns, shown to player `me`; `None`: there are none.
+    pub fn show_king(&mut self, me: u16, s: Option<&king::Show>) {
+        self.set_crowns(s.is_some());
+        if let (Some(k), Some(s)) = (&mut self.king, s) {
+            k.show(me, s);
         }
     }
 
@@ -44,19 +81,21 @@ impl Runner {
     /// Run with this tick's world events (once per world tick, after
     /// `World::step`).
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
-        if let Some(v) = &mut self.versus {
-            return v.tick(world, name);
-        }
-        match &mut self.duel {
-            Some(d) => {
+        let mut out = match (&mut self.versus, &mut self.duel) {
+            (Some(v), _) => v.tick(world, name),
+            (_, Some(d)) => {
                 let out = d.tick(world, name);
                 if let Some(s) = &mut self.stats {
                     s.tick(world, &out, name);
                 }
                 out
             }
-            None => self.turf.tick(world, name),
+            _ => self.turf.tick(world, name),
+        };
+        if let Some(k) = &mut self.king {
+            out.extend(k.tick(world, name));
         }
+        out
     }
 
     /// A chat line typed by `player`; `None` if the mode has no such
@@ -114,10 +153,14 @@ impl Runner {
         self.turf.show(v);
     }
 
-    pub fn watch(&mut self) {
+    /// One tick on a computer that only watches; `me`: its player.
+    pub fn watch(&mut self, world: &World, me: u16) {
         match &mut self.duel {
             Some(d) => d.watch(),
             None => self.turf.watch(),
+        }
+        if let Some(k) = &mut self.king {
+            k.watch(world, me);
         }
     }
 
@@ -155,9 +198,11 @@ impl Runner {
         if let Some(v) = &self.versus {
             return v.status();
         }
-        match &self.duel {
-            Some(d) => d.status(),
-            None => self.turf.status(),
+        match (&self.duel, &self.king) {
+            (Some(d), _) => d.status(),
+            // (A turf round's own line goes first.)
+            (None, Some(k)) if !self.turf.has_rules() => k.status(),
+            (None, _) => self.turf.status(),
         }
     }
 

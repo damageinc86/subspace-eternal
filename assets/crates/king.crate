@@ -1,0 +1,6 @@
+; A zone crate: the pieces this zone is made of (library names).
+name = King of the Hill
+map = king
+ships = king
+mode = king
+bots = King of the Hill

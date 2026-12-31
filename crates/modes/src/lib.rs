@@ -10,6 +10,7 @@ pub mod baseduel;
 pub mod bdscan;
 pub mod compat;
 pub mod duel;
+pub mod king;
 pub mod matchmaking;
 pub mod pack;
 pub mod runner;
@@ -39,6 +40,9 @@ pub enum ModeKind {
     Turf(TurfRules),
     /// Base Duel, built from one map's regions (`baseduel`).
     BaseDuel(baseduel::BaseDuelRules),
+    /// King of the Hill: crowns, on the arena's `[King]` settings
+    /// ([`king`]).
+    King,
     /// Two teams with a few lives each, and substitutes (`versus`).
     TeamVersus(versus::VersusRules),
 }
@@ -64,7 +68,7 @@ impl ModeKind {
             Self::Carry | Self::Warzone => vec![FlagGameWon, FlagTaken, FlagsDropped],
             Self::TurfFlags => vec![FlagClaimed],
             Self::TeamVersus(_) => vec![NextRoundCountdown, RoundStarted, MatchVictory],
-            Self::None => Vec::new(),
+            Self::None | Self::King => Vec::new(),
         };
         slots.push(ShipDestroyed);
         slots
@@ -79,6 +83,7 @@ impl ModeKind {
             ModeKind::TurfFlags => "Turf flags (FlagMode 2)",
             ModeKind::Turf(_) => "Turf rounds (FlagMode 2)",
             ModeKind::BaseDuel(_) => "Base Duel (built from a map)",
+            ModeKind::King => "King of the Hill (crowns)",
             ModeKind::TeamVersus(_) => "Team versus (lives and substitutes)",
         }
     }
@@ -314,16 +319,18 @@ impl Mode {
         self.details.clone()
     }
 
-    /// Whether the mode turns the flag game off whatever the settings say,
-    /// and warping to a random spot (Warp key, Warp prize): Base Duel
-    /// (owner, 2026-12-10).
-    pub fn no_flags_no_warp(&self) -> bool {
+    /// Whether the mode turns off warping to a random spot (Warp key, Warp
+    /// prize): Base Duel (owner, 2026-12-10).
+    pub fn no_warp(&self) -> bool {
         matches!(self.kind, ModeKind::BaseDuel(_))
     }
 
-    /// Whether the flag game is off whatever the settings say.
+    /// Whether the mode has no flags whatever the settings say.
     pub fn no_flags(&self) -> bool {
-        self.no_flags_no_warp() || matches!(self.kind, ModeKind::TeamVersus(_))
+        matches!(
+            self.kind,
+            ModeKind::BaseDuel(_) | ModeKind::King | ModeKind::TeamVersus(_)
+        )
     }
 
     /// Whether the mode needs static flags on the map.
@@ -401,20 +408,20 @@ pub fn parse(text: &str) -> Result<Mode, String> {
             "name" => name = Some(value.to_owned()),
             "graphics" => graphics = (!value.is_empty()).then(|| value.to_ascii_lowercase()),
             "kind" => {
-                kind =
-                    Some(match value.to_ascii_lowercase().as_str() {
-                        "none" => "none",
-                        "carry" => "carry",
-                        "warzone" => "warzone",
-                        "turf flags" => "turf flags",
-                        "turf" => "turf",
-                        "base duel" => "base duel",
-                        "team versus" => "team versus",
-                        _ => return Err(err(
-                            "kind must be none, carry, warzone, turf flags, turf, base duel or \
-                             team versus",
-                        )),
-                    })
+                kind = Some(match value.to_ascii_lowercase().as_str() {
+                    "none" => "none",
+                    "carry" => "carry",
+                    "warzone" => "warzone",
+                    "turf flags" => "turf flags",
+                    "turf" => "turf",
+                    "base duel" => "base duel",
+                    "king" => "king",
+                    "team versus" => "team versus",
+                    _ => return Err(err(
+                        "kind must be none, carry, warzone, turf flags, turf, base duel, king or \
+                         team versus",
+                    )),
+                })
             }
             "map" => bd_map = Some(value.to_owned()),
             "map folder" => bd_map_folder = Some(value.to_owned()),
@@ -481,6 +488,7 @@ pub fn parse(text: &str) -> Result<Mode, String> {
         Some("carry") => ModeKind::Carry,
         Some("warzone") => ModeKind::Warzone,
         Some("turf flags") => ModeKind::TurfFlags,
+        Some("king") => ModeKind::King,
         Some("base duel") => ModeKind::BaseDuel(baseduel::BaseDuelRules {
             map: bd_map
                 .ok_or("missing \"map = ...\" (the map this Base Duel mode was built for)")?,
@@ -624,7 +632,7 @@ mod tests {
         );
         assert_eq!(
             parse("kind = racing\n"),
-            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel or team versus".into())
+            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel, king or team versus".into())
         );
         assert!(
             !parse("kind = turf flags\n").unwrap().needs_flags(),

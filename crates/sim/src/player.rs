@@ -81,6 +81,11 @@ pub struct Player {
     /// Counts new ships taken (also of the same kind) and team changes, so
     /// that other computers notice every one.
     pub entries: u8,
+    /// This stay's own number: whoever takes the slot of one who left has
+    /// another ([`crate::world::World::add_player`]).
+    pub stay: u32,
+    /// His bounty when he last died.
+    pub bounty_at_death: u16,
 }
 
 /// What a score reset sets back to nothing.
@@ -122,6 +127,8 @@ impl Player {
             remote: None,
             unheard: false,
             entries: 0,
+            stay: 0,
+            bounty_at_death: 0,
         }
     }
 

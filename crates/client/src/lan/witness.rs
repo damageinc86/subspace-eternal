@@ -175,6 +175,10 @@ struct Tally {
     games: [u64; 2],
     rounds: [u64; 2],
     matches: [u64; 2],
+    kings: [u64; 2],
+    /// Crowns given at the start, won back, lost by dying, by time, by
+    /// leaving.
+    crowns: [u64; 5],
     /// Points gained: by kills, by flags. And those in the first score told
     /// of him, which may be from an earlier visit.
     points: [u64; 2],
@@ -268,8 +272,11 @@ pub struct Witness {
     /// there said what we saw; and whether one of the match on now didn't.
     over: Vec<(Match, bool)>,
     spoilt: bool,
-    /// How many games, rounds and matches everybody was told of.
-    told_of: [u64; 3],
+    /// How many games, rounds, matches and rounds for the crown everybody was
+    /// told of.
+    told_of: [u64; 4],
+    /// The match on is such a round.
+    king: bool,
     /// Who killed whom, as told to all: (dead, by).
     kills: Vec<(String, String)>,
     /// A match is on, as far as we were told of its beginning.
@@ -381,7 +388,8 @@ impl Witness {
             tally: BTreeMap::new(),
             duel: false,
             results: Vec::new(),
-            told_of: [0; 3],
+            told_of: [0; 4],
+            king: false,
             over: Vec::new(),
             spoilt: false,
             kills: Vec::new(),
@@ -644,6 +652,24 @@ impl Witness {
         }
     }
 
+    fn king_won(&mut self, winners: &[u16]) {
+        self.told_of[3] += 1;
+        let flying: Vec<u16> = (self.seen.iter())
+            .filter(|(_, s)| !s.spectating)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in flying {
+            let lost = usize::from(!winners.contains(&id));
+            self.of(id).into_iter().for_each(|t| t.kings[lost] += 1);
+        }
+        let names = winners.iter().filter_map(|w| self.seen.get(w));
+        let names: Vec<String> = names.map(|s| s.name.clone()).collect();
+        let result = server::records::kings(&names);
+        // (Beside another match it is only told of.)
+        self.results
+            .push(if self.king { Ok(result) } else { Err(result) });
+    }
+
     pub fn watches(&self) -> bool {
         self.signer.is_some()
     }
@@ -766,6 +792,16 @@ impl Witness {
                     self.results.push(Ok(format!("Freq {team} won ")));
                 }
                 Said::Tag { player } => self.of(player).into_iter().for_each(|t| t.tags += 1),
+                Said::CrownsGiven { ref pilots } => {
+                    for p in pilots {
+                        self.of(*p).into_iter().for_each(|t| t.crowns[0] += 1);
+                    }
+                }
+                Said::Crown { player, cause, .. } => {
+                    let i = usize::from(cause).min(4);
+                    self.of(player).into_iter().for_each(|t| t.crowns[i] += 1);
+                }
+                Said::KingWon { ref winners, .. } => self.king_won(winners),
                 _ => {}
             },
             ToClient::Book {
@@ -1126,11 +1162,14 @@ impl Witness {
             }
             // (A new one begins behind the page.)
             self.spoilt &= p.begin.is_none();
+            if let Some((kind, _)) = &p.begin {
+                self.king = kind == server::records::KING;
+            }
             self.playing = p.begin.is_some() || self.playing && p.end.is_none();
         }
         self.tally.clear();
         self.results.clear();
-        self.told_of = [0; 3];
+        self.told_of = [0; 4];
         self.kills.clear();
         let last = batch.last().map_or(0, |p| p.0);
         if let Some(why) = &wrong {
@@ -1235,9 +1274,18 @@ impl Witness {
                 ("flags dropped", Number::FlagsDropped, t.dropped),
                 ("flags claimed", Number::FlagsClaimed, t.claimed),
                 ("tiles touched", Number::Tags, t.tags),
+                ("rounds with a crown", Number::KingRounds, t.crowns[0]),
+                ("crowns won back", Number::CrownsBack, t.crowns[1]),
+                ("crowns lost by dying", Number::CrownsDied, t.crowns[3]),
+                ("crowns lost by time", Number::CrownsExpired, t.crowns[4]),
             ] {
                 check(what, s.get(number), saw, saw);
             }
+            // (A round begun anew takes them too; of one who leaves it is
+            // written down before it is told.)
+            let left = s.get(Number::CrownsLeft);
+            let most = t.crowns[2] + u64::from(t.loose);
+            check("crowns lost by leaving", left, 0, most);
             let rounds = |a, b| s.get(a) + s.get(b);
             let told_of = self.told_of;
             for (k, (what, says, saw)) in [
@@ -1258,6 +1306,11 @@ impl Witness {
                     "matches won or lost",
                     [s.get(Number::MatchesWon), s.get(Number::MatchesLost)],
                     t.matches,
+                ),
+                (
+                    "rounds for the crown won or lost",
+                    [s.get(Number::KingWon), s.get(Number::KingLost)],
+                    t.kings,
                 ),
             ]
             .into_iter()

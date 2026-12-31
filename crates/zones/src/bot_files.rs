@@ -212,6 +212,14 @@ pub fn parse_spawns(text: &str) -> Option<[SpawnArea; 4]> {
     any.then_some(spawns)
 }
 
+/// The Crowns switch of one arena, into the file of its zone.
+pub fn save_arena_crowns(file: &str, arena: &str, on: bool) -> Result<(), String> {
+    let path = program_dir().join("crates").join(format!("{file}.crate"));
+    let bytes = std::fs::read(&path).map_err(|e| format!("Can't read {}: {e}", path.display()))?;
+    let bytes = crate::zonecrate::with_arena_crowns(&bytes, arena, on)?;
+    std::fs::write(&path, bytes).map_err(|e| format!("Can't save {}: {e}", path.display()))
+}
+
 /// Save a zone crate as `crates/<file>.crate` next to the program.
 pub fn save_crate(file: &str, c: &crate::zonecrate::ZoneCrate) -> Result<(), String> {
     let dir = program_dir().join("crates");
@@ -324,6 +332,7 @@ mod tests {
                 "Base Duel bots",
                 bots::set::VERSUS_SET,
                 bots::set::WARZONE_SET,
+                bots::set::KING_SET,
                 "Extra"
             ]
         );

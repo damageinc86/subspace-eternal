@@ -69,6 +69,8 @@ pub fn requirements(kind: &ModeKind) -> Vec<Requirement> {
             r("Flag", "CarryFlags", Need::Equals(0)),
             r("Periodic", "RewardDelay", Need::AtLeast(1)),
         ],
+        // 0 means there are no crowns.
+        ModeKind::King => vec![r("King", "ExpireTime", Need::AtLeast(1))],
         // Trench Wars rounds are won by holding the flag room; periodic
         // points are optional.
         ModeKind::Turf(_) => vec![flag_mode(2), r("Flag", "CarryFlags", Need::Equals(0))],
@@ -120,6 +122,7 @@ mod tests {
                 ("CarryFlags", Need::Equals(0))
             ]
         );
+        assert_eq!(keys(&ModeKind::King), [("ExpireTime", Need::AtLeast(1))]);
         assert_eq!(requirements(&ModeKind::TurfFlags)[2].section, "Periodic");
         assert_eq!(requirements(&ModeKind::Carry)[0].section, "Flag");
     }
