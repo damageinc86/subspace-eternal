@@ -142,6 +142,13 @@ pub enum Sent {
     },
     /// Member: a key for the game mode went down, while it has our ship in hand.
     Press(Key),
+    /// Host: a remote player is to go on this team, or to watch (a game
+    /// mode's doing).
+    Order {
+        player: u16,
+        frequency: u16,
+        watch: bool,
+    },
     /// Host: a remote ship is to blow up (a game mode's doing).
     Doom {
         player: u16,
@@ -225,6 +232,29 @@ impl World {
         let id = self.add_player(kind, frequency);
         self.players[id as usize].remote = Some(Slide::default());
         id
+    }
+
+    /// A game mode puts player `id` on team `frequency`, wherever he is flown.
+    pub fn assign(&mut self, id: u16, frequency: u16) {
+        self.change_frequency(id, frequency);
+        self.order(id);
+    }
+
+    /// It takes him out of play: he watches.
+    pub fn bench(&mut self, id: u16) {
+        self.spectate(id, true);
+        self.order(id);
+    }
+
+    fn order(&mut self, id: u16) {
+        let p = &self.players[id as usize];
+        if p.remote.is_some() {
+            self.sent.push(Sent::Order {
+                player: id,
+                frequency: p.frequency,
+                watch: p.spectating,
+            });
+        }
     }
 
     /// He changed ship or team, or started or stopped watching. `entries`:

@@ -67,10 +67,10 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
             p.mode_name
         )
     })?;
-    if let modes::ModeKind::BaseDuel(r) = &mode.kind {
+    if let Some(r) = mode.kind.built_for() {
         if !r.fits_map(&p.map_name, &p.map) {
             return Err(format!(
-                "This .arena's map doesn't match its Base Duel mode (built for {}).",
+                "This .arena's map doesn't match its game mode (built for {}).",
                 r.map
             ));
         }

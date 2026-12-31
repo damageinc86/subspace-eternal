@@ -1295,12 +1295,13 @@ async fn main() {
                     s.ask_bots(a);
                 }
                 let used = his
-                    || (game.mode.stats()).is_some_and(|r| stats_window.click(view::ui_mouse(), r));
+                    || (stats_window::Stats::of(&game.mode))
+                        .is_some_and(|r| stats_window.click(view::ui_mouse(), r));
                 if !used {
                     details.click(view::ui_mouse());
                 }
             }
-            if let Some(r) = game.mode.stats() {
+            if let Some(r) = stats_window::Stats::of(&game.mode) {
                 if wheel != 0.0 && !over_chats {
                     stats_window.wheel(view::ui_mouse(), r, if wheel < 0.0 { 3 } else { -3 });
                 }
@@ -2020,7 +2021,11 @@ async fn main() {
             );
         if picking && is_mouse_button_pressed(MouseButton::Left) {
             if let Some(line) = wasp.click(view::ui_mouse()) {
-                game.mode_command(&line);
+                // (In somebody's beacon the match is there.)
+                match &mut lan.session {
+                    Some(s) => s.command(&line),
+                    None => drop(game.mode_command(&line)),
+                }
             }
         }
         // Input and flying preview for the active mode workspace.
@@ -2901,7 +2906,7 @@ async fn main() {
         chats.draw_button(&menu.font);
         details.draw(&game, &menu.font);
         stats_window.update(get_time());
-        match game.mode.stats() {
+        match stats_window::Stats::of(&game.mode) {
             Some(r) => stats_window.draw(r, &menu.font),
             None => stats_window.open = false,
         }
@@ -3049,6 +3054,12 @@ async fn main() {
         }
         if let Some(s) = &mut script {
             let asked = s.run(&mut game);
+            for line in asked.say {
+                match &mut lan.session {
+                    Some(s) => s.command(&line),
+                    None => drop(game.mode_command(&line)),
+                }
+            }
             if let Some(path) = asked.shot {
                 get_screen_data().export_png(&path);
             }

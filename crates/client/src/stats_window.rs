@@ -1,11 +1,12 @@
 //! "Stats for last round" (owner, 2026-12-10): a button just left of the
 //! energy bar (mirroring "Game mode details" on its right) opens a window
 //! with Base Duel's stats, laid out as the legacy end-of-match readout, so
-//! chat can't scroll them away. Tabs: Last round, This match, Last match.
+//! chat can't scroll them away. Killer Wasp's own go into the same window. Tabs: Last round, This match, Last match.
 
 use crate::ui::{tube_frame, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use modes::stats::{Line, Recorder, Table};
+use modes::wasp::stats as wasp;
 
 pub const LABEL: &str = "Stats for last match";
 pub const TABS: [&str; 3] = ["Last match", "This match", "Last round"];
@@ -92,6 +93,92 @@ pub fn rows(r: &Recorder, tab: usize) -> Vec<String> {
     }
 }
 
+pub const WASP_HEADER: &str = "| Player       | Kills | Queens | Deaths | Pods home | Thrown in | Upgrades | Claims | Pushing | Blocks |   Time ";
+pub const WASP_KEY: &str = "Key: *L = left before the end";
+
+fn wasp_row(l: &wasp::Line) -> String {
+    let mark = if l.left { " *L" } else { "" };
+    let name: String = format!("{}{mark}", l.name).chars().take(12).collect();
+    format!(
+        "| {name:<12} | {:>5} | {:>6} | {:>6} | {:>9} | {:>9} | {:>8} | {:>6} | {:>7} | {:>6} | {:>6} ",
+        l.kills,
+        l.queens,
+        l.deaths,
+        l.delivered,
+        l.thrown,
+        l.upgrades,
+        l.claims,
+        wasp::seconds(l.pushed),
+        l.blocks,
+        wasp::seconds(l.ticks)
+    )
+}
+
+fn wasp_table(t: &wasp::Table) -> Vec<String> {
+    let mut out = vec![WASP_HEADER.to_owned()];
+    let first = t.winner.map_or(0, |w| w.min(1));
+    let sorted = t.sorted();
+    for team in [first, 1 - first] {
+        if !sorted.iter().any(|l| l.team == team) {
+            continue;
+        }
+        let name = modes::wasp::game::TEAMS[usize::from(team)];
+        out.push(match t.winner {
+            Some(w) if w == team => format!("Winner: {name}"),
+            Some(_) => format!("Loser: {name}"),
+            None => name.to_owned(),
+        });
+        out.extend(
+            sorted
+                .iter()
+                .filter(|l| l.team == team)
+                .map(|l| wasp_row(l)),
+        );
+        out.push(wasp_row(&t.total(team)));
+    }
+    out.push("Highlights ====".into());
+    out.extend(t.highlights());
+    if t.lines.iter().any(|l| l.left) {
+        out.push(WASP_KEY.into());
+    }
+    out
+}
+
+/// Whose stats the window shows.
+#[derive(Clone, Copy)]
+pub enum Stats<'a> {
+    Duel(&'a Recorder),
+    Wasp(&'a wasp::Recorder),
+}
+
+impl<'a> Stats<'a> {
+    /// `None`: the mode has none.
+    pub fn of(mode: &'a modes::Runner) -> Option<Stats<'a>> {
+        (mode.wasp().map(|w| Stats::Wasp(&w.stats))).or_else(|| mode.stats().map(Stats::Duel))
+    }
+
+    /// The window's text for tab `tab`.
+    fn rows(self, tab: usize) -> Vec<String> {
+        let r = match self {
+            Stats::Duel(r) => return rows(r, tab),
+            Stats::Wasp(r) => r,
+        };
+        let table = [&r.last_match, &r.this_match, &r.last_round][tab.min(2)];
+        match table {
+            Some(t) => wasp_table(t),
+            None if tab == 1 => vec![NO_MATCH.into()],
+            None => vec![NO_STATS.into()],
+        }
+    }
+
+    fn width(self) -> usize {
+        match self {
+            Stats::Duel(_) => HEADER.len(),
+            Stats::Wasp(_) => WASP_HEADER.len(),
+        }
+    }
+}
+
 /// The button and its window.
 #[derive(Default)]
 pub struct StatsWindow {
@@ -144,8 +231,8 @@ impl StatsWindow {
     }
 
     /// The window's frame for `rows` rows.
-    fn frame(rows: usize) -> Rect {
-        let w = (HEADER.len() as f32 + 2.0) * BitmapFont::W;
+    fn frame(rows: usize, width: usize) -> Rect {
+        let w = (width as f32 + 2.0) * BitmapFont::W;
         let h = (rows.min(ROWS) as f32 + 3.0) * BitmapFont::H + 8.0;
         let x = ((crate::view::ui_w() - w) / 2.0).max(4.0);
         Rect::new(x, 60.0, w, h)
@@ -165,7 +252,7 @@ impl StatsWindow {
     /// A click at `p` (HUD pixels): the button opens or closes the window;
     /// a tab is chosen. The window stays open otherwise (owner: until it is
     /// closed). Returns whether the click was used.
-    pub fn click(&mut self, p: (f32, f32), r: &Recorder) -> bool {
+    pub fn click(&mut self, p: (f32, f32), r: Stats) -> bool {
         let at = vec2(p.0, p.1);
         if Self::button_rect().contains(at) {
             self.open = !self.open;
@@ -175,7 +262,7 @@ impl StatsWindow {
         if !self.open {
             return false;
         }
-        let f = Self::frame(rows(r, self.tab).len());
+        let f = Self::frame(r.rows(self.tab).len(), r.width());
         for (i, t) in Self::tab_rects(f).iter().enumerate() {
             if t.contains(at) {
                 self.tab = i;
@@ -192,18 +279,18 @@ impl StatsWindow {
     }
 
     /// The mouse wheel over the window scrolls its rows.
-    pub fn wheel(&mut self, p: (f32, f32), r: &Recorder, rows_by: i32) {
+    pub fn wheel(&mut self, p: (f32, f32), r: Stats, rows_by: i32) {
         if !self.open {
             return;
         }
-        let n = rows(r, self.tab).len();
-        if Self::frame(n).contains(vec2(p.0, p.1)) {
+        let n = r.rows(self.tab).len();
+        if Self::frame(n, r.width()).contains(vec2(p.0, p.1)) {
             let max = n.saturating_sub(ROWS) as i32;
             self.scroll = (self.scroll as i32 + rows_by).clamp(0, max) as usize;
         }
     }
 
-    pub fn draw(&self, r: &Recorder, font: &BitmapFont) {
+    pub fn draw(&self, r: Stats, font: &BitmapFont) {
         let b = Self::button_rect();
         let (mx, my) = crate::view::ui_mouse();
         let lit = self.open || b.contains(vec2(mx, my));
@@ -219,8 +306,8 @@ impl StatsWindow {
         if !self.open {
             return;
         }
-        let text = rows(r, self.tab);
-        let f = Self::frame(text.len());
+        let text = r.rows(self.tab);
+        let f = Self::frame(text.len(), r.width());
         tube_frame(f, Color::new(0.02, 0.06, 0.03, 0.95));
         for (i, (t, rect)) in TABS.iter().zip(Self::tab_rects(f)).enumerate() {
             let c = if i == self.tab {
@@ -359,5 +446,27 @@ mod tests {
         let text = rows(&r, 2);
         assert!(text.iter().any(|l| l.starts_with("| Ann *S ")));
         assert!(text.iter().any(|l| l.starts_with("| Bob *D ")));
+    }
+
+    #[test]
+    fn killer_wasps_table() {
+        let mut t = wasp::Table::default();
+        let name = |id: u16| ["Ann", "Bob"][id as usize].to_owned();
+        t.line(0, 0, &name).delivered = 7;
+        t.line(1, 1, &name).kills = 2;
+        t.line(1, 1, &name).left = true;
+        t.winner = Some(1);
+        let mut r = wasp::Recorder::default();
+        assert_eq!(Stats::Wasp(&r).rows(0), [NO_STATS]);
+        assert_eq!(Stats::Wasp(&r).rows(1), [NO_MATCH]);
+        r.last_match = Some(t);
+        let v = Stats::Wasp(&r).rows(0);
+        assert_eq!((&v[0][..], &v[1][..]), (WASP_HEADER, "Winner: Blue"));
+        assert!(v[2].starts_with("| Bob *L "), "{v:#?}");
+        assert!(v
+            .iter()
+            .filter(|l| l.starts_with("| "))
+            .all(|l| l.len() == WASP_HEADER.len()));
+        assert!(v.contains(&"Loser: Orange".to_owned()) && v.contains(&WASP_KEY.to_owned()));
     }
 }

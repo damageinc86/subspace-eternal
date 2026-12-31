@@ -557,6 +557,15 @@ impl Session {
                 game.world
                     .outside(|w| w.move_remote(here, &wire::state(&at), age));
             }
+            ToClient::Flying { id, flying: f } if id == self.welcome.id => {
+                // The game mode puts us on another team, or out to watch.
+                let (me, p) = (game.me, *game.player());
+                if f.spectating && !p.spectating {
+                    game.world.outside(|w| w.spectate(me, true));
+                } else if !f.spectating && !p.spectating && p.frequency != f.freq {
+                    game.world.outside(|w| w.change_frequency(me, f.freq));
+                }
+            }
             ToClient::Flying { id, flying: f } => {
                 if let Some(here) = self.here(id) {
                     game.world.outside(|w| {
@@ -790,6 +799,11 @@ impl Session {
                 }
             }
         }
+        if let Some(w) = game.mode.wasp_mut() {
+            w.bots.clear();
+            w.bots
+                .extend(self.others.iter().filter(|o| o.bot).map(|o| o.here));
+        }
         if self.screen != self.screen_told {
             self.screen_told = self.screen;
             let (w, h) = self.screen;
@@ -908,6 +922,7 @@ impl Session {
                 // Only a beacon says these; damage was told above.
                 Done::Bricks { .. }
                 | Done::Doom { .. }
+                | Done::Order { .. }
                 | Done::Warp { .. }
                 | Done::ToStart { .. }
                 | Done::Hurt { .. } => {}
@@ -3729,7 +3744,14 @@ mod tests {
             for q in host.game.world.players.iter().filter(|q| !q.left) {
                 let me = here(q.id).unwrap() as usize;
                 assert_eq!(real.roles[q.id as usize], v.roles[me], "{i}");
-                assert_eq!(q.kind, p.game.world.players[me].kind, "{i}");
+                assert_eq!(
+                    q.kind,
+                    p.game.world.players[me].kind,
+                    "{i}: {} {} of {}",
+                    q.id,
+                    q.in_game,
+                    host.game.player_name(q.id)
+                );
                 let shield = |w: &sim::world::World, id| w.duty(id).map_or(0, |d| d.shield);
                 assert_eq!(
                     shield(&host.game.world, q.id),
@@ -4007,6 +4029,95 @@ mod tests {
             assert!(p.game.mode_out.contains(&modes::Out::MatchWon { team: 0 }));
         }
         drop(host);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Bots on the host: a friend takes a bot's place, before the match and in
+    /// the middle of it, and a bot comes back when he goes.
+    #[test]
+    fn killer_wasp_with_bots() {
+        let d = testzone::folder("waspbots");
+        testzone::build_wasp(&d);
+        let zone = Zone::own(testzone::shared_wasp(&d)).unwrap();
+        let mut l = Lan::arena(zone, 0, 6, 2, 3);
+        {
+            let mut h = l.host.0.borrow_mut();
+            let set = (bots::set::builtin_sets().into_iter())
+                .find(|s| s.name == bots::set::KILLER_WASP_SET)
+                .unwrap();
+            h.game.bots.lineup.load(&set);
+            h.game.bots.lineup.deploy_all = true;
+        }
+        l.join("Ann", 1);
+        l.run(4000, &[]);
+        let teams = |l: &Lan| {
+            let h = l.host.0.borrow();
+            let on = |f: u16| {
+                (h.game.world.players.iter())
+                    .filter(|p| !p.left && !p.spectating && p.frequency == f)
+                    .count()
+            };
+            [on(0), on(1)]
+        };
+        assert_eq!(teams(&l), [5, 5]);
+        l.join("Bob", 2);
+        l.run(100, &[]);
+        assert!(l.pilots[1].game.player().frequency < 2);
+        assert_eq!(teams(&l), [5, 5], "a bot made room");
+        wasps_agree(&l);
+        let line = Sent {
+            kind: Kind::Public,
+            to: None,
+            text: ".startkw".into(),
+        };
+        let p = &mut l.pilots[0];
+        p.session.say(&line, None, &p.game);
+        l.run(100, &[]);
+        // Ann wants to be Blue's queen, Bob to push for Orange.
+        l.pilots[0].session.command(".kwpick 1 0");
+        l.pilots[1].session.command(".kwpick 0 3");
+        let since = l.now;
+        while !matches!(wasp_view(&l).phase, Phase::Playing(_)) {
+            l.tick(&[]);
+            assert!(l.now < since + 4000);
+        }
+        l.run(100, &[]);
+        assert_eq!(teams(&l), [5, 5]);
+        wasps_agree(&l);
+        let v = wasp_view(&l);
+        assert_eq!(v.seats[1][0], Some(l.id(0)), "Ann is the queen");
+        assert_eq!(v.seats[0][3], Some(l.id(1)));
+        assert!(v.seats.iter().flatten().all(Option::is_some));
+        assert_eq!(l.pilots[0].game.kind().index(), 8);
+        // Cy comes into the round.
+        l.join("Cy", 3);
+        l.run(200, &[]);
+        assert_eq!(teams(&l), [5, 5]);
+        let cy = l.id(2);
+        assert!(wasp_view(&l).seats.iter().flatten().any(|s| *s == Some(cy)));
+        assert!(!l.pilots[2].game.player().spectating);
+        wasps_agree(&l);
+        // The queen's computer goes; the round goes on with another one.
+        let ann = l.pilots.remove(0);
+        drop(ann);
+        l.run(4000, &[]);
+        assert_eq!(teams(&l), [5, 5]);
+        // A match among them all, to its end.
+        let since = l.now;
+        while wasp_view(&l).phase != Phase::Idle {
+            l.run(100, &[]);
+            assert!(l.now < since + 400_000, "{:?}", wasp_view(&l).phase);
+        }
+        l.run(100, &[]);
+        wasps_agree(&l);
+        for p in &l.pilots {
+            let mine = &p.game.mode.wasp().unwrap().stats;
+            let host = l.host.0.borrow();
+            let real = &host.game.mode.wasp().unwrap().stats;
+            let t = mine.last_match.as_ref().unwrap();
+            assert_eq!(Some(t), real.last_match.as_ref());
+            assert!(t.lines.iter().any(|l| l.name == "Ann" && l.left));
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -26,6 +26,7 @@ pub struct Script {
 pub struct Asked {
     pub shot: Option<String>,
     pub quit: bool,
+    pub say: Vec<String>,
 }
 
 impl Script {
@@ -59,9 +60,7 @@ impl Script {
             };
             let (verb, rest) = line.split_once(' ').unwrap_or((&line, ""));
             match verb {
-                "say" => {
-                    game.mode_command(rest);
-                }
+                "say" => asked.say.push(rest.to_owned()),
                 "at" => {
                     let n: Vec<i64> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
                     if let [x, y, d] = n[..] {

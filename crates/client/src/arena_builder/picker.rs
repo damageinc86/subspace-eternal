@@ -24,13 +24,9 @@ const ROW_H: f32 = 14.0;
 const TOP: f32 = 28.0;
 /// Said when a locked column is clicked.
 const LOCKED_NOTE: &str =
-    "These are locked in with this Base Duel mode: it was built with this settings file and map.";
-/// Said when a Killer Wasp mode is chosen (only its test arena in the Game
-/// mode builder can be played so far).
-const NO_WASP_PACKS: &str =
-    "Killer Wasp can't go into an arena pack yet: fly it in the Game mode builder.";
+    "These are locked in with this game mode: it was built with this settings file and map.";
 /// Said for a Base Duel mode saved before modes kept their settings file.
-const RESAVE_NOTE: &str = "This Base Duel mode was saved before modes kept their settings file: overwrite it in the Game mode builder to lock its settings file in.";
+const RESAVE_NOTE: &str = "This mode was saved before modes kept their settings file: overwrite it in the Game mode builder to lock its settings file in.";
 const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
@@ -451,7 +447,7 @@ impl Picker {
             .folders
             .get(self.folder)
             .map_or(&[][..], |f| f.maps.as_slice());
-        match self.base_duel() {
+        match self.built_for() {
             Some(r) => all
                 .iter()
                 .filter(|m| r.fits_map(&m.file, &m.bytes))
@@ -460,23 +456,20 @@ impl Picker {
         }
     }
 
-    /// The chosen mode's Base Duel rules, if it is one.
-    fn base_duel(&self) -> Option<&modes::baseduel::BaseDuelRules> {
-        match self.kind()? {
-            modes::ModeKind::BaseDuel(r) => Some(r),
-            _ => None,
-        }
+    /// What the chosen mode was built for (Base Duel, Killer Wasp).
+    fn built_for(&self) -> Option<modes::Built> {
+        self.kind()?.built_for()
     }
 
     /// A Base Duel mode's settings file is locked in: it was recorded with
     /// the mode and is the one chosen (owner, 2026-12-15).
     fn settings_locked(&self) -> bool {
-        self.base_duel().is_some() && self.pinned_set.is_some() && self.set == self.pinned_set
+        self.built_for().is_some() && self.pinned_set.is_some() && self.set == self.pinned_set
     }
 
     /// A Base Duel mode's map (and so its maps folder) is locked in.
     fn map_locked(&self) -> bool {
-        self.base_duel().is_some() && self.map.is_some()
+        self.built_for().is_some() && self.map.is_some()
     }
 
     /// Whether the chosen game mode locks any columns (a Base Duel mode
@@ -490,7 +483,7 @@ impl Picker {
     /// and map.
     fn lock_in(&mut self) {
         self.pinned_set = None;
-        let Some(r) = self.base_duel().cloned() else {
+        let Some(r) = self.built_for() else {
             return;
         };
         if r.settings_file.is_none() {
@@ -550,7 +543,7 @@ impl Picker {
 
     /// For a Base Duel mode whose map isn't in the open folder: where it is.
     fn base_duel_map_note(&self) -> Option<String> {
-        let r = self.base_duel()?;
+        let r = self.built_for()?;
         if !self.maps().is_empty() {
             return None;
         }
@@ -949,7 +942,7 @@ impl Picker {
         d.set = Some(si);
         // A Base Duel pack keeps its own settings file and map (owner,
         // 2026-12-15).
-        d.pinned_set = d.base_duel().is_some().then_some(si);
+        d.pinned_set = d.built_for().is_some().then_some(si);
         d.folder = mfi;
         d.map = d
             .maps()
@@ -1327,11 +1320,6 @@ impl Picker {
                 if let Some(m) = self.modes.get(i) {
                     if let Some(p) = &m.problem {
                         self.status = Some(format!("{} can't be read: {p}", m.name));
-                        return None;
-                    }
-                    if matches!(m.kind, Some(modes::ModeKind::KillerWasp(_))) {
-                        // (Its messages between computers don't exist yet.)
-                        self.status = Some(NO_WASP_PACKS.into());
                         return None;
                     }
                     let name = m.name.clone();
@@ -2203,16 +2191,25 @@ mod tests {
     }
 
     #[test]
-    fn killer_wasp_stays_out_of_arena_packs_for_now() {
+    fn killer_wasp_brings_its_map_and_settings_into_a_pack() {
         let (d, conf, _) = setup("wasp");
-        let text =
-            modes::wasp::rules::mode_text("Wasps", &modes::wasp::rules::WaspRules::default());
+        let map = include_bytes!("../../../../assets/maps/killer-wasp.lvl");
+        let rules = modes::wasp::rules::WaspRules {
+            map: "killer-wasp.lvl".into(),
+            map_size: map.len() as u64,
+            map_check: modes::baseduel::crc32(map),
+            map_folder: Some(BUILT_IN.into()),
+            settings_folder: Some(BUILT_IN.into()),
+            settings_file: Some("killer-wasp.conf".into()),
+            ..Default::default()
+        };
+        let text = modes::wasp::rules::mode_text("Wasps", &rules);
         crate::mode_editor::files::create(&d, &text, "Wasps").unwrap();
         let mut p = Picker::new(&d, &conf);
-        let before = p.mode;
         choose_mode(&mut p, "Wasps");
-        assert_eq!(p.mode, before);
-        assert_eq!(p.status.as_deref(), Some(NO_WASP_PACKS));
+        assert!(p.locked() && p.ready(), "{:?}", p.status);
+        assert_eq!(p.maps()[p.map.unwrap()].file, "killer-wasp.lvl");
+        assert_eq!(p.sets[p.set.unwrap()].file_name, "killer-wasp.conf");
     }
 
     #[test]

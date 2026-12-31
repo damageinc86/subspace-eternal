@@ -231,6 +231,9 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// Bots who make room for people on a full team (Killer Wasp; empty
+    /// elsewhere).
+    pub yielding: Vec<u16>,
     /// Ships a game mode has in hand, by player id (empty: none, as in
     /// nearly every mode).
     pub duties: Vec<Option<crate::duty::Duty>>,
@@ -276,6 +279,7 @@ impl World {
             regions: Vec::new(),
             flags_off: false,
             warp_off: false,
+            yielding: Vec::new(),
             duties: Vec::new(),
             role: Default::default(),
             sent: Vec::new(),
@@ -590,6 +594,7 @@ impl World {
             self.players
                 .iter()
                 .filter(|p| p.id != id && !p.left && !p.spectating && p.frequency == f)
+                .filter(|p| !self.yielding.contains(&p.id))
                 .count()
         };
         let max = self.arena.flags.max_per_team;

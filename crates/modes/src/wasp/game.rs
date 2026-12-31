@@ -599,6 +599,27 @@ impl Wasp {
         ))]
     }
 
+    /// A bot that makes room for a person on a team that is more than full:
+    /// one without a place first, the queen last.
+    pub fn too_many(&self, world: &World) -> Option<u16> {
+        let size = self.rules.team_size as usize;
+        (0..2u16).find_map(|f| {
+            let all = team(world, f);
+            let busy = |id: u16| {
+                let role = self.roles.get(id as usize).copied().unwrap_or(Role::Worker);
+                (
+                    self.queen[f as usize] == Some(id),
+                    self.seated(id),
+                    matches!(role, Role::Warrior(_)),
+                    std::cmp::Reverse(id),
+                )
+            };
+            (all.len() > size)
+                .then(|| all.into_iter().filter(|id| self.bots.contains(id)))?
+                .min_by_key(|&id| busy(id))
+        })
+    }
+
     fn unseat(&mut self, id: u16) {
         for seat in self.seats.iter_mut().flatten() {
             if *seat == Some(id) {
@@ -647,7 +668,7 @@ impl Wasp {
             Some(None) => {}
         }
         if from != team as u16 {
-            world.change_frequency(id, team as u16);
+            world.assign(id, team as u16);
             if let Some(t) = self.teams.get_mut(id as usize) {
                 *t = Some(team as u16);
             }
@@ -663,7 +684,9 @@ impl Wasp {
     /// finds none watches.
     fn seat_rest(&mut self, world: &mut World) {
         for f in 0..2u16 {
-            for id in team(world, f) {
+            let (bots, people): (Vec<u16>, Vec<u16>) =
+                (team(world, f).into_iter()).partition(|id| self.bots.contains(id));
+            for id in people.into_iter().chain(bots) {
                 if self.seated(id) {
                     continue;
                 }
@@ -676,12 +699,14 @@ impl Wasp {
                 match place {
                     Some((t, seat)) => {
                         if t != own {
-                            world.change_frequency(id, t as u16);
+                            world.assign(id, t as u16);
                             self.teams[id as usize] = Some(t as u16);
                         }
                         self.seats[t][seat] = Some(id);
                     }
-                    None => world.spectate(id, true),
+                    // (He makes room by himself.)
+                    None if self.bots.contains(&id) => {}
+                    None => world.bench(id),
                 }
             }
         }
@@ -939,6 +964,12 @@ impl Wasp {
         let playing = matches!(self.phase, Phase::Playing(_));
         let on = self.phase != Phase::Idle;
         let mut crowd = Vec::new();
+        // Who is gone makes room before anybody new looks for a place.
+        for id in 0..n as u16 {
+            if world.players[id as usize].left {
+                self.unseat(id);
+            }
+        }
         for id in 0..n as u16 {
             let i = id as usize;
             let p = &world.players[i];
@@ -961,7 +992,8 @@ impl Wasp {
                     }
                 }
                 self.unseat(id);
-                self.stats.gone(id, f);
+                // (Somebody new in his place, even on the same team.)
+                self.stats.gone(id, f.filter(|_| !new));
                 if let (Some(f), true) = (f, new && on && alive(world, id)) {
                     let homes = &self.homes[f as usize];
                     if let Some(&(x, y)) = homes.get(self.spot(id) % homes.len().max(1)) {
@@ -971,11 +1003,19 @@ impl Wasp {
                 // Who comes into a running match takes a free place.
                 if let (Some(f), true, false) = (f, on, matches!(self.phase, Phase::Choosing(_))) {
                     let seats = &mut self.seats[f as usize];
-                    match (1..seats.len()).find(|&s| seats[s].is_none()) {
+                    // (The queen's comes last: she is chosen below.)
+                    let free = (1..seats.len()).chain([0]).find(|&s| seats[s].is_none());
+                    match free {
                         Some(s) => seats[s] = Some(id),
+                        None if self.bots.contains(&id) => {}
                         None => crowd.push(id),
                     }
                 }
+            }
+            let p = &world.players[i];
+            let far = p.frequency >= 2 && !p.left && !p.spectating && p.in_game;
+            if far && on && !matches!(self.phase, Phase::Choosing(_)) {
+                crowd.push(id);
             }
             let tight = matches!(self.roles[i], Role::Worker);
             let at = tile_of(place(world, id));
@@ -993,9 +1033,9 @@ impl Wasp {
         for id in crowd {
             world.events.push(Event::Notice {
                 player: id,
-                text: "This team is full: you watch until there is room.".into(),
+                text: "Your team is full: you watch until there is room.".into(),
             });
-            world.spectate(id, true);
+            world.bench(id);
         }
         for f in 0..2u16 {
             let all = team(world, f);
@@ -1027,8 +1067,13 @@ impl Wasp {
                         if let Some(d) = world.duty_mut(who) {
                             d.shield = 0;
                         }
-                        self.unseat(who);
-                        self.seats[f as usize][0] = Some(who);
+                        // (Who sits there gets hers.)
+                        let seats = &mut self.seats[f as usize];
+                        if let Some(old) = seats.iter().position(|s| *s == Some(who)) {
+                            seats.swap(0, old);
+                        } else {
+                            seats[0] = Some(who);
+                        }
                         self.crown(who, f);
                         self.gear[who as usize] = Gear::default();
                         out.push(say(format!("{} has a new queen.", TEAMS[f as usize])));
@@ -1177,6 +1222,9 @@ impl Wasp {
     fn play(&mut self, world: &mut World, name: &dyn Fn(u16) -> String, out: &mut Vec<Out>) {
         let Some(l) = self.layout.clone() else { return };
         self.stats.round.ticks += 1;
+        if self.stats.round.ticks.is_multiple_of(100) {
+            self.stats.sum();
+        }
         for id in 0..world.players.len() as u16 {
             self.did(id, name, |l| l.ticks += 1);
         }

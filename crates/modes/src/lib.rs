@@ -45,7 +45,48 @@ pub enum ModeKind {
     King,
 }
 
+/// The map a mode was built for, and the settings file saved with it (Base
+/// Duel, Killer Wasp).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Built {
+    pub map: String,
+    pub map_size: u64,
+    pub map_check: u32,
+    pub map_folder: Option<String>,
+    pub settings_folder: Option<String>,
+    pub settings_file: Option<String>,
+}
+
+impl Built {
+    pub fn fits_map(&self, file: &str, bytes: &[u8]) -> bool {
+        file.eq_ignore_ascii_case(&self.map)
+            && bytes.len() as u64 == self.map_size
+            && baseduel::crc32(bytes) == self.map_check
+    }
+}
+
 impl ModeKind {
+    /// `None`: this mode goes with any map.
+    pub fn built_for(&self) -> Option<Built> {
+        macro_rules! of {
+            ($r:expr) => {
+                Some(Built {
+                    map: $r.map.clone(),
+                    map_size: $r.map_size,
+                    map_check: $r.map_check,
+                    map_folder: $r.map_folder.clone(),
+                    settings_folder: $r.settings_folder.clone(),
+                    settings_file: $r.settings_file.clone(),
+                })
+            };
+        }
+        match self {
+            Self::BaseDuel(r) => of!(r),
+            Self::KillerWasp(r) => of!(r),
+            _ => None,
+        }
+    }
+
     /// Presentation events that the rules can drive for the scanned arena.
     pub fn graphic_slots(&self) -> Vec<baseduel::GraphicSlot> {
         use baseduel::GraphicSlot::*;

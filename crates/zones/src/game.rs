@@ -535,6 +535,9 @@ impl Game {
         // In a beacon we only watch its bots.
         let member = self.world.role == sim::remote::Role::Member;
         if !member {
+            if let Some(id) = self.mode.wasp().and_then(|w| w.too_many(&self.world)) {
+                self.bots.make_room(&mut self.world, id);
+            }
             self.bots.manage(&mut self.world, people);
         }
         if trace {
@@ -623,7 +626,10 @@ impl Game {
         };
         let log = self.log_name();
         if let Some(w) = self.mode.wasp_mut() {
-            w.bots = self.bots.ids();
+            if !member {
+                w.bots = self.bots.ids();
+            }
+            self.world.yielding.clone_from(&w.bots);
             for line in w.take_log() {
                 crate::freeze_log::event(format_args!("{log}killer wasp: {line}"));
             }

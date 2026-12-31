@@ -36,6 +36,9 @@ struct Person {
     brick: Option<u32>,
     /// When he last attacked (Killer Wasp), and ticks until he may again.
     strike: (u32, u32),
+    /// The team the mode put him on, or whether he is to watch, and until when
+    /// what he says of himself is still from before that.
+    ordered: Option<(u16, bool, u32)>,
     /// Orders to go to a tile sent to him, and those he obeyed.
     warps: u8,
     obeyed: u8,
@@ -50,6 +53,9 @@ struct Person {
     /// The crowns as last told to him, and when.
     king: Option<(modes::king::Show, u32)>,
 }
+
+/// So long a player's computer may take to answer an order.
+const ANSWER: u32 = 300;
 
 /// His crown's time is told again this often: his own clock runs meanwhile.
 const KING_TIME: u32 = 500;
@@ -443,6 +449,21 @@ impl Host {
                     let id = player;
                     self.all(ToClient::Shield { id, by, left });
                 }
+                Sent::Order {
+                    player,
+                    frequency,
+                    watch,
+                } => {
+                    if let Some(p) = self.people.iter_mut().find(|p| p.id == player) {
+                        p.ordered = Some((frequency, watch, now.wrapping_add(ANSWER)));
+                    }
+                    let flying = wire::flying(&self.game.world.players[player as usize]);
+                    self.say(
+                        To::One(player),
+                        true,
+                        ToClient::Flying { id: player, flying },
+                    );
+                }
                 Sent::Doom { player } => self.say(To::One(player), true, ToClient::Doom),
                 // Only players' computers say these.
                 Sent::Press(_)
@@ -550,6 +571,15 @@ impl Host {
         for e in std::mem::take(&mut self.game.events) {
             if let Some(n) = wire::news(&e) {
                 self.all(ToClient::FlagNews(n));
+            }
+            // What Killer Wasp says to one pilot; the rest of these his own
+            // game says.
+            if let (sim::world::Event::Notice { player, text }, Some(_)) =
+                (e, self.game.mode.wasp())
+            {
+                if self.people.iter().any(|p| p.id == player) {
+                    self.arena_says(To::One(player), text);
+                }
             }
         }
         self.scores
@@ -797,6 +827,7 @@ impl Arena for Host {
             rides: None,
             brick: None,
             strike: (0, 0),
+            ordered: None,
             warps: 0,
             obeyed: 0,
             order: 0,
@@ -1027,6 +1058,15 @@ impl Arena for Host {
             ToServer::Flying(f) => {
                 if !w.allows_ship(wire::kind(f.ship)) {
                     return false;
+                }
+                if let Some(p) = self.people.iter_mut().find(|p| p.id == id) {
+                    if let Some((freq, watch, until)) = p.ordered {
+                        let done = (f.freq, f.spectating) == (freq, watch);
+                        if !done && now.wrapping_sub(until) as i32 <= 0 {
+                            return false;
+                        }
+                        p.ordered = None;
+                    }
                 }
                 w.outside(|w| {
                     w.set_remote(id, wire::kind(f.ship), f.freq, f.spectating, f.entries)

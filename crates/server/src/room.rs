@@ -1954,8 +1954,11 @@ impl Room {
                     text: text.clone(),
                 }
                 .encode();
+                // (A click in the role window of Killer Wasp isn't talk.)
+                let quiet = kind == ChatKind::Public && text.starts_with(".kwpick ");
                 for o in &mut self.players {
                     let hears = o.id != id
+                        && !quiet
                         && match kind {
                             ChatKind::Public => true,
                             ChatKind::Team => o.flying.freq == freq,

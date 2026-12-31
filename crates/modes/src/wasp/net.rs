@@ -11,6 +11,7 @@ use super::station::{speed_up, station_centre, Inside, OUT, PUSH, SHIELD};
 use super::track::direction_of;
 use super::{alive, has, middle, place, tile_of, QUEEN};
 use sim::duty::{Hold, StrikeKind};
+use sim::settings::ShipKind;
 use sim::trig::scaled;
 use sim::world::{Event, World};
 
@@ -20,6 +21,8 @@ const NOBODY: u16 = u16::MAX;
 /// What a player's own computer keeps about his ship.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Own {
+    /// The ship he has, and for how long.
+    ship: (Option<ShipKind>, u32),
     held: Held,
     shields: u8,
     was_dead: bool,
@@ -133,6 +136,9 @@ struct Pilot {
     shield: u8,
     given: u8,
 }
+
+/// Ticks until the host's answer to a new ship must have come.
+const HEARD: u32 = 200;
 
 impl Wasp {
     /// The match for everybody else. With `still`, clocks and whatever moves
@@ -457,6 +463,17 @@ impl Wasp {
         let on = self.phase != Phase::Idle;
         if on && world.players[i].kind != self.roles[i].kind() {
             world.refit(id, self.roles[i].kind());
+        }
+        // Between matches the ship he picks decides, once the host has heard
+        // of it.
+        let kind = world.players[i].kind;
+        self.own.ship = match self.own.ship {
+            (Some(k), t) if k == kind => (Some(k), t + 1),
+            _ => (Some(kind), 0),
+        };
+        let wanted = self.roles[i].kind();
+        if !on && kind != wanted && (kind != QUEEN || self.own.ship.1 > HEARD) {
+            world.refit(id, wanted);
         }
         let most = world.ships[world.players[i].kind.index()].maximum_speed;
         if on && self.gear[i].speed && world.players[i].ship.speed != most {

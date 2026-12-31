@@ -262,6 +262,7 @@ pub fn change_freq(game: &mut Game, freq: u32) -> String {
             .players
             .iter()
             .filter(|o| !o.left && !o.spectating && o.frequency == freq16)
+            .filter(|o| !game.world.yielding.contains(&o.id))
             .count();
         if on >= per_team as usize {
             return format!("Frequency {freq} is full.");

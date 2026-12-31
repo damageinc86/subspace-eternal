@@ -96,6 +96,15 @@ impl Runner {
         }
     }
 
+    /// A bot in play leaves; it comes back when there is room.
+    pub fn make_room(&mut self, world: &mut World, id: u16) {
+        let of = |b: &crate::lineup::LineupBot| matches!(b.state, State::InPlay { id: i, .. } if i == id);
+        if let Some(i) = self.lineup.bots.iter().position(of) {
+            self.leave(world, id);
+            self.lineup.left(i);
+        }
+    }
+
     /// Bring the arena in line with the lineup. Call once per tick, before
     /// [`Runner::inputs`]. `humans` are the people's player ids.
     pub fn manage(&mut self, world: &mut World, humans: &[u16]) {
