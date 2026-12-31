@@ -18,6 +18,7 @@ import wave
 
 import numpy as np
 
+from loudness import PRIZE
 from make_round_start_opl import BASS, CHUNK, CRASH, GUITAR, KICK, RATE, SNARE, Card
 
 STEP = 1 / 280  # how often voices are bent and faded
@@ -89,10 +90,10 @@ class Player:
         return sum(np.frombuffer(bytes(c.out), "<i2").astype(float) for c in cards)
 
 
-def save(name, x, peak):
+def save(name, x, loud):
     c = Card()
     c.out = bytearray((x * 15000 / np.abs(x).max()).astype("<i2").tobytes())
-    c.save(name, peak, 0.03)
+    c.save(name, 0.9, 0.03, loud)
 
 
 def chord(p, at, long, root, quiet=0):
@@ -118,7 +119,7 @@ def start():
         p.drum(t, 2, snare=at in (6, 14))
     p.note(0, 1.2, CRASH, 530, 10)
     p.clang(2.4, 5)
-    return p.play(), 0.9
+    return p.play(), PRIZE
 
 
 def won():
@@ -134,7 +135,7 @@ def won():
     p.drum(0.36, 4, snare=True)
     p.note(0.54, 1.4, CRASH, 530, 8)
     p.clang(0.54, 15)
-    return p.play(), 0.9
+    return p.play(), PRIZE
 
 
 def swell(s, mid, wide, deep):
@@ -149,7 +150,7 @@ def sword():
         p.note(0, 0.4, HUM, lambda s, off=off: off * (95 + 85 * rise(s)), lambda s, q=q: q + swell(s, 0.2, 0.2, 14))
         p.note(0, 0.4, BUZZ, lambda s, off=off: off * 2 * (95 + 85 * rise(s)), lambda s, q=q: q + 9 + swell(s, 0.2, 0.2, 16))
     p.note(0.04, 0.32, AIR, lambda s: 300 + 500 * rise(s + 0.04), lambda s: 13 + swell(s, 0.16, 0.16, 34))
-    return p.play(), 0.7
+    return p.play(), PRIZE - 0.5
 
 
 def mace():
@@ -160,7 +161,7 @@ def mace():
     for i, at in enumerate((0.02, 0.09, 0.15, 0.21, 0.27)):
         p.note(at, 0.04, CLINK, (2741, 3390, 2480, 3150, 2741)[i], 8)
         p.note(at, 0.04, CLINK, (4522, 5170, 4100, 4800, 4522)[i], 12)
-    return p.play(), 0.75
+    return p.play(), PRIZE - 0.5
 
 
 def dash():
@@ -168,7 +169,7 @@ def dash():
     p.note(0, 0.26, AIR, lambda s: 1500 * math.exp(-s * 9), lambda s: swell(s, 0.05, 0.05, 14) if s < 0.05 else (s - 0.05) * 240)
     p.note(0.01, 0.28, STEEL, 3150, lambda s: 16 + s * 60)
     p.note(0.01, 0.28, STEEL, 4270, lambda s: 19 + s * 60)
-    return p.play(), 0.42
+    return p.play(), PRIZE - 2.5
 
 
 def laser():
@@ -178,7 +179,7 @@ def laser():
         p.note(0, 0.74, ZAP, lambda s, off=off: off * fall(s), lambda s, q=q: q + s * 44)
     p.note(0, 0.7, BUZZ, lambda s: 4 * fall(s), lambda s: 14 + s * 70)
     p.note(0, 0.07, AIR, 1800, lambda s: 8 + s * 420)
-    return p.play(), 0.85
+    return p.play(), PRIZE + 1
 
 
 def gate():
@@ -192,14 +193,14 @@ def gate():
     shake = lambda s: 4 * (0.5 + 0.5 * math.sin(2 * math.pi * (4 + 5 * s) * s))
     for ratio, i, q in ((1, HUM, 2), (1.01, HUM, 4), (2, BUZZ, 12), (4.02, BUZZ, 20)):
         p.note(0.3, 2.18, i, lambda s, r=ratio: r * climb(s), lambda s, q=q: q + 16 * max(0, 1 - s / 2) + shake(s))
-    return p.play(), 0.6
+    return p.play(), PRIZE - 1.5
 
 
 def pick():
     p = Player(0.12)
     p.note(0, 0.035, BLIP, 990)
     p.note(0.035, 0.06, BLIP, 1480)
-    return p.play(), 0.4
+    return p.play(), PRIZE - 5
 
 
 def forge():
@@ -210,7 +211,7 @@ def forge():
         p.note(i * 0.036, 0.85 - i * 0.036, CHIME, hz * 1.006, lambda s: 7 + s * 14)
     p.note(0, 0.1, AIR, 900, lambda s: 8 + s * 200)
     p.note(0.14, 0.3, AIR, 1500, lambda s: 20 + swell(s, 0.12, 0.12, 24))
-    return p.play(), 0.7
+    return p.play(), PRIZE
 
 
 def rumble():
@@ -268,7 +269,8 @@ ALL = {"kwrumble": rumble, "kwstart": start, "kwround": won, "kwsword": sword, "
 
 if __name__ == "__main__":
     for name, make in ALL.items():
-        x, peak = make()
+        # (How loud: in dB to the ear. The rumble: its peak.)
+        x, loud = make()
         path = os.path.join(sys.argv[1] if len(sys.argv) > 1 else "assets/sounds", name + ".wav")
         if make is rumble:
             # (What plays round and round has no end to fade.)
@@ -276,7 +278,7 @@ if __name__ == "__main__":
                 w.setnchannels(1)
                 w.setsampwidth(2)
                 w.setframerate(RATE)
-                w.writeframes((x / np.abs(x).max() * peak * 32767).astype("<i2").tobytes())
+                w.writeframes((x / np.abs(x).max() * loud * 32767).astype("<i2").tobytes())
         else:
-            save(path, x, peak)
+            save(path, x, loud)
         print(name, round(len(x) / RATE, 2))

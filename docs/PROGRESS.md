@@ -2440,3 +2440,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Match-end bell **chosen**: his mix (`kwbell.wav`); kept with the DOS one alone in `docs/sound-ideas/`. The other Killer Wasp sounds are being redone in the DOS style for him to hear.
 - The nine other sounds in the DOS style are **in the game** (he took all).
 - Freighter: no jet flames any more, faint smoke from underneath; an engine roar with faint scrapes of steel while it is pushed ("great, use that for now").
+- Killer Wasp's sounds are as loud as the original's now, measured against the green's pickup (`scripts/loudness.py`).

@@ -378,3 +378,5 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - The nine other sounds are played by the same chip (he heard them and took all); each has the length and meaning of the one before it.
 - The freighter rumbles while it is pushed (owner): `kwrumble.wav`, a loop that swells and dies with the push and is softer from afar. It is noise with the make-up
   of the original's engine, a little deeper (the chip's version was "just a synth note"), with faint scrapes of steel on steel.
+- **Loudness** (owner: ours were all lower than the original's, jarring next to the green's pickup): `scripts/loudness.py` brings every sound of ours to the pickup's
+  loudness as ears hear it, peaks held back; the dash 2.5 dB under it, the left/right blip 5. The freighter is played louder, too. New sounds of ours go through it.

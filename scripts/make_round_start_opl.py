@@ -18,6 +18,8 @@ import wave
 import numpy as np
 import pyopl
 
+from loudness import PRIZE, level
+
 RATE = 44100
 TICK = 1 / 140
 SLOT = (0, 1, 2, 8, 9, 10, 16, 17, 18)
@@ -76,13 +78,16 @@ class Card:
             self.out += buf
             samples -= n
 
-    def save(self, path, peak=0.885, fade=0.5):
+    def save(self, path, peak=0.885, fade=0.5, loud=None):
+        """`loud`: how loud it is to be (see loudness.py), instead of `peak`."""
         x = np.frombuffer(bytes(self.out), "<i2").astype(float)
         # The card's output let no standing voltage through.
         f = np.fft.rfft(x, 2 * len(x))
         hz = np.fft.rfftfreq(2 * len(x), 1 / RATE)
         x = np.fft.irfft(f * (hz / 45) ** 4 / (1 + (hz / 45) ** 4), 2 * len(x))[: len(x)]
         x *= np.minimum(1, np.arange(len(x), 0, -1) / (fade * RATE)) * peak * 32767 / np.abs(x).max()
+        if loud is not None:
+            x = level(x / 32768, RATE, loud) * 32767
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
@@ -171,7 +176,7 @@ def main(path):
             c.pitch(5, 46 + 120 * math.exp(-(t - kick_at) * 38))
         c.run(int((k + 1) * TICK * RATE) - done)
         done = int((k + 1) * TICK * RATE)
-    c.save(path)
+    c.save(path, loud=PRIZE)
 
 
 # The match's bell: the original's own tones, each on a voice of the chip. (With

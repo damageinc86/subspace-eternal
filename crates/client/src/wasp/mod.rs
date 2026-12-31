@@ -34,7 +34,7 @@ fn faded(c: Color, a: f32) -> Color {
 /// How loud the freighter is on its rails (owner, 2026-12-30): as hard as it is
 /// pushed, and softer with the distance (`near`: 1 beside it, 0 out of earshot).
 fn rumble(engines: &[art::Engines; 2], near: f32) -> f32 {
-    0.55 * engines[0].power.max(engines[1].power) * near * near
+    0.9 * engines[0].power.max(engines[1].power) * near * near
 }
 
 /// A round was won, and with it the match.
@@ -398,7 +398,7 @@ mod tests {
         let starting = rumble(&e, 1.0);
         e[1].go(true, 200);
         let full = rumble(&e, 1.0);
-        assert!(0.0 < starting && starting < full && full <= 0.55);
+        assert!(0.0 < starting && starting < full && full <= 0.9);
         assert!(rumble(&e, 0.5) < full / 2.0 && rumble(&e, 0.0) == 0.0);
         e[1].go(false, 300);
         assert_eq!(rumble(&e, 1.0), 0.0);
