@@ -192,6 +192,33 @@ def arc_sword():
     return out, PRIZE - 0.5
 
 
+def saw_sword(slow=25):
+    """A very slow buzz saw, faint, as long as the whole swoop (0.4 seconds):
+    so slow that its teeth can nearly be counted (owner)."""
+    long = 0.46
+    n = int(long * RATE)
+    rng = np.random.default_rng(5)
+    t = np.arange(n) / RATE
+    by = np.exp(-(((t - 0.2) / 0.13) ** 2))
+    p = np.cumsum(slow * (0.9 + 0.25 * by)) / RATE
+    tooth, here = p.astype(int), p % 1
+    each = rng.uniform(0.75, 1, tooth[-1] + 1)[tooth]
+    # A tooth bites: an edge, whose ring is low and rough, and gone before the
+    # next one.
+    f = np.fft.rfftfreq(n, 1 / RATE)
+    edge = np.zeros(n)
+    edge[np.flatnonzero(np.diff(tooth)) + 1] = 1
+    edge[0] = 1
+    ring = np.zeros(int(0.05 * RATE))
+    s = np.arange(len(ring)) / RATE
+    for hz, gain, gone in ((118, 1.0, 45), (236, 0.9, 55), (410, 0.7, 75), (690, 0.5, 95), (1130, 0.3, 130), (1870, 0.16, 170)):
+        ring += gain * np.sin(2 * np.pi * hz * s) * np.exp(-s * gone)
+    x = np.convolve(edge, ring)[:n]
+    grit = np.fft.irfft(np.fft.rfft(rng.normal(size=n)) * np.exp(-(((f - 1500) / 900) ** 2)), n)
+    x = (x / np.abs(x).max() + 0.10 * grit / grit.std() * np.exp(-here * 5)) * each
+    return x * (0.6 + 0.4 * by) * np.minimum(1, t / 0.006) * np.minimum(1, (long - t) / 0.06), PRIZE - 9
+
+
 def mace():
     p = Player(0.4)
     p.note(0, 0.38, AIR, lambda s: 90 + 110 * math.sin(math.pi * s / 0.38),
