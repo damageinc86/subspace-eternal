@@ -330,6 +330,7 @@ mod tests {
                 "Target practice",
                 "TW base (16)",
                 "Base Duel bots",
+                bots::set::VERSUS_SET,
                 bots::set::WARZONE_SET,
                 bots::set::KING_SET,
                 "Extra"

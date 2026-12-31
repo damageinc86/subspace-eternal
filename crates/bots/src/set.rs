@@ -272,6 +272,8 @@ fn bot(name: &str, ship: ShipKind, freq: Freq, skill: Skill, behaviour: Behaviou
 /// the Bot set editor and on Zone Admin's Base Duel bots page.
 pub const BASE_DUEL_SET: &str = "Base Duel bots";
 pub const WARZONE_SET: &str = "Warzone Flagging (16)";
+/// The bots who take empty seats in Team versus (owner, 2026-12-30).
+pub const VERSUS_SET: &str = "Team versus";
 /// The King of the Hill zone's: a copy of the SVS set whose pilots know
 /// about crowns (owner, 2026-12-30).
 pub const KING_SET: &str = "King of the Hill";
@@ -362,6 +364,22 @@ pub fn builtin_sets() -> Vec<BotSet> {
                     }
                 })
             })
+            .collect(),
+        },
+        BotSet {
+            name: VERSUS_SET.into(),
+            bots: [
+                ("Comet", Warbird),
+                ("Quasar", Javelin),
+                ("Pulsar", Spider),
+                ("Titan", Leviathan),
+                ("Vega", Terrier),
+                ("Orion", Lancaster),
+                ("Rigel", Shark),
+                ("Sirius", Warbird),
+            ]
+            .into_iter()
+            .map(|(name, ship)| bot(name, ship, Auto, Normal, Behaviour::VersusFighter))
             .collect(),
         },
         BotSet {
@@ -556,6 +574,7 @@ mod tests {
                 "Target practice",
                 "TW base (16)",
                 "Base Duel bots",
+                VERSUS_SET,
                 WARZONE_SET,
                 KING_SET
             ]

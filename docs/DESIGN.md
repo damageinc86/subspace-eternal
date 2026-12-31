@@ -3260,3 +3260,28 @@ How it is built (2026-12-30):
 - In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
 - [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
 - Network version 21.
+
+## Team versus (owner, 2026-12-30; branch `kill-game-K4-Team-versus`)
+
+Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
+
+- Owner's decisions: bots fill empty seats; a fresh set of items each life; ready-made groups, ratings, several matches
+  at once and penalties for leaving belong to the first version; ratings move only by kills between people, never
+  by bots nor by winning; Gigamon's public 4v4 rules, every number editable; league rules and captains left out.
+- **A match is made of seats** (`modes::versus`). A seat holds the lives, the ship and what is left of its items; pilots
+  and bots come and go. The mode only says which seats want a bot. `zones::versus_bots` moves the line-up's bots.
+- Bots have their own set "Team versus" and behaviour "Versus fighter"; the SVS bots are unchanged.
+- Any map works that has a start spot for each team: regions `tv0_1`, `tv0_2`... and `tv1_1`..., or `Team0` and `Team1`
+  under `[Spawn]`. `?next` says what is missing.
+- **Greens of killed ships** follow `[DPrizeWeight]` where `Prize:UseDeathPrizeWeights` is 1 (as ASSS), and **energy
+  beside ships** follows `Misc:SeeEnergy` and `SpecSeeEnergy`. Both are off where a settings file doesn't name them.
+- Gigamon's server is GPLv2 without "or later", which our licence can't take in: read for facts only, nothing copied.
+- **Attaching** (owner, 2026-12-30: pilots attach after a respawn to be back in the fight quickly, and a hunter asks for
+  reinforcements). Bots (`bots::versus_attach`) attach to a teammate at least 45 tiles nearer to the enemy, but not into the
+  middle of a fight, and always let go at once: a rider is dead weight, and a hit takes both down (owner); they come when a person says "attach" on team chat (also "rigel attach",
+  "attach to rigel", "detach"), one after the other because `TurretLimit` is 1; and they ask for it themselves on a hunt.
+- Changing ship and becoming a spectator need full energy in every arena, as in Continuum (owner, 2026-12-30), but not in the
+  ship settings editor. Picking the ship you already fly does nothing, as in Continuum. Changing arena does **not** need full
+  energy, unlike Continuum: the menu bar does it too, and that is to be seamless (owner, 2026-12-30).
+- Team versus bots search long ways greedily (`Mover::go_far`); zero's own search gives up on this map.
+- The session log has a line `versus: ...` whenever a seat, the score or the course of a match changes.

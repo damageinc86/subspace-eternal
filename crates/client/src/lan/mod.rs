@@ -2154,6 +2154,15 @@ mod tests {
         let mut game = l.enter(w, ship).unwrap();
         assert_eq!(game.kind(), ship);
 
+        // (The first keeps listening all the while: on a slow computer he
+        // would be lost before the beacon shuts down.)
+        let listen = |l: &mut Lan, game: &mut crate::game::Game| {
+            let now = l.now();
+            let mut chat = crate::chat::Chat::default();
+            let s = l.session.as_mut().unwrap();
+            assert_eq!(s.poll(game, &mut chat, now), None);
+        };
+
         // A second player: what the beacon tells him about the first while
         // he still watches the join screen waits for him.
         let mut b = lan("second");
@@ -2165,6 +2174,7 @@ mod tests {
         let looked = Instant::now();
         while welcome.is_none() || looked.elapsed() < std::time::Duration::from_millis(700) {
             assert!(Instant::now() < end, "not let in");
+            listen(&mut l, &mut game);
             match b.poll_joining() {
                 Some(Ok(w)) => welcome = Some(w),
                 Some(Err(e)) => panic!("{e}"),
@@ -2176,12 +2186,14 @@ mod tests {
         let mut second = b.enter(w, ship).unwrap();
         while second.world.players.len() < 2 {
             assert!(Instant::now() < end, "never saw the first");
+            listen(&mut l, &mut game);
             let now = b.now();
             let mut chat = crate::chat::Chat::default();
             let s = b.session.as_mut().unwrap();
             assert_eq!(s.poll(&mut second, &mut chat, now), None);
         }
         assert_eq!(second.player_name(1), "Dave");
+        listen(&mut l, &mut game);
 
         l.shut_down(0);
         assert!(l.may_quit());

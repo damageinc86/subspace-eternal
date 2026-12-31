@@ -3,6 +3,7 @@
 use crate::duel::Duel;
 use crate::king::{self, King};
 use crate::turf::{self, Out};
+use crate::versus::Versus;
 use sim::world::World;
 
 /// A running mode.
@@ -10,6 +11,7 @@ use sim::world::World;
 pub struct Runner {
     turf: turf::Runner,
     duel: Option<Duel>,
+    versus: Option<Versus>,
     /// Base Duel's stats.
     stats: Option<crate::stats::Recorder>,
     /// Crowns: King of the Hill, or switched on beside another mode
@@ -27,6 +29,10 @@ impl Runner {
             turf: turf::Runner::new(mode),
             stats: duel.as_ref().map(|_| crate::stats::Recorder::default()),
             duel,
+            versus: match &mode.kind {
+                crate::ModeKind::TeamVersus(r) => Some(Versus::new(r.clone())),
+                _ => None,
+            },
             king: matches!(mode.kind, crate::ModeKind::King).then(King::new),
         }
     }
@@ -63,18 +69,28 @@ impl Runner {
         }
     }
 
+    /// Team versus, where it is played.
+    pub fn versus(&self) -> Option<&Versus> {
+        self.versus.as_ref()
+    }
+
+    pub fn versus_mut(&mut self) -> Option<&mut Versus> {
+        self.versus.as_mut()
+    }
+
     /// Run with this tick's world events (once per world tick, after
     /// `World::step`).
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
-        let mut out = match &mut self.duel {
-            Some(d) => {
+        let mut out = match (&mut self.versus, &mut self.duel) {
+            (Some(v), _) => v.tick(world, name),
+            (_, Some(d)) => {
                 let out = d.tick(world, name);
                 if let Some(s) = &mut self.stats {
                     s.tick(world, &out, name);
                 }
                 out
             }
-            None => self.turf.tick(world, name),
+            _ => self.turf.tick(world, name),
         };
         if let Some(k) = &mut self.king {
             out.extend(k.tick(world, name));
@@ -91,6 +107,9 @@ impl Runner {
         text: &str,
         name: &dyn Fn(u16) -> String,
     ) -> Option<Vec<Out>> {
+        if let Some(v) = &mut self.versus {
+            return v.command(world, player, text, name);
+        }
         self.duel.as_mut()?.command(world, player, text, name)
     }
 
@@ -176,6 +195,9 @@ impl Runner {
 
     /// One line for `?time` and the screen.
     pub fn status(&self) -> String {
+        if let Some(v) = &self.versus {
+            return v.status();
+        }
         match (&self.duel, &self.king) {
             (Some(d), _) => d.status(),
             // (A turf round's own line goes first.)

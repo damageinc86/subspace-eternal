@@ -11,10 +11,13 @@ pub mod bdscan;
 pub mod compat;
 pub mod duel;
 pub mod king;
+pub mod matchmaking;
 pub mod pack;
 pub mod runner;
 pub mod stats;
 pub mod turf;
+pub mod versus;
+pub mod versus_stats;
 
 pub use runner::Runner;
 pub use turf::{Out, TurfRules};
@@ -40,6 +43,8 @@ pub enum ModeKind {
     /// King of the Hill: crowns, on the arena's `[King]` settings
     /// ([`king`]).
     King,
+    /// Two teams with a few lives each, and substitutes (`versus`).
+    TeamVersus(versus::VersusRules),
 }
 
 impl ModeKind {
@@ -62,6 +67,7 @@ impl ModeKind {
             }
             Self::Carry | Self::Warzone => vec![FlagGameWon, FlagTaken, FlagsDropped],
             Self::TurfFlags => vec![FlagClaimed],
+            Self::TeamVersus(_) => vec![NextRoundCountdown, RoundStarted, MatchVictory],
             Self::None | Self::King => Vec::new(),
         };
         slots.push(ShipDestroyed);
@@ -78,6 +84,7 @@ impl ModeKind {
             ModeKind::Turf(_) => "Turf rounds (FlagMode 2)",
             ModeKind::BaseDuel(_) => "Base Duel (built from a map)",
             ModeKind::King => "King of the Hill (crowns)",
+            ModeKind::TeamVersus(_) => "Team versus (lives and substitutes)",
         }
     }
 }
@@ -320,7 +327,10 @@ impl Mode {
 
     /// Whether the mode has no flags whatever the settings say.
     pub fn no_flags(&self) -> bool {
-        matches!(self.kind, ModeKind::BaseDuel(_) | ModeKind::King)
+        matches!(
+            self.kind,
+            ModeKind::BaseDuel(_) | ModeKind::King | ModeKind::TeamVersus(_)
+        )
     }
 
     /// Whether the mode needs static flags on the map.
@@ -336,6 +346,7 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     let mut name = None;
     let mut kind = None;
     let mut turf = TurfRules::default();
+    let mut versus = versus::VersusRules::default();
     let mut details = Vec::new();
     let mut graphics = None;
     let mut in_details = false;
@@ -387,6 +398,12 @@ pub fn parse(text: &str) -> Result<Mode, String> {
             });
             continue;
         }
+        if kind == Some("team versus") {
+            if let Some(r) = versus.set(&key, value) {
+                r.map_err(|e| err(&e))?;
+                continue;
+            }
+        }
         match key.as_str() {
             "name" => name = Some(value.to_owned()),
             "graphics" => graphics = (!value.is_empty()).then(|| value.to_ascii_lowercase()),
@@ -399,8 +416,10 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                     "turf" => "turf",
                     "base duel" => "base duel",
                     "king" => "king",
+                    "team versus" => "team versus",
                     _ => return Err(err(
-                        "kind must be none, carry, warzone, turf flags, turf, base duel or king",
+                        "kind must be none, carry, warzone, turf flags, turf, base duel, king or \
+                         team versus",
                     )),
                 })
             }
@@ -465,6 +484,7 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     }
     let kind = match kind {
         Some("turf") => ModeKind::Turf(turf),
+        Some("team versus") => ModeKind::TeamVersus(versus),
         Some("carry") => ModeKind::Carry,
         Some("warzone") => ModeKind::Warzone,
         Some("turf flags") => ModeKind::TurfFlags,
@@ -612,10 +632,7 @@ mod tests {
         );
         assert_eq!(
             parse("kind = racing\n"),
-            Err(
-                "line 1: kind must be none, carry, warzone, turf flags, turf, base duel or king"
-                    .into()
-            )
+            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel, king or team versus".into())
         );
         assert!(
             !parse("kind = turf flags\n").unwrap().needs_flags(),

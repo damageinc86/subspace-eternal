@@ -5,6 +5,7 @@
 //! - **NeedsOnline**: passwords, billing, files, other zones: they
 //!   answer that they need online play.
 //! - **Admin**: arena owner commands; need Zone Admin rights.
+//! - **Versus**: a Team versus arena's commands.
 //! - **Test**: this game's own test commands (`?bot`, `?prize`, ...).
 
 use crate::chat::{Chat, Kind as ChatKind};
@@ -18,6 +19,9 @@ pub enum Kind {
     Online,
     Admin,
     Test,
+    /// A Team versus arena's commands: its match answers them
+    /// (`modes::versus`).
+    Versus,
 }
 
 use Kind::*;
@@ -178,6 +182,27 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?login", Offline, "your pilot on this computer"),
     ("?adduser", NeedsOnline, "adds a user to billing"),
     ("?changepassword", Offline, "the same as ?password"),
+    (
+        "?next",
+        Versus,
+        "waits for a match; ?next -a: again after each match",
+    ),
+    ("?cancelnext", Versus, "no longer waits for a match"),
+    ("?cnext", Versus, "the same as ?cancelnext"),
+    ("?return", Versus, "takes back the seat you left"),
+    (
+        "?sub",
+        Versus,
+        "takes a free seat or a bot's; ?sub NUMBER: on that team",
+    ),
+    ("?cancelsub", Versus, "no longer waits for a seat"),
+    ("?csub", Versus, "the same as ?cancelsub"),
+    ("?requestsub", Versus, "asks for somebody to take your seat"),
+    ("?rsub", Versus, "the same as ?requestsub"),
+    ("?sc", Versus, "?sc NUMBER: the ship of your next life"),
+    ("?items", Versus, "your team's repels and rockets"),
+    ("?matchinfo", Versus, "the match so far"),
+    ("?freqinfo", Versus, "the same as ?items"),
     ("?get", Admin, "?get Section:Key: reads an arena setting"),
     (
         "?set",
@@ -243,6 +268,9 @@ pub fn change_freq(game: &mut Game, freq: u32) -> String {
         .number("Team", "PrivFreqStart")
         .filter(|f| (0..=9999).contains(f))
         .unwrap_or(100) as u32;
+    if !game.may_change_team() {
+        return "You can't change frequencies while a match is on.".into();
+    }
     let p = game.player();
     if freq >= max {
         return "That frequency is not used in this arena.".into();
@@ -359,6 +387,10 @@ pub enum Effect {
     LoadMacros,
 }
 
+/// Team versus over a network comes with its next part.
+pub const VERSUS_ALONE: &str =
+    "Team versus can't be played over a network yet: it comes with the next build.";
+
 /// The answer to `?stats` in a local game.
 pub const NO_STATS: &str = "Stats are kept in LAN beacons (Local VS.).";
 
@@ -409,6 +441,13 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             return Effect::None;
         }
         Some(Test) => return Effect::Test,
+        Some(Versus) => {
+            say(
+                chat,
+                &format!("{w} works in arenas whose game mode is Team versus."),
+            );
+            return Effect::None;
+        }
         _ => {}
     }
     if let Some(f) = freq_wanted(line) {
@@ -421,6 +460,7 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             for (title, k) in [
                 ("Commands", Offline),
                 ("In online zones", Online),
+                ("In Team versus arenas", Versus),
                 ("Zone admin", Admin),
                 ("Tests", Test),
                 ("Need online play", NeedsOnline),
@@ -817,6 +857,22 @@ mod tests {
         assert_eq!(g.world.arena.bounce_factor, 20);
         run("?get misc:bouncefactor", &mut g, &mut c, &mut s, true);
         assert_eq!(last(&c), "misc:bouncefactor=20");
+    }
+
+    /// Every command the match knows reaches it, and only those.
+    #[test]
+    fn team_versus_commands_reach_the_match() {
+        let is = modes::versus::Versus::is_command;
+        for (w, k, _) in ALL {
+            assert_eq!(is(w), *k == Versus, "{w}");
+        }
+        for w in modes::versus::COMMANDS {
+            assert_eq!(kind(w), Some(Versus), "{w}");
+        }
+        assert!(crate::chat::is_local_command("?next -a"));
+        let (mut g, mut c, mut s) = setup();
+        run("?next", &mut g, &mut c, &mut s, false);
+        assert!(last(&c).contains("Team versus"));
     }
 
     #[test]

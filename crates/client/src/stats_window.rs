@@ -6,6 +6,7 @@
 use crate::ui::{tube_frame, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use modes::stats::{Line, Recorder, Table};
+use modes::versus_stats as versus;
 
 pub const LABEL: &str = "Stats for last match";
 pub const TABS: [&str; 3] = ["Last match", "This match", "Last round"];
@@ -16,6 +17,103 @@ pub const HEADER: &str = "| Player       | ST |   K |   D | TK | KS |KS# |KSE | 
 pub const KEY: &str = "Key: *S = left the fight,  *D = left the arena (either is a loss)";
 pub const NO_STATS: &str = "No stats yet: they show when a round ends.";
 pub const NO_MATCH: &str = "No match running.";
+
+/// Whose stats: each mode has its columns.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    Duel(&'a Recorder),
+    Versus(&'a versus::Recorder),
+}
+
+/// The stats of the mode being played, if it keeps any.
+pub fn source(game: &crate::game::Game) -> Option<Source<'_>> {
+    let duel = game.mode.stats().map(Source::Duel);
+    duel.or_else(|| game.mode.versus().map(|v| Source::Versus(&v.stats)))
+}
+
+impl Source<'_> {
+    fn header(self) -> &'static str {
+        match self {
+            Source::Duel(_) => HEADER,
+            Source::Versus(_) => VERSUS_HEADER,
+        }
+    }
+
+    /// (A Team versus match has no rounds.)
+    fn tabs(self) -> &'static [&'static str] {
+        match self {
+            Source::Duel(_) => &TABS,
+            Source::Versus(_) => &TABS[..2],
+        }
+    }
+
+    fn rows(self, tab: usize) -> Vec<String> {
+        match self {
+            Source::Duel(r) => rows(r, tab),
+            Source::Versus(r) => match (tab, &r.last_match, &r.this_match) {
+                (0, Some(t), _) | (1, _, Some(t)) => versus_rows(t),
+                (1, ..) => vec![NO_MATCH.into()],
+                _ => vec![NO_VERSUS.into()],
+            },
+        }
+    }
+}
+
+pub const VERSUS_HEADER: &str = "| Pilot        | Kills | Deaths | TK | Alone | Assists | Forced | RpLost | RkLost |  Given |  Taken | Guns | Bombs | Out |  Time";
+pub const NO_VERSUS: &str = "No stats yet: they show when a match ends.";
+const VERSUS_KEY: [&str; 4] = [
+    "TK: teammates killed.  Alone: kills nobody helped with.  Forced: repels enemies used because of him.",
+    "RpLost, RkLost: repels and rockets that were gone with his ships.  Given, Taken: damage.",
+    "Guns, Bombs: how many of 100 shots hit.  Out: times he left his seat.  Time: in his seat.",
+    "* = gave up his seat, or left.",
+];
+
+fn versus_row(l: &versus::Line) -> String {
+    let mut name: String = l.name.chars().take(12).collect();
+    if l.gone {
+        name = format!("{} *", name.chars().take(10).collect::<String>());
+    }
+    format!(
+        "| {name:<12} | {:>5} | {:>6} | {:>2} | {:>5} | {:>7} | {:>6} | {:>6} | {:>6} | {:>6} | {:>6} | {:>3}% | {:>4}% | {:>3} | {:>5}",
+        l.kills,
+        l.deaths,
+        l.team_kills,
+        l.alone,
+        l.assists,
+        l.forced,
+        l.repels_lost,
+        l.rockets_lost,
+        l.given,
+        l.taken,
+        l.accuracy(0),
+        l.accuracy(1),
+        l.outs,
+        l.time()
+    )
+}
+
+fn versus_rows(t: &versus::Table) -> Vec<String> {
+    let mut out = vec![VERSUS_HEADER.to_owned()];
+    let first = t.winner.unwrap_or(0).min(1);
+    for team in [first, 1 - first] {
+        let head = match t.winner {
+            Some(w) if w == team => "Winner: ",
+            Some(_) => "Loser: ",
+            None => "",
+        };
+        out.push(format!(
+            "{head}Freq {team}, {} points",
+            t.score[team as usize]
+        ));
+        let mut lines: Vec<_> = t.lines.iter().filter(|l| l.team == team).collect();
+        lines.sort_by_key(|l| (std::cmp::Reverse(l.kills), l.deaths));
+        out.extend(lines.into_iter().map(versus_row));
+        out.push(versus_row(&t.team_total(team)));
+    }
+    out.push(format!("The match took {}.", modes::versus::clock(t.ticks)));
+    out.extend(VERSUS_KEY.map(String::from));
+    out
+}
 
 /// One row of the table.
 fn row(l: &Line, period: u32) -> String {
@@ -144,28 +242,31 @@ impl StatsWindow {
     }
 
     /// The window's frame for `rows` rows.
-    fn frame(rows: usize) -> Rect {
-        let w = (HEADER.len() as f32 + 2.0) * BitmapFont::W;
+    fn frame(rows: usize, header: &str) -> Rect {
+        let w = (header.len() as f32 + 2.0) * BitmapFont::W;
         let h = (rows.min(ROWS) as f32 + 3.0) * BitmapFont::H + 8.0;
         let x = ((crate::view::ui_w() - w) / 2.0).max(4.0);
-        Rect::new(x, 60.0, w, h)
+        // (Clear of the score of a Team versus match.)
+        Rect::new(x, 72.0, w, h)
     }
 
     /// The tabs' rectangles inside the frame `f`.
-    fn tab_rects(f: Rect) -> [Rect; 3] {
+    fn tab_rects(f: Rect, tabs: &[&str]) -> Vec<Rect> {
         let mut x = f.x + 6.0;
-        TABS.map(|t| {
-            let w = (t.len() as f32 + 2.0) * BitmapFont::W;
-            let r = Rect::new(x, f.y + 4.0, w, BitmapFont::H + 2.0);
-            x += w + 8.0;
-            r
-        })
+        tabs.iter()
+            .map(|t| {
+                let w = (t.len() as f32 + 2.0) * BitmapFont::W;
+                let r = Rect::new(x, f.y + 4.0, w, BitmapFont::H + 2.0);
+                x += w + 8.0;
+                r
+            })
+            .collect()
     }
 
     /// A click at `p` (HUD pixels): the button opens or closes the window;
     /// a tab is chosen. The window stays open otherwise (owner: until it is
     /// closed). Returns whether the click was used.
-    pub fn click(&mut self, p: (f32, f32), r: &Recorder) -> bool {
+    pub fn click(&mut self, p: (f32, f32), r: Source) -> bool {
         let at = vec2(p.0, p.1);
         if Self::button_rect().contains(at) {
             self.open = !self.open;
@@ -175,8 +276,8 @@ impl StatsWindow {
         if !self.open {
             return false;
         }
-        let f = Self::frame(rows(r, self.tab).len());
-        for (i, t) in Self::tab_rects(f).iter().enumerate() {
+        let f = Self::frame(r.rows(self.tab).len(), r.header());
+        for (i, t) in Self::tab_rects(f, r.tabs()).iter().enumerate() {
             if t.contains(at) {
                 self.tab = i;
                 self.scroll = 0;
@@ -192,18 +293,18 @@ impl StatsWindow {
     }
 
     /// The mouse wheel over the window scrolls its rows.
-    pub fn wheel(&mut self, p: (f32, f32), r: &Recorder, rows_by: i32) {
+    pub fn wheel(&mut self, p: (f32, f32), r: Source, rows_by: i32) {
         if !self.open {
             return;
         }
-        let n = rows(r, self.tab).len();
-        if Self::frame(n).contains(vec2(p.0, p.1)) {
+        let n = r.rows(self.tab).len();
+        if Self::frame(n, r.header()).contains(vec2(p.0, p.1)) {
             let max = n.saturating_sub(ROWS) as i32;
             self.scroll = (self.scroll as i32 + rows_by).clamp(0, max) as usize;
         }
     }
 
-    pub fn draw(&self, r: &Recorder, font: &BitmapFont) {
+    pub fn draw(&self, r: Source, font: &BitmapFont) {
         let b = Self::button_rect();
         let (mx, my) = crate::view::ui_mouse();
         let lit = self.open || b.contains(vec2(mx, my));
@@ -219,10 +320,15 @@ impl StatsWindow {
         if !self.open {
             return;
         }
-        let text = rows(r, self.tab);
-        let f = Self::frame(text.len());
+        let text = r.rows(self.tab);
+        let f = Self::frame(text.len(), r.header());
         tube_frame(f, Color::new(0.02, 0.06, 0.03, 0.95));
-        for (i, (t, rect)) in TABS.iter().zip(Self::tab_rects(f)).enumerate() {
+        for (i, (t, rect)) in r
+            .tabs()
+            .iter()
+            .zip(Self::tab_rects(f, r.tabs()))
+            .enumerate()
+        {
             let c = if i == self.tab {
                 TextColour::Yellow
             } else {
@@ -297,6 +403,45 @@ mod tests {
         assert!(r.iter().any(|l| l.starts_with("| Team ")));
         assert!(r.iter().any(|l| l == "Highlights ===="));
         assert_eq!(r.last().unwrap(), KEY);
+    }
+
+    #[test]
+    fn team_versus_has_its_own_columns() {
+        let mut r = versus::Recorder::default();
+        assert_eq!(Source::Versus(&r).rows(0), [NO_VERSUS]);
+        assert_eq!(Source::Versus(&r).rows(1), [NO_MATCH]);
+        let line = |name: &str, team, kills, gone| versus::Line {
+            name: name.into(),
+            team,
+            kills,
+            gone,
+            given: 12_345,
+            ..Default::default()
+        };
+        r.last_match = Some(versus::Table {
+            lines: vec![
+                line("Ann", 0, 2, true),
+                line("A very long pilot", 1, 9, false),
+            ],
+            ticks: 76_100,
+            score: [2, 9],
+            winner: Some(1),
+        });
+        let rows = Source::Versus(&r).rows(0);
+        assert_eq!(rows[1], "Winner: Freq 1, 9 points");
+        assert!(
+            rows[2].starts_with("| A very long  |     9 |"),
+            "{}",
+            rows[2]
+        );
+        assert!(rows.iter().any(|l| l.starts_with("| Ann *  ")));
+        assert!(rows.iter().any(|l| l == "The match took 12:41."));
+        for l in rows.iter().filter(|l| l.starts_with("| ")) {
+            assert_eq!(l.len(), VERSUS_HEADER.len(), "{l}");
+        }
+        let widest = rows.iter().map(String::len).max();
+        assert_eq!(widest, Some(VERSUS_HEADER.len()));
+        assert_eq!(Source::Versus(&r).tabs().len(), 2);
     }
 
     #[test]

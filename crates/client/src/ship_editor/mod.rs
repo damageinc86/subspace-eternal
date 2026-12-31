@@ -76,7 +76,8 @@ impl ShipEditor {
             .position(|s| ship_kind(s) == Some(kind))
         {
             Some(index) => self.select_section(game, index),
-            None => game.change_ship(kind),
+            None if game.kind() == kind && !game.spectating() => {}
+            None => game.pick_ship(kind),
         }
     }
 
@@ -154,7 +155,7 @@ impl Host for ShipEditor {
     fn section_chosen(&mut self, game: &mut Game, section: &str) {
         if let Some(kind) = ship_kind(section) {
             if game.player().kind != kind {
-                game.change_ship(kind);
+                game.pick_ship(kind);
             }
         }
     }
