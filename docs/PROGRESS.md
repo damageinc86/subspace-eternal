@@ -2383,3 +2383,13 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 ## 2026-12-29, night — Hand-off for more game modes
 
 - The owner wants to talk about more game modes in a new chat. `docs/HANDOFF.md` is new, for that; the old one is `docs/HANDOFF-internet.md`.
+
+## 2026-12-30 — Team versus (K4): questions answered, design written
+
+- Branch `kill-game-K4-Team-versus` from `main` (git allows no space in the owner's name for it).
+- Owner's answers: bots fill empty seats; a fresh set of items each life; groups, ratings, several matches at once and
+  penalties all in the first version; `[DPrizeWeight]` for killed ships' greens: yes. He agreed to Gigamon's public rules.
+- Design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`, waiting for his approval. Nothing is built.
+- Gigamon's server is GPLv2 with no "or later": facts only. His `teamversus.lvl` can't be built in.
+- Asked, open: teammates' energy (`Misc:SeeEnergy`).
+- Next: his approval, then the plan. Add the branch to the `if:` lines in `ci.yml` before the first build.
