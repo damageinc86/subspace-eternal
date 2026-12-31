@@ -230,6 +230,40 @@ def live_sword(kind="wire"):
     return x * (0.5 + 0.5 * by) * np.minimum(1, t / 0.025) * np.minimum(1, (long - t) / 0.09), PRIZE - 8
 
 
+def saber(arcs=0.5, base=46):
+    """A Tesla coil mixed with a light sabre, low (owner): a thick hum that
+    bends as the blade goes by, and arcs that fire in step with it. `arcs`: how
+    much of the coil."""
+    long = 0.5
+    n = int(long * RATE)
+    rng = np.random.default_rng(33)
+    t = np.arange(n) / RATE
+    f = np.fft.rfftfreq(n, 1 / RATE)
+    by = np.exp(-(((t - 0.21) / 0.12) ** 2))
+    # Up as it comes, down as it goes.
+    bend = 1 + 0.20 * by - 0.10 * np.clip((t - 0.21) / 0.25, 0, 1)
+    turns = lambda hz: np.cumsum(hz * bend) / RATE
+
+    def shape(x, *bumps):
+        g = sum(a * np.exp(-((np.log2(np.maximum(f, 1) / mid) / wide) ** 2)) for mid, wide, a in bumps)
+        return np.fft.irfft(np.fft.rfft(x) * g, n)
+
+    saw = lambda p: 2 * (p % 1) - 1
+    # The blade: saws a little apart, whose beats make it live; the body is low.
+    blade = saw(turns(base * 2)) + 0.9 * saw(turns(base * 2 * 1.035) + 0.3) + 0.8 * saw(turns(base) + 0.6) + 0.5 * saw(turns(base * 3.02))
+    blade = np.tanh(1.3 * shape(blade, (105, 0.75, 0.6), (240, 0.8, 1.0), (620, 0.9, 1.3), (1600, 0.9, 0.6)))
+    # The coil: at every turn of the hum the air tears, no two alike; some of
+    # the arcs miss.
+    p = turns(base * 2)
+    k = p.astype(int)
+    each = np.where(rng.uniform(size=k[-1] + 1) < 0.18, 0.12, rng.uniform(0.5, 1, k[-1] + 1))[k]
+    tear = shape(rng.normal(size=n), (900, 0.9, 1.0), (2300, 0.8, 0.8), (4800, 0.7, 0.35))
+    tear = np.tanh(1.6 * tear / tear.std() * np.exp(-(p % 1) * 3.2) * each)
+    x = blade / blade.std() + arcs * tear / tear.std() * (0.55 + 0.45 * by)
+    x = np.tanh(0.6 * x)
+    return x * (0.34 + 0.66 * by) * np.minimum(1, t / 0.03) * np.minimum(1, (long - t) / 0.1), PRIZE - 6.5
+
+
 def mace():
     p = Player(0.4)
     p.note(0, 0.38, AIR, lambda s: 90 + 110 * math.sin(math.pi * s / 0.38),
