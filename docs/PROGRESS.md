@@ -2409,3 +2409,5 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   edited in its `.mode` file, not in the Game mode editor's window.
 - Bot matches (`matches_report`, ignored test) take 4 to 7 minutes; bots seldom use their rockets (leftover L61).
 - Next: his test of this build, then the plan of part 2 (`PROTOCOL` 22: the King of the Hill branch has 21).
+- In a match, changing ship and watching need full energy, as in Continuum; elsewhere they don't yet (question Q50).
+  Part 2 must see to it that leaving the arena or the game doesn't save a damaged ship either.

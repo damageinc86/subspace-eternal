@@ -862,6 +862,9 @@ impl Versus {
                 );
                 return (ShipAnswer::Refused(text), out);
             }
+            if !full_energy(world, id) {
+                return (no("Must have full energy to change ship types."), out);
+            }
             s.changes += 1;
             // After sitting down, still what was left; after a death all.
             s.limit = s.items.filter(|_| s.sat);
@@ -874,6 +877,19 @@ impl Versus {
         s.ship = kind;
         world.change_ship(id, kind);
         (ShipAnswer::Done, out)
+    }
+
+    /// Whether `id` may stop flying now: in a match only with full energy,
+    /// so nobody saves himself from a death by it. Else what to say.
+    pub fn may_spectate(&self, world: &World, id: u16) -> Result<(), &'static str> {
+        let flies = |i: usize| !self.seats[i].out_of_lives();
+        if self.phase == Phase::Playing
+            && self.seat_of(id).is_some_and(flies)
+            && !full_energy(world, id)
+        {
+            return Err("Must have full energy to change to spectator mode.");
+        }
+        Ok(())
     }
 
     /// Whether players may choose their team now.

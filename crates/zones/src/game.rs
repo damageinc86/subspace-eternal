@@ -1212,6 +1212,14 @@ impl Game {
     pub fn toggle_spectate(&mut self) {
         let on = !self.spectating();
         if on {
+            let may = (self.mode.versus()).map_or(Ok(()), |v| v.may_spectate(&self.world, self.me));
+            if let Err(why) = may {
+                self.mode_out.push(modes::Out::Tell {
+                    player: self.me,
+                    text: why.into(),
+                });
+                return;
+            }
             // The view starts where we were.
             self.roam = Some(*self.ship());
             self.watched = None;

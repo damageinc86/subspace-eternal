@@ -524,6 +524,15 @@ fn changing_ship() {
     assert!(
         matches!(take(&mut a, ShipKind::Javelin), ShipAnswer::Refused(t) if t.contains("already"))
     );
+    // Neither that nor watching saves a ship that was hit.
+    let full = a.w.players[1].ship.energy;
+    a.w.players[1].ship.energy = full / 2;
+    assert!(
+        matches!(take(&mut a, ShipKind::Warbird), ShipAnswer::Refused(t) if t.contains("full energy"))
+    );
+    assert!(a.v.may_spectate(&a.w, 1).is_err() && a.v.may_spectate(&a.w, 0).is_ok());
+    a.w.players[1].ship.energy = full;
+    assert!(a.v.may_spectate(&a.w, 1).is_ok());
     assert_eq!(take(&mut a, ShipKind::Warbird), ShipAnswer::Done);
     a.run(3);
     assert_eq!(a.w.players[1].ship.repels, 2, "after a death: a full set");

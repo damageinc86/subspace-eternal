@@ -82,6 +82,13 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   by two. Rest: kick and ban in Zone Host. Then squads.
 - **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for
   many thousand pilots; pack it one day at a start.
+**Changing ship and watching** (2026-12-30, found while building Team versus)
+
+- **Q50.** I've noticed through examination of all content in our reference folders, that changing ship and becoming a
+  spectator behaves so that it needs full energy ("Must have full energy to change ship types.", "Must have full
+  energy to change to spectator mode.") in subspace/continuum. Should we replicate that behavior in our build? (Only
+  Team versus matches do it so far.)
+
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase
