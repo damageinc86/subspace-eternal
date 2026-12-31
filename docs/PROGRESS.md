@@ -2390,4 +2390,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   crowns, LAN, internet and records. `docs/DESIGN.md`, last section; design and plan in `docs/superpowers/`.
 - Everybody he plays with needs the build (network version 21). If the Killer Wasp branch raised it too, whichever is merged second
   raises it again.
-- Next: his test of the build, then his squash-merge.
+- After his question about smooth play: the King bots' route searches are rationed. The SVS bots stay as they are (his
+  decision, L53 in the leftovers).
+- He tested the build of run 52877116490: "that worked great". Next: his squash-merge into `main`.
