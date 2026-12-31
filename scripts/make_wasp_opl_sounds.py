@@ -28,6 +28,7 @@ STEP = 1 / 280  # how often voices are bent and faded
 HUM = ((0x21, 0x14, 0xF0, 0x05, 0), (0x21, 0x00, 0xF0, 0x05, 0), 0x0A)
 BUZZ = ((0x21, 0x0E, 0xF0, 0x08, 0), (0x21, 0x00, 0xF0, 0x08, 1), 0x08)
 AIR = ((0x2C, 0x00, 0xF0, 0x0A, 0), (0x22, 0x00, 0xF0, 0x0A, 0), 0x0E)
+ARC = ((0x21, 0x12, 0xF0, 0x08, 0), (0x21, 0x00, 0xF0, 0x08, 1), 0x0A)
 ZAP = ((0x21, 0x0A, 0xF0, 0x08, 0), (0x21, 0x00, 0xF0, 0x08, 0), 0x0A)
 STEEL = ((0x01, 0x1A, 0xF4, 0xF5, 0), (0x01, 0x00, 0xF4, 0xF5, 0), 0x08)
 CLINK = ((0x01, 0x18, 0xF9, 0xF9, 0), (0x01, 0x00, 0xF9, 0xF9, 0), 0x08)
@@ -143,14 +144,52 @@ def swell(s, mid, wide, deep):
     return deep * min(1, abs(s - mid) / wide)
 
 
+def swing(s):
+    """The blade goes by: 0, 1 in the middle of the swing, 0."""
+    return math.exp(-(((s - 0.2) / 0.11) ** 2))
+
+
 def sword():
-    p = Player(0.42)
-    rise = lambda s: math.exp(-(((s - 0.2) / 0.1) ** 2))
-    for off, q in ((1, 0), (1.012, 3)):
-        p.note(0, 0.4, HUM, lambda s, off=off: off * (95 + 85 * rise(s)), lambda s, q=q: q + swell(s, 0.2, 0.2, 14))
-        p.note(0, 0.4, BUZZ, lambda s, off=off: off * 2 * (95 + 85 * rise(s)), lambda s, q=q: q + 9 + swell(s, 0.2, 0.2, 16))
-    p.note(0.04, 0.32, AIR, lambda s: 300 + 500 * rise(s + 0.04), lambda s: 13 + swell(s, 0.16, 0.16, 34))
+    """A blade of electricity: a low buzz (owner: no whoosh)."""
+    p = Player(0.46)
+    hz = lambda s: 58 + 16 * swing(s)
+    # It flickers, as a loose contact does.
+    rng = np.random.default_rng(4)
+    flick = rng.integers(0, 9, 200)
+    jump = lambda s, k=0: int(flick[int(s * 55 + k) % 200])
+    for ratio, i, q in ((1, ARC, 0), (1.006, ARC, 2), (2, ARC, 3), (3.01, ARC, 9)):
+        p.note(0, 0.44, i, lambda s, r=ratio: r * hz(s), lambda s, q=q, k=ratio: q + 10 * (1 - swing(s)) + 0.8 * jump(s, 7 * k))
+    p.note(0, 0.44, AIR, lambda s: 2 * hz(s), lambda s: 27 + 14 * (1 - swing(s)) + 2 * jump(s, 50))
     return p.play(), PRIZE - 0.5
+
+
+def arc_sword():
+    """The same without the chip: a real arc. Mains hum with sharp edges, and in
+    every half wave the air breaks down with a burst of crackle."""
+    n = int(0.46 * RATE)
+    rng = np.random.default_rng(9)
+    t = np.arange(n) / RATE
+    by = np.exp(-(((t - 0.2) / 0.11) ** 2))
+    p = np.cumsum(58 + 16 * by) / RATE
+    # Its overtones make the buzz: strongest from 120 to 700 Hz.
+    hum = np.zeros(n)
+    for k in range(1, 40):
+        at = 60 * k
+        gain = min(1, at / 170) ** 1.5 / (1 + (at / 620) ** 2) * (1 if k % 2 == 0 else 0.7)
+        hum += gain * np.sin(2 * np.pi * k * p + 0.4 * k * k)
+    hum /= hum.std()
+    # The bursts: just after each half wave begins, no two alike.
+    half = (2 * p) % 1
+    each = rng.uniform(0.35, 1, int(2 * p[-1]) + 2)[(2 * p).astype(int)]
+    f = np.fft.rfftfreq(n, 1 / RATE)
+    hiss = np.fft.irfft(np.fft.rfft(rng.normal(size=n)) * (np.exp(-(((f - 1900) / 1300) ** 2)) + 0.4 * np.exp(-(((f - 4800) / 1700) ** 2))), n)
+    crackle = hiss / hiss.std() * np.exp(-half * 5.5) * each
+    # A few loud snaps.
+    for at in (0.05, 0.14, 0.19, 0.235, 0.31):
+        i, m = int(at * RATE), int(0.008 * RATE)
+        crackle[i : i + m] += rng.normal(size=m) * np.linspace(1, 0, m) ** 2 * 3
+    out = (hum * (0.75 + 0.25 * each) + 0.42 * crackle) * (0.22 + 0.78 * by) * np.minimum(1, t / 0.01) * np.minimum(1, (0.46 - t) / 0.07)
+    return out, PRIZE - 0.5
 
 
 def mace():
