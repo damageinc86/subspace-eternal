@@ -33,12 +33,14 @@ const MOST: usize = 48 << 10;
 
 fn numbers(s: &Stats) -> String {
     let mut out = Stats::default();
-    for n in TABLE {
+    // (A mode's own numbers, if it was one of those.)
+    let all: Vec<Number> = TABLE.into_iter().chain(Number::of_modes()).collect();
+    for n in &all {
         // (So that they can't get too long.)
-        out.add(n, s.get(n).min(9_999_999_999));
+        out.add(*n, s.get(*n).min(9_999_999_999));
     }
     // (Absurdly high ones: without the last of the table.)
-    for n in TABLE.iter().rev() {
+    for n in all.iter().rev() {
         if out.write().len() <= MOST_HIS {
             break;
         }

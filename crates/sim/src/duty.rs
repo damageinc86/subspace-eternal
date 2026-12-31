@@ -266,6 +266,10 @@ impl World {
             (d.ready_in, d.strike, d.hold) = (0, None, None);
         }
         let ok = self.begin_strike(s.player, s.kind, s.ready_in);
+        if ok {
+            let (player, kind) = (s.player, s.kind);
+            self.events.push(Event::Strikes { player, kind });
+        }
         let ship = &mut self.players[i].ship;
         (ship.x, ship.y) = (was.x, was.y);
         if let Some(k) = self.duty_mut(s.player).and_then(|d| d.strike.as_mut()) {

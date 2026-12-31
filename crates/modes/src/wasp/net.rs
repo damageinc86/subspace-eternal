@@ -10,12 +10,12 @@ use super::scan::Upgrade;
 use super::station::{speed_up, station_centre, Inside, OUT, PUSH, SHIELD};
 use super::track::direction_of;
 use super::{alive, has, middle, place, tile_of, QUEEN};
+use crate::wire::{Reader, Writer, NOBODY};
 use sim::duty::{Hold, StrikeKind};
 use sim::trig::scaled;
 use sim::world::{Event, World};
 
 const VERSION: u8 = 3;
-const NOBODY: u16 = u16::MAX;
 
 /// What a player's own computer keeps about his ship.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,75 +33,6 @@ enum Held {
     Dock(u8),
     /// In a station, whose way out is this.
     Station(i64, i64),
-}
-
-#[derive(Default)]
-struct Writer(Vec<u8>);
-
-impl Writer {
-    fn u8(&mut self, v: u8) {
-        self.0.push(v);
-    }
-    fn u16(&mut self, v: u16) {
-        self.0.extend(v.to_le_bytes());
-    }
-    fn u32(&mut self, v: u32) {
-        self.0.extend(v.to_le_bytes());
-    }
-    fn i32(&mut self, v: i64) {
-        self.0.extend((v as i32).to_le_bytes());
-    }
-    fn id(&mut self, v: Option<u16>) {
-        self.u16(v.unwrap_or(NOBODY));
-    }
-    fn bits(&mut self, v: &[bool]) {
-        for part in v.chunks(8) {
-            self.u8(part.iter().rev().fold(0, |a, &b| a << 1 | u8::from(b)));
-        }
-    }
-}
-
-struct Reader<'a> {
-    left: &'a [u8],
-    /// The host's ids as they are here.
-    ids: &'a dyn Fn(u16) -> Option<u16>,
-}
-
-impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let (a, b) = self.left.split_first_chunk::<N>()?;
-        self.left = b;
-        Some(*a)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take::<1>()?[0])
-    }
-    fn u16(&mut self) -> Option<u16> {
-        self.take().map(u16::from_le_bytes)
-    }
-    fn u32(&mut self) -> Option<u32> {
-        self.take().map(u32::from_le_bytes)
-    }
-    fn i32(&mut self) -> Option<i64> {
-        self.take().map(|b| i32::from_le_bytes(b).into())
-    }
-    /// Somebody, or nobody (also one who is gone here already).
-    fn id(&mut self) -> Option<Option<u16>> {
-        let v = self.u16()?;
-        Some((v != NOBODY).then(|| (self.ids)(v)).flatten())
-    }
-    fn team(&mut self) -> Option<u16> {
-        self.u8().filter(|&t| t < 2).map(u16::from)
-    }
-    fn bits(&mut self, n: usize) -> Option<Vec<bool>> {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n.div_ceil(8) {
-            let b = self.u8()?;
-            out.extend((0..8).map(|k| b >> k & 1 == 1));
-        }
-        out.truncate(n);
-        Some(out)
-    }
 }
 
 fn role_byte(r: Role) -> u8 {
@@ -500,7 +431,9 @@ impl Wasp {
         }
         for e in world.events.clone() {
             match e {
-                Event::Trigger { player, .. } if player == id => self.attack(world, id),
+                Event::Trigger { player, .. } if player == id => {
+                    self.attack(world, id);
+                }
                 // Her dash hit: no pause after it.
                 Event::Killed { killer, player } if killer == id && player != id => {
                     let queen = world.players[i].kind == QUEEN;

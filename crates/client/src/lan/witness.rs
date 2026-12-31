@@ -268,6 +268,9 @@ pub struct Witness {
     duel: bool,
     /// So does Killer Wasp, whose teams have names.
     wasp: bool,
+    /// Team versus: who has lost his last life only watches at the end, so
+    /// who won is told by its own numbers.
+    versus: bool,
     /// Matches that were won or ended since the last page.
     results: Vec<Result<String, String>>,
     /// The last matches that ended, and whether all pages of each while we were
@@ -390,6 +393,7 @@ impl Witness {
             tally: BTreeMap::new(),
             duel: false,
             wasp: false,
+            versus: false,
             results: Vec::new(),
             told_of: [0; 4],
             king: false,
@@ -781,7 +785,10 @@ impl Witness {
                 _ => {}
             },
             ToClient::Match(_) => self.duel = true,
-            ToClient::ModeState(_) => self.wasp = true,
+            ToClient::ModeState(b) => match b.first() {
+                Some(&modes::versus::VERSION) => self.versus = true,
+                _ => self.wasp = true,
+            },
             ToClient::Says(s) => match *s {
                 Said::RoundWon { team } => {
                     self.told_of[1] += 1;
@@ -791,14 +798,17 @@ impl Witness {
                     }
                 }
                 Said::MatchWon { team } => {
-                    self.told_of[2] += 1;
-                    self.won(team, |t| &mut t.matches);
+                    if !self.versus {
+                        self.told_of[2] += 1;
+                        self.won(team, |t| &mut t.matches);
+                    }
                     let name = match self.wasp {
                         true => modes::wasp::game::TEAMS[usize::from(team == 1)].to_owned(),
                         false => format!("Freq {team}"),
                     };
                     self.results.push(Ok(format!("{name} won ")));
                 }
+                Said::MatchDrawn => self.results.push(Ok("Draw ".into())),
                 Said::Tag { player } => self.of(player).into_iter().for_each(|t| t.tags += 1),
                 Said::CrownsGiven { ref pilots } => {
                     for p in pilots {

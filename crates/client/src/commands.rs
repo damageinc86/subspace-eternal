@@ -388,10 +388,6 @@ pub enum Effect {
     LoadMacros,
 }
 
-/// Team versus over a network comes with its next part.
-pub const VERSUS_ALONE: &str =
-    "Team versus can't be played over a network yet: it comes with the next build.";
-
 /// The answer to `?stats` in a local game.
 pub const NO_STATS: &str = "Stats are kept in LAN beacons (Local VS.).";
 

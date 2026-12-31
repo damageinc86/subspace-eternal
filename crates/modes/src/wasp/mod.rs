@@ -11,6 +11,7 @@ pub mod join;
 pub mod net;
 pub mod rules;
 pub mod scan;
+mod score;
 pub mod station;
 pub mod stats;
 pub mod track;

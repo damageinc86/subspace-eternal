@@ -5,6 +5,7 @@ use super::freighter::{Freighter, FreighterNews, HALF_LONG};
 use super::rules::WaspRules;
 use super::scan::{self, Layout, Upgrade};
 use super::station::{station_centre, upgrade, Gear, Inside, StationNews, Stations};
+use super::stats::{How, Stat};
 use super::{alive, has, place, team, tile_of, warrior, PIXEL, QUEEN, WORKER};
 use crate::baseduel::GraphicSlot;
 use crate::turf::{Out, SOUND_INCONCEIVABLE, SOUND_OHHHH};
@@ -194,6 +195,7 @@ pub struct Wasp {
     pub(super) relieved: Vec<u16>,
     /// What everybody did.
     pub stats: super::stats::Recorder,
+    pub(super) tally: super::score::Tally,
 }
 
 fn say(text: impl Into<String>) -> Out {
@@ -293,6 +295,7 @@ impl Wasp {
             comes: Vec::new(),
             relieved: Vec::new(),
             stats: Default::default(),
+            tally: Default::default(),
         };
         if let Some(l) = &w.layout {
             w.laid_out = Cargo::new(l, &w.rules, map);
@@ -502,25 +505,14 @@ impl Wasp {
         matches!(self.phase, Phase::Playing(_))
     }
 
+    /// Whether player `id` flies in a match that is on.
+    pub fn has_a_role(&self, id: u16) -> bool {
+        !self.may_enter() && self.teams.get(id as usize).is_some_and(Option::is_some)
+    }
+
     /// Rounds won so far.
     pub fn score(&self) -> [u32; 2] {
         self.rounds
-    }
-
-    /// Player `id` did something for his line in the stats.
-    fn did(
-        &mut self,
-        id: u16,
-        name: &dyn Fn(u16) -> String,
-        what: impl FnOnce(&mut super::stats::Line),
-    ) {
-        // (The one to practise with doesn't count.)
-        if self.dummy == Some(id) {
-            return;
-        }
-        if let Some(Some(team)) = self.teams.get(id as usize).copied() {
-            what(self.stats.round.line(id, team, name));
-        }
     }
 
     /// Where each team's ship is when it is docked.
@@ -601,6 +593,7 @@ impl Wasp {
         self.seats = [vec![None; size], vec![None; size]];
         self.phase = Phase::Choosing(CHOOSE);
         self.stats.match_begins();
+        self.count_match();
         self.log.push(format!("match started by {}", name(player)));
         vec![say(format!(
             "{} started a Killer Wasp match: first to {} rounds. Click your role.",
@@ -890,6 +883,7 @@ impl Wasp {
 
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
         let mut out = Vec::new();
+        self.stats.fresh.clear();
         if self.layout.is_none() {
             return out;
         }
@@ -898,7 +892,7 @@ impl Wasp {
             world.set_doors(0);
         }
         self.arrivals(world);
-        self.crew(world, &mut out);
+        self.crew(world, name, &mut out);
         if self.phase != Phase::Idle {
             let dummy = self.dummy;
             let there = |f| team(world, f).iter().any(|&id| dummy != Some(id));
@@ -969,7 +963,7 @@ impl Wasp {
     }
 
     /// Everybody has a role, a ship that goes with it, and a home.
-    fn crew(&mut self, world: &mut World, out: &mut Vec<Out>) {
+    fn crew(&mut self, world: &mut World, name: &dyn Fn(u16) -> String, out: &mut Vec<Out>) {
         let n = world.players.len();
         self.roles.resize(n, Role::Worker);
         self.gear.resize(n, Gear::default());
@@ -994,6 +988,7 @@ impl Wasp {
             let i = id as usize;
             let p = &world.players[i];
             let f = (p.frequency < 2 && !p.left && !p.spectating).then_some(p.frequency);
+            let watches = p.spectating && !p.left;
             // (Another player in the place of one who left has no duty yet.)
             let new = world.duty(id).is_none();
             if p.left {
@@ -1003,6 +998,9 @@ impl Wasp {
             }
             if self.teams[i] != f || new {
                 // New here, on another team, or gone.
+                if watches && !new && !self.may_enter() {
+                    self.gain(id, Stat::LeftEarly, 1, name);
+                }
                 self.teams[i] = f;
                 self.roles[i] = Role::Worker;
                 self.gear[i] = Gear::default();
@@ -1181,6 +1179,7 @@ impl Wasp {
     fn start_round(&mut self, world: &mut World, out: &mut Vec<Out>) {
         self.phase = Phase::Playing(0);
         self.stats.round_begins();
+        self.count_round();
         self.safe.fill(0);
         world.set_doors(0);
         for id in 0..world.players.len() as u16 {
@@ -1231,29 +1230,13 @@ impl Wasp {
         if self.stats.round.ticks.is_multiple_of(100) {
             self.stats.sum();
         }
-        for id in 0..world.players.len() as u16 {
-            self.did(id, name, |l| l.ticks += 1);
-        }
-        if let super::freighter::State::Pushed(f) = self.freighter.state {
-            if let Some(id) = self.freighter.dock[f as usize] {
-                self.did(id, name, |l| l.pushed += 1);
-            }
-        }
+        self.count_tick(world, name);
         for e in &world.events {
-            if let Event::Killed { player, killer } = *e {
+            if let Event::Killed { player, .. } = *e {
                 // Over a bad connection the word that he is back and that he
                 // died again come at once: that is a death, too.
                 if world.players[player as usize].remote.is_some() {
                     self.dead[player as usize] = false;
-                }
-                let team = |id: u16| self.teams.get(id as usize).copied().flatten();
-                let queen = self.queen.contains(&Some(player));
-                if team(player).is_some() && team(killer).is_some() && team(player) != team(killer)
-                {
-                    self.did(killer, name, |l| {
-                        l.kills += 1;
-                        l.queens += u32::from(queen);
-                    });
                 }
             }
         }
@@ -1293,22 +1276,21 @@ impl Wasp {
                         .push(format!("shield of {player} stopped {by}, {left} left"));
                 }
                 Event::Clash { a, b } => self.log.push(format!("{a} and {b} clashed")),
-                Event::Trigger { player, .. } => self.attack(world, player),
+                Event::Trigger { player, .. } => {
+                    if self.attack(world, player) {
+                        self.gain(player, Stat::Attacks, 1, name);
+                    }
+                }
                 _ => {}
             }
         }
+        let owners = self.stations.owner.clone();
         for n in self
             .stations
             .tick(world, &l, &mut self.cargo, &mut self.gear)
         {
             self.log.push(format!("station {n:?}"));
-            match n {
-                StationNews::Claimed { by, .. } => self.did(by, name, |l| l.claims += 1),
-                StationNews::Upgraded { player, .. } => {
-                    self.did(player, name, |l| l.upgrades += 1);
-                }
-                _ => {}
-            }
+            self.count_station(&n, &owners, name);
             match n {
                 StationNews::Claimed { team, .. } => out.push(say(format!(
                     "{}'s queen claimed a station.",
@@ -1336,17 +1318,7 @@ impl Wasp {
         }
         for n in self.cargo.tick(world, &l) {
             self.log.push(format!("cargo {n:?}"));
-            if let CargoNews::Delivered { player, team, .. }
-            | CargoNews::ThrownIn { player, team, .. } = n
-            {
-                let own = self.teams.get(player as usize) == Some(&Some(team));
-                let thrown = matches!(n, CargoNews::ThrownIn { .. });
-                self.did(player, name, |l| match (own, thrown) {
-                    (false, _) => l.gifts += 1,
-                    (true, true) => l.thrown += 1,
-                    (true, false) => l.delivered += 1,
-                });
-            }
+            self.count_cargo(&n, name);
             let f = match n {
                 CargoNews::Delivered { player, team, .. }
                 | CargoNews::ThrownIn { player, team, .. } => {
@@ -1379,11 +1351,9 @@ impl Wasp {
         let news = self
             .freighter
             .tick(world, &l.track, &self.gear, self.rules.push_time);
+        self.count_freighter(&news, name);
         for n in news {
             self.log.push(format!("freighter {n:?}"));
-            if let FreighterNews::Blocked(id) = n {
-                self.did(id, name, |l| l.blocks += 1);
-            }
             let side = |id: u16| TEAMS[(world.players[id as usize].frequency % 2) as usize];
             match n {
                 FreighterNews::Blocked(id) => out.push(call(
@@ -1406,16 +1376,21 @@ impl Wasp {
             // Both queens gone in one tick: nobody's round.
             match self.lives {
                 [0, 0] => {
-                    self.nobody(world, out, "Both queens are gone: nobody wins the round.");
+                    self.nobody(
+                        world,
+                        out,
+                        name,
+                        "Both queens are gone: nobody wins the round.",
+                    );
                     return;
                 }
-                [0, _] => Some((1, "killed the queen three times")),
-                _ => Some((0, "killed the queen three times")),
+                [0, _] => Some((1, How::Queen)),
+                _ => Some((0, How::Queen)),
             }
         } else if full(0) || full(1) {
-            Some((u16::from(!full(0)), "filled all cargo bays"))
+            Some((u16::from(!full(0)), How::Cargo))
         } else {
-            finished.map(|f| (f, "brought the freighter home"))
+            finished.map(|f| (f, How::Freighter))
         };
         let won = match (won, self.phase) {
             (None, Phase::Playing(t))
@@ -1426,10 +1401,10 @@ impl Wasp {
                     (bays, self.lives[f])
                 };
                 match score(0).cmp(&score(1)) {
-                    std::cmp::Ordering::Greater => Some((0, "was ahead when time ran out")),
-                    std::cmp::Ordering::Less => Some((1, "was ahead when time ran out")),
+                    std::cmp::Ordering::Greater => Some((0, How::Time)),
+                    std::cmp::Ordering::Less => Some((1, How::Time)),
                     std::cmp::Ordering::Equal => {
-                        self.nobody(world, out, "Time is up: nobody wins the round.");
+                        self.nobody(world, out, name, "Time is up: nobody wins the round.");
                         return;
                     }
                 }
@@ -1437,11 +1412,7 @@ impl Wasp {
             (w, _) => w,
         };
         if let Some((f, how)) = won {
-            let how = match how {
-                "killed the queen three times" if self.rules.lives != 3 => "killed the queen",
-                h => h,
-            };
-            self.win(world, f, how, out);
+            self.win(world, f, how, name, out);
         }
     }
 
@@ -1449,7 +1420,6 @@ impl Wasp {
         let i = id as usize;
         let role = self.roles.get(i).copied().unwrap_or_default();
         self.log.push(format!("{} ({role:?}) died", name(id)));
-        self.did(id, name, |l| l.deaths += 1);
         self.gear[i] = Gear::default();
         let Some(f) = self.teams[i] else { return };
         if role == Role::Queen {
@@ -1469,16 +1439,16 @@ impl Wasp {
     }
 
     /// The fire key of player `id` is down.
-    pub(super) fn attack(&mut self, world: &mut World, id: u16) {
+    pub(super) fn attack(&mut self, world: &mut World, id: u16) -> bool {
         let i = id as usize;
         let fast = self.gear[i].speed;
         let pick = |slow: u32, quick: u32| if fast { quick } else { slow };
         // (Who flies elsewhere attacks there, and tells.)
         if self.teams[i].is_none() || world.players[i].remote.is_some() {
-            return;
+            return false;
         }
         match self.roles[i] {
-            Role::Worker => {}
+            Role::Worker => false,
             Role::Queen => {
                 // As many as she may one right after the other, then a rest.
                 let (long, r) = (StrikeKind::Dash.ticks(), &self.rules);
@@ -1493,19 +1463,15 @@ impl Wasp {
                 } else {
                     (n, r.dash_pause)
                 };
-                if world.strike(id, StrikeKind::Dash, long + wait) {
+                let did = world.strike(id, StrikeKind::Dash, long + wait);
+                if did {
                     self.dashes[i] = (n, 0);
                 }
+                did
             }
-            Role::Warrior(Upgrade::Mace) => {
-                world.strike(id, StrikeKind::Mace, pick(60, 50));
-            }
-            Role::Warrior(Upgrade::Sword) => {
-                world.strike(id, StrikeKind::Sword, pick(40, 30));
-            }
-            Role::Warrior(_) => {
-                world.strike(id, StrikeKind::Laser, pick(400, 280));
-            }
+            Role::Warrior(Upgrade::Mace) => world.strike(id, StrikeKind::Mace, pick(60, 50)),
+            Role::Warrior(Upgrade::Sword) => world.strike(id, StrikeKind::Sword, pick(40, 30)),
+            Role::Warrior(_) => world.strike(id, StrikeKind::Laser, pick(400, 280)),
         }
     }
 
@@ -1539,9 +1505,16 @@ impl Wasp {
         self.phase = Phase::Between(RESULT);
     }
 
-    fn nobody(&mut self, world: &mut World, out: &mut Vec<Out>, text: &str) {
+    fn nobody(
+        &mut self,
+        world: &mut World,
+        out: &mut Vec<Out>,
+        name: &dyn Fn(u16) -> String,
+        text: &str,
+    ) {
         self.log.push(text.to_owned());
-        self.stats.round_ends(None);
+        self.count_end(world, None, How::Nobody, name);
+        self.stats.round_ends(None, How::Nobody, None);
         self.end_round(world);
         out.push(call(text, SOUND_OHHHH));
         out.push(Out::Announce {
@@ -1550,16 +1523,29 @@ impl Wasp {
         });
     }
 
-    fn win(&mut self, world: &mut World, f: u16, how: &str, out: &mut Vec<Out>) {
+    fn win(
+        &mut self,
+        world: &mut World,
+        f: u16,
+        how: How,
+        name: &dyn Fn(u16) -> String,
+        out: &mut Vec<Out>,
+    ) {
         let t = TEAMS[f as usize];
-        self.stats.round_ends(Some(f));
+        let by = self.count_end(world, Some(f), how, name);
+        let who = (by.as_ref()).map_or(String::new(), |n| format!(" ({}: {n})", how.deed()));
+        self.stats.round_ends(Some(f), how, by);
+        let how = match how {
+            How::Queen if self.rules.lives != 3 => "killed the queen",
+            how => how.text(),
+        };
         self.end_round(world);
         self.rounds[f as usize] += 1;
         let [a, b] = self.rounds;
-        self.log.push(format!("{t} {how}; rounds {a} - {b}"));
+        self.log.push(format!("{t} {how}{who}; rounds {a} - {b}"));
         let over = self.rounds[f as usize] >= self.rules.rounds;
         out.push(Out::RoundWon { team: f });
-        let text = format!("{t} {how} and wins the round. {a} - {b}");
+        let text = format!("{t} {how}{who} and wins the round. {a} - {b}");
         // (Rounds and matches have their own sounds, played by the client.)
         out.push(say(text));
         if over {
@@ -2158,7 +2144,7 @@ mod tests {
         let mut t = with_bots();
         let id = comer(&mut t, 0);
         let mut out = Vec::new();
-        t.g.win(&mut t.w, 0, "won", &mut out);
+        t.g.win(&mut t.w, 0, How::Cargo, &name, &mut out);
         t.g.command(&mut t.w, id, ".kwjoin 1 0", &name).unwrap();
         t.w.remove_player(1);
         t.run(2, &[]);

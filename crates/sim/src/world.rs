@@ -175,6 +175,11 @@ pub enum Event {
         player: u16,
         right: bool,
     },
+    /// `player` attacked.
+    Strikes {
+        player: u16,
+        kind: crate::duty::StrikeKind,
+    },
     /// A strike of `by` killed `player`.
     Struck {
         player: u16,

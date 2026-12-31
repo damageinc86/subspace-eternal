@@ -78,6 +78,9 @@ pub struct Game {
     versus_bots: crate::versus_bots::VersusBots,
     /// What the session log last said about its match.
     versus_logged: String,
+    /// For the computer that runs the mode, when it isn't this one: lines as
+    /// if typed.
+    pub asks: Vec<String>,
     /// Killer Wasp: we want to come into the match that is on.
     pub wants_role: bool,
     /// The zone crate this game came from and its file name, if any (in
@@ -392,6 +395,7 @@ impl Game {
             mode_out: Vec::new(),
             versus_bots: Default::default(),
             versus_logged: String::new(),
+            asks: Vec::new(),
             wants_role: false,
             zone: None,
             zone_arenas: None,
@@ -868,6 +872,10 @@ impl Game {
 
     /// [`Game::mode_command`] for a line player `who` typed.
     pub fn mode_command_of(&mut self, who: u16, text: &str) -> bool {
+        if self.world.role == sim::remote::Role::Member && self.mode.versus().is_some() {
+            self.asks.push(modes::versus::Versus::for_host(text));
+            return true;
+        }
         let (bots, names) = (&self.bots, &self.names);
         let me = self.me;
         let name = |id: u16| name_for_mode(bots, names, me, id);
@@ -920,6 +928,13 @@ impl Game {
         let Some(v) = self.mode.versus_mut() else {
             return false;
         };
+        if self.world.role == sim::remote::Role::Member {
+            // The computer that runs the match decides.
+            if v.on() {
+                self.asks.push(modes::versus::Versus::ship_wish(kind));
+            }
+            return v.on();
+        }
         let (answer, out) = v.take_ship(&mut self.world, me, kind, &name);
         self.mode_out.extend(out);
         match answer {

@@ -2,7 +2,6 @@
 //! computers ([`super::session`]) and the beacon ([`super::host`]).
 
 use modes::turf::View;
-use modes::wasp::stats as wasp;
 use net::msg::{self, FlagNews, Position, Round, Said};
 use sim::duty::StrikeKind;
 use sim::flaggame::FlagState;
@@ -343,52 +342,6 @@ pub fn sim_strike(player: u16, s: &msg::Strike) -> ToldStrike {
     }
 }
 
-/// Killer Wasp's numbers travel as Base Duel's do.
-pub fn wasp_stats(t: &wasp::Table) -> msg::Stats {
-    let line = |l: &wasp::Line| {
-        let mut counts = [0; 12];
-        counts[..11].copy_from_slice(&l.counts());
-        msg::StatLine {
-            id: l.id,
-            name: l.name.clone(),
-            team: l.team,
-            counts,
-            left_arena: l.left,
-            ..Default::default()
-        }
-    };
-    msg::Stats {
-        ticks: t.ticks,
-        winner: t.winner,
-        lines: t.lines.iter().map(line).collect(),
-    }
-}
-
-pub fn wasp_table(s: msg::Stats) -> wasp::Table {
-    wasp::Table {
-        ticks: s.ticks.min(1 << 24),
-        winner: s.winner.filter(|w| *w < 2),
-        lines: (s.lines.into_iter())
-            .filter(|l| l.team < 2)
-            .map(|l| {
-                let mut n = [0; 11];
-                for (n, c) in n.iter_mut().zip(l.counts) {
-                    *n = c.min(1 << 24);
-                }
-                let mut line = wasp::Line {
-                    id: l.id,
-                    name: l.name,
-                    team: l.team,
-                    left: l.left_arena,
-                    ..Default::default()
-                };
-                line.set_counts(n);
-                line
-            })
-            .collect(),
-    }
-}
-
 pub fn flag(f: &FlagState) -> msg::Flag {
     match *f {
         FlagState::OnMap { x, y, owner } => msg::Flag::OnMap {
@@ -609,8 +562,7 @@ pub fn table(s: msg::Stats) -> modes::stats::Table {
     }
 }
 
-/// `None`: it isn't for everybody, or not told over the network yet (the end
-/// of a Team versus match, which is played alone so far).
+/// `None`: it isn't for everybody.
 pub fn said(o: &modes::Out) -> Option<Said> {
     Some(match o {
         modes::Out::Message { text, sound } => Said::Message {
@@ -642,7 +594,8 @@ pub fn said(o: &modes::Out) -> Option<Said> {
             winners: winners.clone(),
             points: *points,
         },
-        modes::Out::Private { .. } | modes::Out::MatchDrawn => return None,
+        modes::Out::MatchDrawn => Said::MatchDrawn,
+        modes::Out::Private { .. } => return None,
     })
 }
 
@@ -667,6 +620,7 @@ pub fn mode_out(s: Said) -> Option<modes::Out> {
         },
         Said::Tag { player } => modes::Out::Tag { player },
         Said::MatchWon { team } => modes::Out::MatchWon { team },
+        Said::MatchDrawn => modes::Out::MatchDrawn,
         Said::CrownsGiven { pilots } => modes::Out::CrownsGiven { pilots },
         Said::Crown { player, on, cause } => modes::Out::Crown {
             player,

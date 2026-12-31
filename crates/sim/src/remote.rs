@@ -149,6 +149,11 @@ pub enum Sent {
         frequency: u16,
         watch: bool,
     },
+    /// Host: a remote ship may have no more items than these.
+    Limit {
+        player: u16,
+        items: [u8; 7],
+    },
     /// Host: a remote ship is to blow up (a game mode's doing).
     Doom {
         player: u16,
@@ -252,7 +257,8 @@ impl World {
         self.order(id);
     }
 
-    fn order(&mut self, id: u16) {
+    /// It says so to his own computer.
+    pub fn order(&mut self, id: u16) {
         let p = &self.players[id as usize];
         if p.remote.is_some() {
             self.sent.push(Sent::Order {
@@ -260,6 +266,14 @@ impl World {
                 frequency: p.frequency,
                 watch: p.spectating,
             });
+        }
+    }
+
+    /// His ship may have no more than so many repels, bursts, decoys, thors,
+    /// bricks, rockets and portals: his own computer sees to it.
+    pub fn limit(&mut self, id: u16, items: [u8; 7]) {
+        if self.players[id as usize].remote.is_some() {
+            self.sent.push(Sent::Limit { player: id, items });
         }
     }
 

@@ -88,6 +88,7 @@ fn kind_of(game: &Game) -> (&'static str, bool) {
     match game.mode_info.kind {
         ModeKind::BaseDuel(_) => ("Base Duel", false),
         ModeKind::KillerWasp(_) => ("Killer Wasp", false),
+        ModeKind::TeamVersus(_) => ("Team versus", false),
         ModeKind::Turf(_) => ("Turf round", false),
         ModeKind::King => (KING, false),
         _ if !game.world.flags_off && f.max_flags > 0 && (0..=1).contains(&f.flag_mode) => {
@@ -198,8 +199,7 @@ impl Recorder {
         }
         self.put(id, None);
         let anybody = self.who.iter().flatten().any(|w| !w.bot);
-        let goes_on =
-            |o: &Open| matches!(o.kind, "Base Duel" | "Turf round" | "Killer Wasp" | KING);
+        let goes_on = |o: &Open| !matches!(o.kind, "Visit" | "Flag game");
         if !anybody && !self.open.as_ref().is_none_or(goes_on) {
             self.close("not finished");
         }
@@ -523,6 +523,29 @@ impl Recorder {
 
     fn mode(&mut self, game: &Game, o: &Out) {
         let duel = game.mode.duel_shown();
+        if let Some(v) = game.mode.versus() {
+            // (Who won and lost comes with its own numbers: who is out of
+            // lives only watches the end.)
+            let score = |t: usize| (v.score()[t], v.score()[1 - t]);
+            let result = match o {
+                Out::RoundStarted => {
+                    self.close("not finished");
+                    return self.begin(kind_of(game).0);
+                }
+                Out::MatchWon { team } => {
+                    let (a, b) = score(usize::from(*team == 1));
+                    format!("Freq {team} won {a} - {b}")
+                }
+                Out::MatchDrawn => format!("Draw {} - {}", score(0).0, score(0).1),
+                // (Crowns switched on beside it.)
+                _ => String::new(),
+            };
+            if !result.is_empty() {
+                self.close(&result);
+                self.ended = true;
+                return;
+            }
+        }
         if let Some(w) = game.mode.wasp() {
             // A match is one game, rounds and all.
             let name = |t: u16| modes::wasp::game::TEAMS[usize::from(t == 1)];
@@ -532,7 +555,11 @@ impl Recorder {
                     return;
                 }
                 Out::RoundWon { team } => {
-                    self.tell(What::Told(format!("{} won the round", name(*team))));
+                    let last = w.stats.last_round.as_ref();
+                    let how = last
+                        .and_then(|t| t.rounds.last())
+                        .map_or_else(|| format!("{} won the round", name(*team)), |r| r.text());
+                    self.tell(What::Told(how));
                     self.won(game, *team, Number::RoundsWon, Number::RoundsLost);
                     return;
                 }
@@ -733,6 +760,17 @@ impl Recorder {
         for e in &game.world.events {
             self.event(game, e);
         }
+        // (Before a match is closed by its end.)
+        if let Some(v) = game.mode.versus() {
+            for &(id, what, n) in &v.stats.fresh {
+                self.add(id, Number::TvMatchesWon.row(what), n);
+            }
+        }
+        if let Some(w) = game.mode.wasp() {
+            for &(id, what, n) in &w.stats.fresh {
+                self.add(id, wasp_number(what), n.into());
+            }
+        }
         for o in outs.iter().filter(|o| **o != Out::RoundStarted) {
             self.mode(game, o);
         }
@@ -788,6 +826,25 @@ impl Recorder {
             if let Some(l) = self.line(id) {
                 l.team = p.frequency;
             }
+        }
+    }
+}
+
+/// A mode's own number under its name in the book.
+pub fn wasp_number(s: modes::wasp::stats::Stat) -> Number {
+    Number::KwMatchesWon.row(s as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_book_knows_every_number_of_the_modes() {
+        for &s in modes::wasp::stats::Stat::ALL {
+            assert_eq!(super::wasp_number(s).name(), s.name());
+        }
+        for (i, n) in modes::versus_stats::NUMBERS.iter().enumerate() {
+            let name = super::Number::TvMatchesWon.row(i).name();
+            assert_eq!(name, format!("tv-{}", n.replace(' ', "-")));
         }
     }
 }

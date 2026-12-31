@@ -187,9 +187,10 @@ impl Runner {
 
     /// One tick on a computer that only watches; `me`: its player.
     pub fn watch(&mut self, world: &mut World, me: u16) {
-        match (&mut self.wasp, &mut self.duel) {
-            (Some(w), _) => w.watch(world),
-            (_, Some(d)) => d.watch(),
+        match (&mut self.wasp, &mut self.versus, &mut self.duel) {
+            (Some(w), ..) => w.watch(world),
+            (_, Some(v), _) => v.watch(),
+            (.., Some(d)) => d.watch(),
             _ => self.turf.watch(),
         }
         if let Some(k) = &mut self.king {
@@ -222,6 +223,30 @@ impl Runner {
                 0 => r.last_match = table,
                 1 => r.this_match = table,
                 _ => r.last_round = table,
+            }
+        }
+    }
+
+    /// The same for modes whose tables have their own bytes; none: no table.
+    pub fn show_table(&mut self, which: u8, data: &[u8], here: &dyn Fn(u16) -> Option<u16>) {
+        if let Some(v) = &mut self.versus {
+            let table = crate::versus_stats::Table::hear(data, here);
+            match which {
+                _ if table.is_none() && !data.is_empty() => {}
+                0 => v.stats.last_match = table,
+                1 => v.stats.this_match = table,
+                _ => {}
+            }
+        }
+        if let Some(w) = &mut self.wasp {
+            let table = crate::wasp::stats::Table::hear(data, here);
+            if table.is_none() && !data.is_empty() {
+                return;
+            }
+            match which {
+                0 => w.stats.last_match = table,
+                1 => w.stats.this_match = table,
+                _ => w.stats.last_round = table,
             }
         }
     }

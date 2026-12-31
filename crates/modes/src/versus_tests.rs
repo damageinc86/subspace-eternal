@@ -646,9 +646,15 @@ fn the_file_and_its_limits() {
 }
 
 #[test]
-fn over_a_network_it_waits_for_the_next_build() {
+fn commands_from_other_computers() {
     let mut a = Arena::new(1, rules());
-    a.w.role = sim::remote::Role::Host;
-    a.say(0, "?next");
-    assert!(a.said("over a network") && a.v.queue.is_empty());
+    assert_eq!(Versus::for_host("?next -a"), ".tv next -a");
+    a.say(0, &Versus::for_host("?next"));
+    assert_eq!(a.v.queue.len(), 1);
+    assert_eq!(Versus::ship_wish(ShipKind::Lancaster), ".tv ship 7");
+    // Nothing is on: the ship is his own affair.
+    let out = a.v.command(&mut a.w, 0, ".tv ship 7", &|_| String::new());
+    assert_eq!(out, Some(Vec::new()));
+    let out = a.v.command(&mut a.w, 0, ".tv ship 12", &|_| String::new());
+    assert_eq!(out, None);
 }

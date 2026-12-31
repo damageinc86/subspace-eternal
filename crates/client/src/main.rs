@@ -2433,11 +2433,7 @@ async fn main() {
             // Team versus: `?next` and the like.
             if modes::versus::Versus::is_command(&command) && game.mode.versus().is_some() {
                 freeze_log::event(format_args!("command {command}"));
-                if game.lan {
-                    chat.add(chat::Kind::Arena, "", commands::VERSUS_ALONE);
-                } else {
-                    game.mode_command(&command);
-                }
+                game.mode_command(&command);
                 continue;
             }
             // (What follows may be a password, as the original wanted it.)

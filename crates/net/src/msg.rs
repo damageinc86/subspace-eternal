@@ -7,8 +7,8 @@ use crate::player::Note;
 
 /// Raised whenever the messages change, or the rules every player's game
 /// must share (20: walls as solid as they look; 21: King of the Hill; 22:
-/// Killer Wasp); other versions are refused.
-pub const PROTOCOL: u16 = 22;
+/// Killer Wasp; 23: its numbers, and Team versus); other versions are refused.
+pub const PROTOCOL: u16 = 23;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -329,6 +329,7 @@ pub enum Said {
     MatchWon {
         team: u16,
     },
+    MatchDrawn,
     /// King of the Hill. `cause`: index in `modes::king::Cause::ALL`.
     CrownsGiven {
         pilots: Vec<u16>,
@@ -510,6 +511,15 @@ pub struct Offer {
 pub enum ToClient {
     /// The running game mode, in its own words (up to [`MODE_STATE`]).
     ModeState(Vec<u8>),
+    /// Your ship may have no more repels, bursts, decoys, thors, bricks,
+    /// rockets and portals than these.
+    Limit([u8; 7]),
+    /// A table of such a mode's numbers, in its own bytes; `which` as in
+    /// [`ToClient::Stats`]. Empty: there is none.
+    Table {
+        which: u8,
+        data: Vec<u8>,
+    },
     Strike {
         id: u16,
         strike: Strike,
@@ -883,6 +893,7 @@ impl W {
             Said::Announce { slot, text } => self.u8(5).u8(*slot).text(cut(text, MAX_TEXT)),
             Said::Tag { player } => self.u8(6).u16(*player),
             Said::MatchWon { team } => self.u8(7).u16(*team),
+            Said::MatchDrawn => self.u8(11),
             Said::CrownsGiven { pilots } => self.u8(8).list(pilots, |w, p| w.u16(*p)),
             Said::Crown { player, on, cause } => {
                 self.u8(9).u16(*player).u8(u8::from(*on)).u8(*cause)
@@ -1163,6 +1174,7 @@ impl R<'_> {
                 player: self.u16()?,
             },
             7 => Said::MatchWon { team: self.u16()? },
+            11 => Said::MatchDrawn,
             8 => Said::CrownsGiven {
                 pilots: self.list(R::u16)?,
             },
@@ -1460,6 +1472,8 @@ impl ToClient {
             ToClient::Strike { id, strike } => W::new(43).u16(*id).strike(strike),
             ToClient::Shield { id, by, left } => W::new(44).u16(*id).u16(*by).u8(*left),
             ToClient::Doom => W::new(45),
+            ToClient::Limit(n) => n.iter().fold(W::new(47), |w, n| w.u8(*n)),
+            ToClient::Table { which, data } => W::new(46).u8(*which).bytes(data),
             ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
             ToClient::Since { last, data } => W::new(31).u8(u8::from(*last)).bytes(data),
             ToClient::Whole { last, data } => W::new(32).u8(u8::from(*last)).bytes(data),
@@ -1645,6 +1659,11 @@ impl ToClient {
                 left: r.u8()?,
             },
             45 => ToClient::Doom,
+            47 => ToClient::Limit(r.take()?),
+            46 => ToClient::Table {
+                which: r.u8()?,
+                data: r.bytes(usize::from(u16::MAX))?,
+            },
             30 => ToClient::Entry {
                 last: r.flag()?,
                 data: r.bytes(PIECE)?,
@@ -2091,6 +2110,11 @@ mod tests {
             ToClient::Give,
             ToClient::Goodbye,
             ToClient::ModeState(vec![1, 2, 3]),
+            ToClient::Limit([1, 2, 3, 4, 5, 6, 7]),
+            ToClient::Table {
+                which: 2,
+                data: vec![4, 5],
+            },
             ToClient::Strike {
                 id: 4,
                 strike: strike(),
@@ -2271,6 +2295,7 @@ mod tests {
             }),
             ToClient::Says(Said::Tag { player: 3 }),
             ToClient::Says(Said::MatchWon { team: 1 }),
+            ToClient::Says(Said::MatchDrawn),
             ToClient::Says(Said::CrownsGiven {
                 pilots: vec![0, 7, 300],
             }),

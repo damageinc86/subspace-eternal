@@ -38,7 +38,7 @@ struct Person {
     strike: (u32, u32),
     /// The team the mode put him on, or whether he is to watch, and until when
     /// what he says of himself is still from before that.
-    ordered: Option<(u16, bool, u32)>,
+    ordered: Option<Ordered>,
     /// Orders to go to a tile sent to him, and those he obeyed.
     warps: u8,
     obeyed: u8,
@@ -52,6 +52,21 @@ struct Person {
     pilot: Option<net::player::Id>,
     /// The crowns as last told to him, and when.
     king: Option<(modes::king::Show, u32)>,
+}
+
+#[derive(Clone, Copy)]
+struct Ordered {
+    freq: u16,
+    watch: bool,
+    /// The ship he must have, too.
+    ship: Option<u8>,
+    until: u32,
+}
+
+impl Ordered {
+    fn over(self, now: u32) -> bool {
+        now.wrapping_sub(self.until) as i32 > 0
+    }
 }
 
 /// So long a player's computer may take to answer an order.
@@ -457,14 +472,28 @@ impl Host {
                     // (His computer must know his role before he appears.)
                     self.tell_wasp();
                     if let Some(p) = self.people.iter_mut().find(|p| p.id == player) {
-                        p.ordered = Some((frequency, watch, now.wrapping_add(ANSWER)));
+                        p.ordered = None;
                     }
                     let flying = wire::flying(&self.game.world.players[player as usize]);
+                    // (In Killer Wasp the role decides the ship, on his own
+                    // computer too.)
+                    let ship = (self.game.mode.wasp().is_none()).then_some(flying.ship);
+                    if let Some(p) = self.people.iter_mut().find(|p| p.id == player) {
+                        p.ordered = Some(Ordered {
+                            freq: frequency,
+                            watch,
+                            ship,
+                            until: now.wrapping_add(ANSWER),
+                        });
+                    }
                     self.say(
                         To::One(player),
                         true,
                         ToClient::Flying { id: player, flying },
                     );
+                }
+                Sent::Limit { player, items } => {
+                    self.say(To::One(player), true, ToClient::Limit(items));
                 }
                 Sent::Doom { player } => self.say(To::One(player), true, ToClient::Doom),
                 // Only players' computers say these.
@@ -604,6 +633,7 @@ impl Host {
         }
         self.tell_duel();
         self.tell_wasp();
+        self.tell_versus();
         self.tell_king();
         for o in std::mem::take(&mut self.game.mode_out) {
             match (wire::said(&o), o) {
@@ -704,6 +734,31 @@ impl Host {
         }
     }
 
+    /// Team versus: as Killer Wasp.
+    fn tell_versus(&mut self) {
+        let Some(v) = self.game.mode.versus() else {
+            return;
+        };
+        let tick = self.game.world.tick;
+        let still = v.told(true);
+        let old = tick.wrapping_sub(self.wasp.1) >= 100;
+        if still == self.wasp.0 && !(old && v.on()) {
+            return;
+        }
+        let turned = still.get(1) != self.wasp.0.get(1);
+        let all = v.told(false);
+        self.wasp = (still, tick);
+        self.all(ToClient::ModeState(all));
+        if turned || world_second(self.now) {
+            for which in 0..2 {
+                if turned || which == 1 {
+                    let m = self.stats(which);
+                    self.all(m);
+                }
+            }
+        }
+    }
+
     fn stats(&self, which: u8) -> ToClient {
         if let Some(w) = self.game.mode.wasp() {
             let table = match which {
@@ -711,9 +766,20 @@ impl Host {
                 1 => w.stats.this_match.as_ref(),
                 _ => w.stats.last_round.as_ref(),
             };
-            return ToClient::Stats {
+            return ToClient::Table {
                 which,
-                stats: table.map(wire::wasp_stats),
+                data: table.map(|t| t.told()).unwrap_or_default(),
+            };
+        }
+        if let Some(v) = self.game.mode.versus() {
+            let table = match which {
+                0 => v.stats.last_match.as_ref(),
+                1 => v.stats.this_match.as_ref(),
+                _ => None,
+            };
+            return ToClient::Table {
+                which,
+                data: table.map(|t| t.told()).unwrap_or_default(),
             };
         }
         let table = self.game.mode.stats().and_then(|r| match which {
@@ -819,6 +885,9 @@ impl Arena for Host {
         self.rides[id as usize] = None;
         self.scores[id as usize] = Score::default();
         self.recorder.enter(id, name);
+        if let Some(v) = self.game.mode.versus_mut() {
+            v.came(id, name);
+        }
         if host {
             self.game.bots.owner = name.to_owned();
         }
@@ -918,6 +987,18 @@ impl Arena for Host {
     }
 
     fn leave(&mut self, id: u16) {
+        if self.game.mode.wasp().is_some_and(|w| w.has_a_role(id)) {
+            self.recorder.used(id, Number::KwLeftEarly);
+        }
+        if let Some(v) = self.game.mode.versus_mut() {
+            let name = self.people.iter().find(|p| p.id == id);
+            let name = name.map(|p| p.name.clone()).unwrap_or_default();
+            if v.plays(id) {
+                self.recorder.used(id, Number::TvLeft);
+            }
+            let said = v.went(id, &name);
+            self.game.mode_out.extend(said);
+        }
         self.recorder.leave(id);
         self.people.retain(|p| p.id != id);
         self.game.names.retain(|n| n.0 != id);
@@ -1032,6 +1113,10 @@ impl Arena for Host {
             all.push(ToClient::Match(wire::duel(&s)));
             all.extend((0..3).map(|which| self.stats(which)));
         }
+        if let Some(v) = self.game.mode.versus() {
+            all.push(ToClient::ModeState(v.told(false)));
+            all.extend((0..2).map(|which| self.stats(which)));
+        }
         if let Some(w) = self.game.mode.wasp() {
             all.push(ToClient::ModeState(w.told(&self.game.world, false)));
             all.extend((0..3).map(|which| self.stats(which)));
@@ -1049,7 +1134,9 @@ impl Arena for Host {
             ToServer::Position(at) => {
                 // From before the mode sent him elsewhere: it no longer counts.
                 if let Some(p) = self.people.iter_mut().find(|p| p.id == id) {
-                    if p.warps != at.warps {
+                    // (Nor with the ship he had before.)
+                    let old = p.ordered.is_some_and(|o| o.ship.is_some() && !o.over(now));
+                    if p.warps != at.warps || old {
                         return true;
                     }
                     p.obeyed = at.warps;
@@ -1062,13 +1149,24 @@ impl Arena for Host {
                     return false;
                 }
                 if let Some(p) = self.people.iter_mut().find(|p| p.id == id) {
-                    if let Some((freq, watch, until)) = p.ordered {
-                        let done = (f.freq, f.spectating) == (freq, watch);
-                        if !done && now.wrapping_sub(until) as i32 <= 0 {
+                    if let Some(o) = p.ordered {
+                        let done = (f.freq, f.spectating) == (o.freq, o.watch)
+                            && o.ship.is_none_or(|s| s == f.ship);
+                        if !done && !o.over(now) {
                             return false;
                         }
                         p.ordered = None;
                     }
+                }
+                // In a Team versus match he changes nothing by himself, but
+                // may stop flying.
+                let as_is = f.spectating || {
+                    let ship = (wire::kind(f.ship), f.freq);
+                    (self.game.mode.versus()).is_none_or(|v| v.may_fly(w, id, ship))
+                };
+                if !as_is {
+                    w.order(id);
+                    return false;
                 }
                 w.outside(|w| {
                     w.set_remote(id, wire::kind(f.ship), f.freq, f.spectating, f.entries)
@@ -1229,6 +1327,7 @@ impl Arena for Host {
             },
             ToServer::Hurt(list) => {
                 let duel = self.game.mode.stats().is_some();
+                let versus = self.game.mode.versus().is_some();
                 for h in list.iter().take(64) {
                     let by = h.by;
                     let weapon = Class::ALL.get(h.weapon as usize).copied();
@@ -1239,7 +1338,7 @@ impl Arena for Host {
                     let amount = h.amount.min(100_000);
                     (self.recorder).hurt(id, by, weapon, h.hits.min(200).into(), amount.into());
                     // Base Duel's own stats read it from the arena.
-                    if duel {
+                    if duel || versus {
                         w.outside(|w| {
                             w.events.push(sim::world::Event::Damaged {
                                 player: id,
@@ -1247,7 +1346,19 @@ impl Arena for Host {
                                 amount,
                                 by,
                                 weapon,
-                            })
+                            });
+                            // (Team versus counts hits, too.)
+                            for _ in 1..h.hits.min(50).max(1) {
+                                if versus {
+                                    w.events.push(sim::world::Event::Damaged {
+                                        player: id,
+                                        bomb: false,
+                                        amount: 0,
+                                        by,
+                                        weapon,
+                                    })
+                                }
+                            }
                         });
                     }
                 }

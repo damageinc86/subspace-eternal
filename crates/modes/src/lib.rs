@@ -19,6 +19,7 @@ pub mod turf;
 pub mod versus;
 pub mod versus_stats;
 pub mod wasp;
+mod wire;
 
 pub use runner::Runner;
 pub use turf::{Out, TurfRules};
