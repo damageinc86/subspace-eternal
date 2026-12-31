@@ -1187,6 +1187,11 @@ impl Wasp {
         }
         for e in &world.events {
             if let Event::Killed { player, killer } = *e {
+                // Over a bad connection the word that he is back and that he
+                // died again come at once: that is a death, too.
+                if world.players[player as usize].remote.is_some() {
+                    self.dead[player as usize] = false;
+                }
                 let team = |id: u16| self.teams.get(id as usize).copied().flatten();
                 let queen = self.queen.contains(&Some(player));
                 if team(player).is_some() && team(killer).is_some() && team(player) != team(killer)

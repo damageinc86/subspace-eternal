@@ -3311,4 +3311,4 @@ How it is built (2026-12-30):
   set's bots are not rationed: `king_bots_timing` in `zones::game` measures both.
 - In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
 - [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
-- Network version 21.
+- Network version 21; 22 since Killer Wasp was put on top of it (2026-12-30).

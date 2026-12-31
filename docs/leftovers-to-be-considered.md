@@ -381,7 +381,7 @@ that it still happens before fixing it.
   `docs/DESIGN.md`, "Walls as solid as they look". (Numbered after L43, the last one on
   the `internet-multiplayer` branch.)
 
-- **L53. Killer Wasp, what comes next** (2026-12-30; branch `possible-game-mode-killer-wasp`): step 2, bots, is built; for later: bots that throw pods
+- **L54. Killer Wasp, what comes next** (2026-12-30; branch `possible-game-mode-killer-wasp`): step 2, bots, is built; for later: bots that throw pods
   into bays, catch throws, and do what a teammate types on team chat; step 3, LAN and internet, arena packs, stats and records (`PROTOCOL` goes up); step 4,
   real pictures and polish. The guitar, the sword clang and the sounds of sword and mace are computed placeholders: files called `kwstart.wav`,
   `kwsword.wav`, `kwmace.wav`, `kwdash.wav`, `kwlaser.wav` and `kwround.wav` in a sound pack replace them.

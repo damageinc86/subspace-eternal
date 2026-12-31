@@ -2458,3 +2458,10 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - After his question about smooth play: the King bots' route searches are rationed. The SVS bots stay as they are (his
   decision, L53 in the leftovers).
 - He tested the build of run 52877116490: "that worked great". Next: his squash-merge into `main`.
+
+## 2026-12-30, night — King of the Hill merged into the Killer Wasp branch (he asked)
+
+- Normal merge of `main` (a0333cc), both sides kept. State before it: branch `backup-killer-wasp-before-king`. Killer Wasp's network messages moved to
+  numbers `main` doesn't use (to the server 32 to 34, to the players 42 to 45); network version 22. The SVS bots are exactly `main`'s.
+- Crowns can be switched on beside Killer Wasp, as in any arena.
+- Then on with step 3, LAN and internet: whole matches in the tests, on a good and a bad connection, end alike on every computer, with the same stats.

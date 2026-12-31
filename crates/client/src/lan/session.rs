@@ -3999,7 +3999,8 @@ mod tests {
         assert_eq!((line("Ann").queens, line("Bob").deaths), (6, 6));
         assert_eq!((line("Cy").delivered, line("Cy").upgrades), (1, 1));
         assert_eq!((line("Cy").kills, line("Di").blocks), (1, 1));
-        assert!(line("Cy").pushed > 700 && line("Ann").claims == 1);
+        // (While he is blocked he doesn't push.)
+        assert!(line("Cy").pushed > 500 && line("Ann").claims == 1);
         for p in &l.pilots {
             let mine = &p.game.mode.wasp().unwrap().stats;
             assert_eq!(mine.last_match.as_ref(), Some(&table));

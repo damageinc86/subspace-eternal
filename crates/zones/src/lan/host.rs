@@ -747,10 +747,9 @@ impl Host {
     }
 }
 
-/// Greens as messages, not too many in one.
 /// Every other second.
 fn world_second(now: u32) -> bool {
-    now / 100 % 2 == 0
+    (now / 100).is_multiple_of(2)
 }
 
 fn strike_time(m: &ToServer) -> u32 {
@@ -760,6 +759,7 @@ fn strike_time(m: &ToServer) -> u32 {
     }
 }
 
+/// Greens as messages, not too many in one.
 fn greens(list: &[Known], tick: u32, now: u32) -> Vec<ToClient> {
     let green = |&(x, y, prize, goes): &Known| net::msg::Green {
         x: x as i32,
