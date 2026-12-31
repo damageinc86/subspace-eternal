@@ -1,0 +1,12 @@
+; King of the Hill, the original: the arena's [King] settings run it.
+name = King of the Hill
+kind = king
+
+[Details]
+Crowns: everybody flying when a round starts gets a crown. It stands behind your name.
+Your crown's time runs at the top right, and twice as fast in a safe zone. When it is over, the crown is gone.
+Kill somebody with a crown and your time is full again. Others give you a little more time, if their bounty is big enough.
+Die too often and your crown is gone.
+Without a crown: kill pilots who have one to win yours back. ?crown tells how many you still need.
+Winning: the last pilot with a crown is king of the hill and gets the points. The next round follows by itself.
+Radar: enemies with a crown are purple.

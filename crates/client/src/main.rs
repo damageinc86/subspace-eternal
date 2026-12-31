@@ -123,6 +123,8 @@ fn roster(game: &Game) -> Vec<statbox::RosterPlayer> {
             flags: p.ship.flags as u32,
             me: p.id == me,
             spectating: p.spectating,
+            rider: p.attached_to == Some(me),
+            crown: game.mode.has_crown(p.id),
         })
         .collect()
 }
@@ -133,7 +135,7 @@ const SPECTATE_INFO_Y: f32 = 72.0;
 
 /// A new local game (the local test zone) in this ship.
 /// The zone crates for the zone list: file name and the crate, or why it
-/// can't be entered. The SVS and Trench Wars crates first.
+/// can't be entered. The SVS, Trench Wars and King of the Hill crates first.
 fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCrate, String>)> {
     // Old text crates and zones of several arenas (Add Zone) together.
     let mut files: Vec<(&String, bool)> = lib
@@ -149,7 +151,7 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
         // "Remove Zone" took these off the list (their files stay).
         .filter(|(f, _)| {
             !lib.removed.contains(*f)
-                && (matches!(f.as_str(), "svs" | "trench")
+                && (matches!(f.as_str(), "svs" | "trench" | "king")
                     || lib
                         .deployed
                         .as_ref()
@@ -159,7 +161,8 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
     let rank = |f: &str| match f {
         "svs" => 0,
         "trench" => 1,
-        _ => 2,
+        "king" => 2,
+        _ => 3,
     };
     files.sort_by_key(|(f, _)| (rank(f), f.to_string()));
     files
@@ -1104,6 +1107,14 @@ async fn main() {
                 // Arena settings edit the arena's team spawns.
                 zone_admin.spawns = game.world.arena.spawns;
                 zone_admin.file_spawns = game.file_spawns();
+                zone_admin.crowns = game.crowns_on();
+                zone_admin.crowns_fixed = if game.king_mode() {
+                    Some("King of the Hill always has crowns.")
+                } else if ship_editor.is_some() {
+                    Some("Use the Crowns switch at the top of the arena builder.")
+                } else {
+                    None
+                };
                 zone_admin_keys(&mut zone_admin, &keyboard, &mut game, &mut bot_library);
                 zone_admin_mouse(
                     &mut zone_admin,
@@ -1111,6 +1122,9 @@ async fn main() {
                     &mut game,
                     &mut bot_library,
                 );
+                if zone_admin.crowns != game.crowns_on() {
+                    game.set_crowns(zone_admin.crowns);
+                }
                 if zone_admin.spawns != game.world.arena.spawns {
                     game.set_spawns(zone_admin.spawns);
                 }
@@ -2597,7 +2611,15 @@ async fn main() {
                 }
                 // A match won: its full stats show for 5 seconds (owner).
                 modes::Out::MatchWon { .. } => stats_window.auto_show(get_time()),
-                modes::Out::Tag { .. } => {}
+                modes::Out::Private { player, text } => {
+                    if player == game.me {
+                        chat.add(chat::Kind::Arena, "", &text);
+                    }
+                }
+                modes::Out::Tag { .. }
+                | modes::Out::CrownsGiven { .. }
+                | modes::Out::Crown { .. }
+                | modes::Out::KingWon { .. } => {}
             }
         }
         // The mode's picture pack: (re)load it when the zone's mode names
@@ -2793,6 +2815,7 @@ async fn main() {
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         draw_flag_timer(&game, &art, &effect_tex, &menu.font);
+        draw_crown_timer(&game, &art, &effect_tex, &menu.font);
         // Base Duel: the base and score, below the flag timer's place.
         if let Some(line) = game.mode.score_line() {
             menu.font.draw(
@@ -4419,15 +4442,22 @@ fn draw_ship(
         (cy + half - 2.0).round(),
         ui::TextColour::Yellow,
     );
+    let (tx, ty) = (cx + half - 4.0, cy + half - 2.0);
+    let crown = draw_crown(game, art, effects, p.id, &label, tx, ty);
     if let Some(tex) = banner {
-        draw_texture(
-            tex,
-            (cx + half - 4.0 + label.chars().count() as f32 * ui::BitmapFont::W + 2.0).round(),
-            (cy + half).round(),
-            WHITE,
-        );
+        let end = cx + half - 4.0 + label.chars().count() as f32 * ui::BitmapFont::W;
+        draw_texture(tex, (end + 2.0 + crown).round(), (cy + half).round(), WHITE);
     }
-    draw_turret_names(game, font, p.id, cx + half - 4.0, cy + half - 2.0, names);
+    draw_turret_names(
+        game,
+        art,
+        effects,
+        font,
+        p.id,
+        cx + half - 4.0,
+        cy + half - 2.0,
+        names,
+    );
 }
 
 /// The riders on `carrier` (at `(x, y)` on screen): each a turret picture
@@ -4445,10 +4475,37 @@ fn draw_turrets(game: &Game, art: &Art, effects: &[Texture2D], carrier: u16, x: 
     }
 }
 
+/// The crown behind the name tag `label` at `(x, y)`, if player `id` has one
+/// (Continuum: 4 pixels after the text, 6 higher, a turn a second). Gives
+/// back how much room it took.
+fn draw_crown(
+    game: &Game,
+    art: &Art,
+    effects: &[Texture2D],
+    id: u16,
+    label: &str,
+    x: f32,
+    y: f32,
+) -> f32 {
+    if !game.mode.has_crown(id) {
+        return 0.0;
+    }
+    let sheet = art.effect(Effect::King);
+    let frame = art::animation_frame(game.tick, sheet.frames(), 100);
+    let i = Effect::ALL.iter().position(|e| *e == Effect::King).unwrap();
+    let end = x + label.chars().count() as f32 * ui::BitmapFont::W;
+    let (at, up) = ((end + 4.0).round(), (y - 6.0).round());
+    draw_sub(&effects[i], at, up, sheet.frame_rect(frame));
+    sheet.frame_size().0 as f32 + 4.0
+}
+
 /// The riders' name tags, one line (12 px) each under the carrier's tag
 /// at `(x, y)` (zero's client).
+#[allow(clippy::too_many_arguments)]
 fn draw_turret_names(
     game: &Game,
+    art: &Art,
+    effects: &[Texture2D],
     font: &ui::BitmapFont,
     carrier: u16,
     x: f32,
@@ -4470,6 +4527,7 @@ fn draw_turret_names(
                 ui::TextColour::Blue
             };
             font.draw(&label, x.round(), y.round(), colour);
+            draw_crown(game, art, effects, c.id, &label, x, y);
         }
     }
 }
@@ -4562,8 +4620,19 @@ fn draw_others(
                 (y + half - 2.0).round(),
                 colour,
             );
+            let (tx, ty) = (x + half - 4.0, y + half - 2.0);
+            draw_crown(game, art, effects, p.id, &label, tx, ty);
         }
-        draw_turret_names(game, font, p.id, x + half - 4.0, y + half - 2.0, names);
+        draw_turret_names(
+            game,
+            art,
+            effects,
+            font,
+            p.id,
+            x + half - 4.0,
+            y + half - 2.0,
+            names,
+        );
     }
 }
 
@@ -4680,25 +4749,42 @@ fn ttf_font(bytes: &[u8], sizes: &[u16]) -> Font {
 /// red, right-aligned against it (nullspace `RenderTimedIndicator`; the
 /// owner's Continuum screenshot, 2026-12-09).
 fn draw_flag_timer(game: &Game, art: &Art, effects: &[Texture2D], font: &ui::BitmapFont) {
-    let Some(t) = game.flag_timer_text() else {
-        return;
-    };
-    let sheet = art.effect(Effect::DropFlag);
+    if let Some(t) = game.flag_timer_text() {
+        let (what, colour) = (Effect::DropFlag, ui::TextColour::Crimson);
+        draw_indicator(game, art, effects, font, what, 117.0, &t, colour);
+    }
+}
+
+/// Our crown's time: the crown of `kingex.bm2`, centred on y 149, and the
+/// seconds in yellow. Continuum's fifth timer: they stand 16 pixels apart.
+fn draw_crown_timer(game: &Game, art: &Art, effects: &[Texture2D], font: &ui::BitmapFont) {
+    if let Some(t) = game.crown_timer_text() {
+        let (what, colour) = (Effect::KingTimer, ui::TextColour::Yellow);
+        draw_indicator(game, art, effects, font, what, 149.0, &t, colour);
+    }
+}
+
+/// A turning picture at the right edge, centred on `middle`, with a time to
+/// its left.
+#[allow(clippy::too_many_arguments)]
+fn draw_indicator(
+    game: &Game,
+    art: &Art,
+    effects: &[Texture2D],
+    font: &ui::BitmapFont,
+    what: Effect,
+    middle: f32,
+    t: &str,
+    colour: ui::TextColour,
+) {
+    let sheet = art.effect(what);
     let (fw, fh) = sheet.frame_size();
     let frame = art::animation_frame(game.tick, 10, 100);
     let x = view::ui_w() - fw as f32;
-    let y = (117.0 - fh as f32 / 2.0).floor();
-    let i = Effect::ALL
-        .iter()
-        .position(|e| *e == Effect::DropFlag)
-        .unwrap();
+    let y = (middle - fh as f32 / 2.0).floor();
+    let i = Effect::ALL.iter().position(|e| *e == what).unwrap();
     draw_sub(&effects[i], x, y, sheet.frame_rect(frame));
-    font.draw(
-        &t,
-        x - t.len() as f32 * ui::BitmapFont::W,
-        y + 4.0,
-        ui::TextColour::Crimson,
-    );
+    font.draw(t, x - t.len() as f32 * ui::BitmapFont::W, y + 4.0, colour);
 }
 
 fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, color: Color) {
@@ -4823,11 +4909,12 @@ mod tests {
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone, Sniper 1996"
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, King of the Hill, Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
-        assert_eq!(find_zone(&zones, "sniper"), Some(2));
+        assert_eq!(find_zone(&zones, "king"), Some(2));
+        assert_eq!(find_zone(&zones, "sniper"), Some(3));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -4859,7 +4946,7 @@ mod tests {
         let zones = zone_crates(&lib);
         assert_eq!(welcome_for(&zones, 0), Some(WELCOME));
         assert_eq!(welcome_for(&zones, 1), Some(WELCOME));
-        assert_eq!(welcome_for(&zones, 2), None, "a zone the player made");
+        assert_eq!(welcome_for(&zones, 3), None, "a zone the player made");
         assert_eq!(welcome_for(&zones, 9), None);
         assert_eq!(
             WELCOME,
@@ -4872,11 +4959,11 @@ mod tests {
         let mut lib = zone_lib();
         lib.removed.insert("aaa".into());
         let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
-        assert_eq!(names, ["svs", "trench", "sniper-1996"]);
+        assert_eq!(names, ["svs", "trench", "king", "sniper-1996"]);
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, true, true],
+            [false, false, false, true, true],
             "the original built-in zones always stay; Sniper is removable"
         );
     }
@@ -4886,10 +4973,10 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
-        assert_eq!(names, ["svs", "trench", "aaa", "sniper-1996"]);
-        let c = zones[2].1.as_ref().unwrap();
+        assert_eq!(names, ["svs", "trench", "king", "aaa", "sniper-1996"]);
+        let c = zones[3].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
-        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 1, &lib, ShipKind::Warbird, None);
         assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
     }
 
@@ -4903,23 +4990,23 @@ mod tests {
         assert_eq!(bar.open, Some(ui::Menu::Zones));
         assert!(bar.zones_open);
         assert_eq!(
-            bar.zone_line, 3,
-            "the group line, SVS, Trench Wars, then it"
+            bar.zone_line, 4,
+            "the group line, SVS, Trench Wars, King of the Hill, then it"
         );
-        assert!(bar.visible_zone_rows().contains(&3));
+        assert!(bar.visible_zone_rows().contains(&4));
     }
 
     #[test]
     fn the_zone_we_are_in_is_found_again_after_a_reload() {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
-        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 1, &lib, ShipKind::Warbird, None);
         let mut lib2 = zone_lib();
         lib2.zone_files
             .insert("aa0".into(), lib2.zone_files["aaa"].clone());
         let reloaded = zone_crates(&lib2);
-        assert_eq!(reloaded[2].0, "aa0", "a new zone sorts in before ours");
-        assert_eq!(zone_index_of(&reloaded, &g, 2), 3);
+        assert_eq!(reloaded[3].0, "aa0", "a new zone sorts in before ours");
+        assert_eq!(zone_index_of(&reloaded, &g, 3), 4);
         let plain = new_game(&zones, 1, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(zone_index_of(&reloaded, &plain, 0), 1, "Trench Wars");
     }
@@ -4929,7 +5016,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let entries = zone_entries(&zones);
-        let g = new_game(&zones, 2, 0, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 3, 0, &lib, ShipKind::Warbird, None);
         let n = g.world.players.len();
         assert_eq!(arena_list_text(&g), format!("Arenas: svs ({n}), mine (0)"));
         assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
@@ -4945,7 +5032,7 @@ mod tests {
         let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(
             go_target(&plain, &entries, "mine"),
-            Some(GoTo::Zone(2)),
+            Some(GoTo::Zone(3)),
             "no arenas here: the zone \"All mine\""
         );
     }

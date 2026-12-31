@@ -1045,6 +1045,8 @@ pub struct MapCache {
     /// Last answers to throttled route questions, by (bot, goal tile x,
     /// goal tile y, frequency). See [`MapCache::recent_route`].
     route_memo: std::collections::HashMap<(u16, u16, u16, u16), RouteMemo>,
+    /// When the next thrifty bot may search a route ([`crate::nodes::path_to`]).
+    pub next_search: u32,
     /// The tick `route_work` counts for, and the search work spent in it.
     route_tick: u32,
     route_work: usize,
@@ -1064,6 +1066,9 @@ pub struct MapCache {
     door_mode: i16,
     /// The Base Duel match this tick (set by [`crate::runner::Runner::set_duel`]).
     pub duel: Option<crate::duelview::DuelView>,
+    /// The King of the Hill round, while one is on (set by
+    /// [`crate::runner::Runner::set_king`]).
+    pub king: Option<crate::king::KingView>,
     /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
     pub events: Vec<String>,
     /// Base Duel (Marvin) path graphs by ship radius (pixels), the search

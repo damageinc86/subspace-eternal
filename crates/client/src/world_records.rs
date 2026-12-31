@@ -2,7 +2,7 @@
 //! directories, for `?stats all` and the Records window.
 
 use crate::records_window::{
-    clock, cut, date, entrant_row, heading, hours, line, ratio, Hit, Line, Page,
+    clock, cut, date, heading, hours, line, ratio, table, Hit, Line, Page,
 };
 use crate::ui::TextColour;
 use accounts::results::{Head, Played, Sheet, Told};
@@ -190,24 +190,16 @@ pub fn game_lines(p: &Played) -> Vec<Line> {
             .is_some_and(|p2| p.votes.iter().all(|v| v.pilot != p2))
     });
     out.extend(of("Not heard of", silent.map(|e| &e.name[..]).collect()));
-    let mut team = None;
-    for e in &g.entrants {
-        if team != Some(e.team) {
-            team = Some(e.team);
-            out.push(line(String::new()));
-            out.push(heading(&format!(
-                "{:<20}    K     D | Bots K     D |  Given  Taken  Flags Tags    Time",
-                format!("Freq {}", e.team)
-            )));
-        }
-        out.push(entrant_row(&Entrant {
+    let all: Vec<Entrant> = (g.entrants.iter())
+        .map(|e| Entrant {
             key: None,
             bot: e.bot,
             name: net::directory::plain(&e.name, 32),
             team: e.team,
             stats: numbers(&e.numbers),
-        }));
-    }
+        })
+        .collect();
+    out.extend(table(&g.kind, all.iter().collect()));
     out
 }
 

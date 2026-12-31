@@ -462,6 +462,9 @@ pub struct Search {
     /// Nodes the last [`find_path`] expanded (0 when it answered from a
     /// cache or never searched): what that call cost.
     last_expansions: usize,
+    /// Give up after so many: [`MAX_SEARCH_EXPANSIONS`], or fewer for a
+    /// thrifty search ([`Search::thrifty`]).
+    limit: usize,
 }
 
 impl Default for Search {
@@ -478,6 +481,7 @@ impl Default for Search {
             limited_queries: std::collections::VecDeque::new(),
             successful_queries: std::collections::VecDeque::new(),
             last_expansions: 0,
+            limit: MAX_SEARCH_EXPANSIONS,
         }
     }
 }
@@ -496,6 +500,13 @@ impl Search {
     /// [`MAX_SEARCH_EXPANSIONS`] for a search that gave up.
     pub fn last_expansions(&self) -> usize {
         self.last_expansions
+    }
+
+    /// Until this is called with `false`, searches give up after a quarter
+    /// of the usual work (some 4 ms). Forgets what the last one cost.
+    pub fn thrifty(&mut self, on: bool) {
+        self.last_expansions = 0;
+        self.limit = MAX_SEARCH_EXPANSIONS / if on { 4 } else { 1 };
     }
 
     fn refresh_limited_map(&mut self, map: &sim::map::TileMap) {
@@ -675,14 +686,17 @@ pub fn find_path(
 
     let mut expansions = 0;
     while !search.open.is_empty() {
-        if expansions == MAX_SEARCH_EXPANSIONS {
+        if expansions >= search.limit {
             timer.limited();
             // An identical deterministic search on unchanged geometry will
             // exhaust the same budget. Bound the negative cache per lane.
-            if search.limited_queries.len() >= 256 {
-                search.limited_queries.pop_front();
+            // (A thrifty one says nothing about a whole one.)
+            if search.limit == MAX_SEARCH_EXPANSIONS {
+                if search.limited_queries.len() >= 256 {
+                    search.limited_queries.pop_front();
+                }
+                search.limited_queries.push_back(query);
             }
-            search.limited_queries.push_back(query);
             search.open.clear();
             search.last_expansions = expansions;
             return Path::default();
@@ -850,6 +864,25 @@ mod tests {
         // A tile next to the wall but beside the gap is still fine (the ship
         // covers it with part of itself).
         assert!(g.is_traversable(499, 599));
+    }
+
+    #[test]
+    fn a_thrifty_search_gives_up_sooner_and_spoils_nothing() {
+        // Behind a wall as high as the map with one gap far away.
+        let mut m = TileMap::empty();
+        for y in (0..1024).filter(|y| !(100..110).contains(y)) {
+            m.set(500, y, 1);
+        }
+        let map = ZMap::new(&m);
+        let (mut g, mut s) = (Graph::build(map, R14), Search::default());
+        let (from, to) = (v2(480.5, 300.5), v2(520.5, 300.5));
+        s.thrifty(true);
+        assert!(find_path(&mut g, &mut s, map, from, to, 0).is_empty());
+        assert_eq!(s.last_expansions(), MAX_SEARCH_EXPANSIONS / 4);
+        s.thrifty(false);
+        assert_eq!(s.last_expansions(), 0);
+        assert!(!find_path(&mut g, &mut s, map, from, to, 0).is_empty());
+        assert!(s.last_expansions() > MAX_SEARCH_EXPANSIONS / 4);
     }
 
     #[test]

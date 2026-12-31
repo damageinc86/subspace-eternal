@@ -100,6 +100,18 @@ pub(crate) fn connected(c: &mut Ctx, a: (i64, i64), b: (i64, i64)) -> bool {
 /// was seen in the last few seconds; otherwise the nearest visible enemy
 /// we can reach, after the skill's reaction delay.
 pub fn pick_nearest_enemy(c: &mut Ctx) -> Status {
+    if keep_target(c) {
+        return Success;
+    }
+    let mine = pos(me(c));
+    let candidate = visible_enemies(c.world, c.me)
+        .into_iter()
+        .find(|&e| connected(c, mine, pos(&c.world.players[e as usize])));
+    notice(c, candidate)
+}
+
+/// Whether we still have a target: an enemy seen in the last few seconds.
+pub(crate) fn keep_target(c: &mut Ctx) -> bool {
     let tick = c.world.tick;
     if let Some(t) = c.bb.target {
         if is_enemy(c.world, c.me, t) {
@@ -107,16 +119,18 @@ pub fn pick_nearest_enemy(c: &mut Ctx) -> Status {
                 c.bb.target_seen_tick = tick;
             }
             if tick.wrapping_sub(c.bb.target_seen_tick) <= FORGET_TICKS {
-                return Success;
+                return true;
             }
         }
         c.bb.target = None;
         c.bb.aim = None;
     }
-    let mine = pos(me(c));
-    let candidate = visible_enemies(c.world, c.me)
-        .into_iter()
-        .find(|&e| connected(c, mine, pos(&c.world.players[e as usize])));
+    false
+}
+
+/// Take `candidate` as the target, after the skill's reaction delay.
+pub(crate) fn notice(c: &mut Ctx, candidate: Option<u16>) -> Status {
+    let tick = c.world.tick;
     let Some(e) = candidate else {
         c.bb.noticed = None;
         return Failure;
@@ -294,13 +308,28 @@ pub(crate) fn path_to(c: &mut Ctx, goal: (i64, i64)) -> Status {
     let target = to_tiles(goal.0, goal.1);
     let map = ZMap::new(&c.world.map);
     let tick = c.world.tick;
+    // A long way round on a wide map costs up to 17 ms to look for, and a
+    // moving target asked for it on every tick: a thrifty bot looks less far,
+    // and waits the longer the more its last search cost; the others wait a
+    // little too, so that they don't all look at once.
+    let thrifty = c.bb.thrifty;
+    let early = |next: u32| (next.wrapping_sub(tick) as i32) > 0;
+    c.bb.mover.hold = thrifty && (early(c.bb.next_search) || early(c.cache.next_search));
     let (graph, search) = c.cache.zero_graph(&c.world.map, radius_px);
+    if thrifty {
+        search.thrifty(true);
+    }
     let mut st = Steering::default();
-    if c.bb
-        .mover
-        .go_to(&m, map, graph, search, target, tick, &mut st)
-        .is_none()
-    {
+    let way = (c.bb.mover).go_to(&m, map, graph, search, target, tick, &mut st);
+    if thrifty {
+        let cost = search.last_expansions() as u32;
+        search.thrifty(false);
+        if cost > 0 {
+            c.bb.next_search = tick.wrapping_add(cost / 250);
+            c.cache.next_search = tick.wrapping_add(cost / 5000);
+        }
+    }
+    if way.is_none() {
         return Failure;
     }
     // The steering stands unless a later node asks to fly elsewhere.

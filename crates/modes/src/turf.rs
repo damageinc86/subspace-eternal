@@ -87,6 +87,26 @@ pub enum Out {
     MatchWon {
         team: u16,
     },
+    /// King of the Hill: a round started, these have crowns.
+    CrownsGiven {
+        pilots: Vec<u16>,
+    },
+    /// One crown came or went in a round.
+    Crown {
+        player: u16,
+        on: bool,
+        cause: crate::king::Cause,
+    },
+    /// The round is won: each of them got `points`.
+    KingWon {
+        winners: Vec<u16>,
+        points: i64,
+    },
+    /// A message for one player only.
+    Private {
+        player: u16,
+        text: String,
+    },
 }
 
 /// Continuum arena sound numbers the plugin used.
@@ -191,6 +211,11 @@ impl Runner {
     /// One tick of a round shown by [`Runner::show`]: only what blinks.
     pub fn watch(&mut self) {
         self.sub = (self.sub + 1) % 100;
+    }
+
+    /// Whether this mode has turf rounds at all.
+    pub fn has_rules(&self) -> bool {
+        self.rules.is_some()
     }
 
     /// Whether a round is being played.

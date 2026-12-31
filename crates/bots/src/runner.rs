@@ -295,6 +295,12 @@ impl Runner {
         self.cache.duel = view;
     }
 
+    /// The King of the Hill round as bots see it this tick (`None`: none is
+    /// on).
+    pub fn set_king(&mut self, view: Option<crate::king::KingView>) {
+        self.cache.king = view;
+    }
+
     /// Enable objective-driven bots only for an explicit Warzone arena.
     pub fn set_warzone(&mut self, enabled: bool) {
         if enabled {
