@@ -61,11 +61,12 @@ impl ZoneCrate {
 
 /// The built-in arenas a zone can use: crate key and arena name. They
 /// bring their bots (their deploy rules are built in).
-pub const BUILTIN_ARENAS: [(&str, &str); 4] = [
+pub const BUILTIN_ARENAS: [(&str, &str); 5] = [
     ("svs", "svs"),
     ("trench", "trench"),
     ("king", "king"),
     ("killer-wasp", "killerwasp"),
+    ("versus", "versus"),
 ];
 
 /// An arena's name as SubSpace/Continuum writes them: all lowercase, no
@@ -436,7 +437,8 @@ mod tests {
                 ("svs", "svs"),
                 ("trench", "trench"),
                 ("king", "king"),
-                ("killer-wasp", "killerwasp")
+                ("killer-wasp", "killerwasp"),
+                ("versus", "versus")
             ]
         );
         // Older zone files: names shown the new way, packs still found.

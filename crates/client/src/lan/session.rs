@@ -3145,8 +3145,9 @@ mod tests {
         l.tick(&[FIRE]);
         l.run(5, &[]);
         assert_eq!(l.pilots[b].game.world.weapons.list.len(), 1);
+        // (The Ships menu does nothing then; a match that begins does this.)
         let kind = l.pilots[a].game.kind();
-        l.pilots[a].game.change_ship(kind);
+        l.pilots[a].game.pick_ship(kind);
         l.run(20, &[]);
         assert_eq!(l.pilots[a].game.player().ship.flags, 0);
         assert!(l.pilots[b].game.world.weapons.list.is_empty());
@@ -4073,6 +4074,20 @@ mod tests {
         let p = &mut l.pilots[0];
         p.session.say(&line, None, &p.game);
         l.run(100, &[]);
+        // Hurt as she is, she may watch and come back (nowhere else: the other
+        // modes ask for full energy).
+        for watching in [true, false] {
+            let g = &mut l.pilots[0].game;
+            let me = g.me as usize;
+            g.world.players[me].ship.energy = 1;
+            g.toggle_spectate();
+            assert_eq!(g.spectating(), watching);
+            l.run(100, &[]);
+        }
+        for p in &mut l.pilots {
+            let me = p.game.me as usize;
+            p.game.world.players[me].ship.energy = 1;
+        }
         // Ann wants to be Blue's queen, Bob to push for Orange.
         l.pilots[0].session.command(".kwpick 1 0");
         l.pilots[1].session.command(".kwpick 0 3");

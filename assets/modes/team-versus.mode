@@ -1,0 +1,33 @@
+; Team versus: two teams, a few lives each, substitutes. Times are in seconds.
+name = Team versus (4v4)
+kind = team versus
+pilots per team = 4
+lives = 3
+; 0: no time limit, or no overtime.
+time limit = 1800
+overtime = 300
+; Points a team must be ahead when the time is up.
+points ahead = 2
+ready time = 15
+countdown = 5
+; After a death, before it is looked at who has won.
+result delay = 2
+; For who left, before his seat is open to others; and how often he may.
+time to come back = 30
+times out = 3
+ship change time = 60
+ship changes = 2
+; Whether bots take empty seats, and how long the first one waits for people.
+bots = yes
+bots after = 20
+
+[Details]
+Playing: type ?next to wait for a match. With fewer than eight people, bots take the empty seats after 20 seconds. Turn or fire to show that you are ready.
+Winning: every pilot has 3 lives. The last team with a pilot left wins. After 30 minutes a team 2 points ahead wins, else there are 5 minutes of overtime.
+Points: a kill is a point for your team. Killing a teammate, or yourself, is a point for the others.
+Items: every life starts with the same few items. What you don't use is gone when you die. Half of the greens killed ships leave hold an item.
+Ships: you can change ship for 60 seconds after a death, twice at most. ?sc and a ship's number chooses the one for your next life.
+Attaching: select a teammate in the player list and press F7 to be with him at once, with a third of your energy. It takes full energy, and a ship carries one. Say "attach" on team chat and your bots come to you, one after the other.
+Leaving: you have 30 seconds to come back with ?return. Then a bot takes your seat, and you can still take it back. After the third time you can't.
+Substitutes: ?requestsub asks for somebody to take your seat. ?sub takes a free seat, or a bot's, with its ship, its lives and what is left of its items, as soon as that ship has full energy.
+Also: ?matchinfo, ?items (your team's repels and rockets), ?cancelnext, ?cancelsub, ?next -a (wait again after each match).

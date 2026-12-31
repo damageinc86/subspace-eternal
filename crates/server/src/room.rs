@@ -2056,9 +2056,14 @@ pub(crate) mod tests {
         Vec<(u16, u16)>,
         Vec<ToServer>,
         std::collections::BTreeMap<u16, net::msg::Score>,
+        /// How long its end takes.
+        pub std::time::Duration,
     );
 
     impl Arena for Bare {
+        fn end(&mut self) {
+            std::thread::sleep(self.3);
+        }
         fn enter(&mut self, _: &str, ship: u8, _: bool) -> (u16, Flying) {
             let id = (0..).find(|i| !self.0.iter().any(|p| p.0 == *i)).unwrap();
             let on = |f| self.0.iter().filter(|p| p.1 == f).count();

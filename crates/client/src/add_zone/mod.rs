@@ -1592,10 +1592,10 @@ mod tests {
             pick(&mut z, Target::NewSub, "Alpha");
             pick(&mut z, Target::NewSub, "Beta");
         }
-        // Main arena, its line, blank, heading, 5 choices, blank, heading,
+        // Main arena, its line, blank, heading, 6 choices, blank, heading,
         // 2 subarenas (the rest were refused as duplicates).
         let n = z.columns()[1].len();
-        assert_eq!(n, 13);
+        assert_eq!(n, 14);
         z.wheel(1, 50);
         assert_eq!(z.visible(1).len(), 4);
         assert_eq!(z.visible(1)[3][0].text, "  beta");

@@ -385,6 +385,12 @@ that it still happens before fixing it.
   into bays, catch throws, and do what a teammate types on team chat; step 4, polish. To ask him: is Normal too easy or too hard, is the push of 45 seconds
   too fast, is the laser too strong on the open map; does he like bots filling up the ready-made zone from the start.
 
+**Team versus** (2026-12-30; numbers left free for other branches before these)
+
+- **L60. The league version and captains picking teams** (idea K5): rosters, `?allowsub`, burned items. Left out by agreement.
+- **L61. Team versus bots and their rockets**: they seldom use them, so most are lost with the ship.
+- **L62. The arena builder doesn't check the start spots** a Team versus map needs; `?next` says what is missing.
+
 ## Settled
 
 - **Q47** (2026-12-30): a thrown nugget rolls out like the original's ball, but **only teammates catch it**; an enemy knocks it away, and then nobody
@@ -392,6 +398,13 @@ that it still happens before fixing it.
 - **Q46** (2026-12-30): **walls stop the laser** in Killer Wasp.
 
 - **Q45** (2026-12-30): a pod lost in a gravity pit. Settled by itself: he wants no gravity pits in Killer Wasp.
+
+- **Q51. Full energy to change arena** (asked and answered 2026-12-30): **no**: "we use our menu bar as well, and I want that to be
+  seamless."
+
+- **Q52. Picking the ship you already fly** (asked and answered 2026-12-30): **yes**, nothing happens, as in Continuum. Done.
+
+- **Q50. Full energy to change ship or watch** (asked and answered 2026-12-30): **yes**, in every arena, as in Continuum. Done.
 
 - **L2. King of the Hill** (crowns, 2026-12-30): **both**, its own mode and a "Crowns" switch in each arena. Built on the branch
   `legacy-mode-king-of-the-hill`; `docs/DESIGN.md`, "King of the Hill and crowns in any arena".

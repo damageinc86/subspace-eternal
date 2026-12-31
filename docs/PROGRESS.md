@@ -2468,3 +2468,63 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - **Step 3 is built** (2026-12-31): roles, strikes, shields, pods, stations and freighter between computers; bots make room for people; stats window; records; arena packs;
   the zone "Killer Wasp" ready to deploy. Tried with two real programs on one computer. Test list for him: `docs/KILLER-WASP-TEST-GUIDE.md`, "With friends".
   Next: his test with friends, then step 4 (polish) and the merge, when he says so.
+
+## 2026-12-30 — Team versus (K4): questions answered, design written
+
+- Branch `kill-game-K4-Team-versus` from `main` (git allows no space in the owner's name for it).
+- Owner's answers: bots fill empty seats; a fresh set of items each life; groups, ratings, several matches at once and
+  penalties all in the first version; `[DPrizeWeight]` for killed ships' greens: yes. He agreed to Gigamon's public rules.
+- Design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`, waiting for his approval. Nothing is built.
+- Gigamon's server is GPLv2 with no "or later": facts only. His `teamversus.lvl` can't be built in.
+- Teammates' energy beside ships (`Misc:SeeEnergy`, `SpecSeeEnergy`): yes (owner), only in arenas that switch it on.
+- Ratings (owner): only kills between people count; bots never move a pilot's rating.
+- Next: his approval, then the plan. Add the branch to the `if:` lines in `ci.yml` before the first build.
+
+## 2026-12-30 — Team versus, part 1: alone with bots
+
+- The owner approved the design ("i approve"). Three test builds are promised: 1) alone with bots, 2) LAN and internet,
+  3) ratings, groups, several matches at once, penalties.
+- Built: `modes::versus` (rules), `matchmaking` (queue), `versus_stats`; `sim`: `[DPrizeWeight]` with
+  `UseDeathPrizeWeights`, `SeeEnergy` / `SpecSeeEnergy`; `assets/maps/versus.lvl` (ours, made by
+  `scripts/make_versus_map.py`), `ships/versus.conf`, `modes/team-versus.mode`, `crates/versus.crate`
+  ("Team versus test zone", in the Zones list); the bot set "Team versus" (`bots::versus`), moved in and out of seats by
+  `zones::versus_bots`; score under the energy bar, energy beside teammates' ships, the stats window, `?` commands (`?help`).
+- Tried in the real program: a whole match with one still pilot, 3:44, 12-4 against his team, stats shown at the end.
+- Not yet: any network game (the commands answer so, and the zone isn't in the LAN list); the numbers of the mode can be
+  edited in its `.mode` file, not in the Game mode editor's window.
+- Bot matches (`matches_report`, ignored test) take 4 to 7 minutes; bots seldom use their rockets (leftover L61).
+- Next: his test of this build, then the plan of part 2 (`PROTOCOL` 22: the King of the Hill branch has 21).
+- In a match, changing ship and watching need full energy, as in Continuum; elsewhere they don't yet (question Q50).
+  Part 2 must see to it that leaving the arena or the game doesn't save a damaged ship either.
+- His first test (2026-12-30): leaving, a bot in the seat and `?return` work. Found: the rocket's sound went on after the
+  last death until the next ship. Fixed for every mode: it ends with the ship, on watching and on going to the hangar.
+- Q50 (full energy to change ship or watch, everywhere) is still waiting for his answer.
+- His second round ran at 10 frames a second (log of 19:26): from the diagonal start spots zero's way search met its limit of
+  100,000 tiles, 20 ms each time, for every bot again and again. Team versus bots now search greedily (`Mover::go_far`,
+  30,000 tiles at most, not again at once, 10,000 a tick shared). Test: `no_tick_waits_for_the_search_for_a_way`, from both pairs.
+  Whole bot matches: 0.14 ms a tick, longest 7 ms here. Other modes keep zero's search exactly.
+- Also from that log: the bots learn the map while loading (0.6 s freeze at "GO!"); a bot who got the number of one who was
+  out could be counted on the old seat; "You now watches".
+- Attaching (his wish, same evening): bots attach after a respawn, when asked on team chat, and ask for it when hunting. In 8
+  bot matches 8 to 17 rides and 3 to 7 calls each.
+- Owner, same evening: **bots let go at once after attaching** (a rider hit near a fight takes both down). Q50 answered yes:
+  changing ship and watching need full energy in every arena (`Game::low_on_energy`; the ship settings editor is left out, as its
+  panel and ship go together). New questions Q51 and Q52.
+- Owner's answers: Q51 no (changing arena stays free of the energy rule), Q52 yes (your own ship again: nothing happens). Built.
+
+## 2026-12-30 — King of the Hill merged into Team versus
+
+- `main` (a0333cc, King of the Hill) merged into `kill-game-K4-Team-versus`, before part 2 (owner). State before it: branch
+  `backup-team-versus-before-king`.
+- Route searches (`nodes::path_to`): each kind of bot keeps its own limit. King bots `thrifty` (also in a Team versus arena), Team
+  versus arenas `go_far`, all others zero's search. Test: `each_kind_of_bot_has_its_own_limit`.
+- Crowns can be switched on beside a Team versus match (`crowns_beside_a_match`). One message for one player: `Out::Private` (ours was
+  called `Tell`).
+- Checked: SVS, King, Trench Wars and Team versus bots fly tick for tick as before the merge; every line of this branch's 13
+  commits is there or was joined with King's.
+- Network version stays 21: this branch changes no messages yet. Part 2 raises it to 22.
+- New rule of the owner (`CLAUDE.md`): every mode records all its statistics in LAN and internet games. For Team versus: part 2.
+- He tested the merged build (2026-12-31): "it works". Next: his squash-merge into `main`. **Part 2 only after he says so.**
+- Pull request #33. Its checks found an older fault, also on `main`: when a zone closed, its door cut the connections after 0.7 s though
+  the arena may wait 0.8 s for the last signatures, so players could read "Connection to server lost" instead of why. The door now
+  waits for the arenas (`ARENAS_END`; test `a_slow_arena_still_says_goodbye`).

@@ -87,6 +87,9 @@ impl Drop for Running {
     }
 }
 
+/// How long the door waits for the arenas when the zone ends.
+const ARENAS_END: Duration = Duration::from_secs(5);
+
 /// A running zone: a thread for its door and one for each arena. Dropping
 /// it shuts it down.
 pub struct Beacon {
@@ -321,6 +324,7 @@ impl Beacon {
             d
         });
         let latest = b.latest.clone();
+        let running = b.running.clone();
         b.spawn(format!("lan-door-{port}"), move || {
             every_tick(started, &stop, |tick| {
                 door.tick(tick);
@@ -342,6 +346,12 @@ impl Beacon {
                 }
             });
             door.shut_down(bye(stop.why()));
+            // The connections are the door's, and go with it: the arenas say
+            // their goodbyes first (they may wait for signatures, and save).
+            let until = Instant::now() + ARENAS_END;
+            while running.load(Relaxed) > 1 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         })?;
         Ok(b)
     }
@@ -494,6 +504,33 @@ mod tests {
             assert_eq!(b.players(), 1);
         }
         assert!(b.running() && !b.take_log().is_empty());
+        drop(b);
+        let why = next(&mut c, |e| match e {
+            LinkEvent::Closed(why) => Some(why),
+            _ => None,
+        });
+        assert_eq!(why, SHUT_DOWN);
+    }
+
+    /// An arena waits for the last signatures and saves its book. Its players
+    /// still hear why it ended, not that the connection was lost.
+    #[test]
+    fn a_slow_arena_still_says_goodbye() {
+        let about = About {
+            arenas: vec!["a".into()],
+            ..Default::default()
+        };
+        let slow: Maker = Box::new(|| {
+            let mut a = room::tests::Bare::default();
+            a.3 = Duration::from_millis(2500);
+            Ok(Box::new(a))
+        });
+        let id = Identity::make().unwrap();
+        let b = Beacon::start(about, 5, &id, vec![slow], None).unwrap();
+        let to = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, b.port()));
+        let mut c = net::quic::connect(to, Some(id.fingerprint())).unwrap();
+        c.send(true, hello(0));
+        next(&mut c, welcome);
         drop(b);
         let why = next(&mut c, |e| match e {
             LinkEvent::Closed(why) => Some(why),

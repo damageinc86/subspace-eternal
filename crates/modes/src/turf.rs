@@ -87,6 +87,8 @@ pub enum Out {
     MatchWon {
         team: u16,
     },
+    /// Team versus: nobody won it.
+    MatchDrawn,
     /// King of the Hill: a round started, these have crowns.
     CrownsGiven {
         pilots: Vec<u16>,

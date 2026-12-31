@@ -555,7 +555,33 @@ impl Brain {
         };
         self.tree.run(&mut ctx);
         let me_now = Me::read(world, me);
-        steer(&p.ship, me_now.as_ref(), &self.bb.wish)
+        let keys = steer(&p.ship, me_now.as_ref(), &self.bb.wish);
+        let match_on = cache.versus.as_ref().is_some_and(|v| v.playing);
+        if self.behaviour == Some(Behaviour::VersusFighter) && match_on {
+            return self.out_of_harm(world, me, cache, keys);
+        }
+        keys
+    }
+
+    /// Team versus pilots look where shots will go as the Warzone pilots
+    /// do, and make another move if theirs would get them hit.
+    fn out_of_harm(&mut self, world: &World, me: u16, cache: &mut MapCache, want: Input) -> Input {
+        // (Taken out while in use, as for the Warzone pilots.)
+        let mut picture = std::mem::take(&mut cache.picture);
+        picture.refresh(world);
+        let tile = |v: i64| v as f32 / sim::UNITS_PER_TILE as f32;
+        let wishes = crate::warzone_dodge::Wishes {
+            leash: None,
+            face: self.bb.aim.map(|(x, y)| (tile(x), tile(y))),
+            react: match self.skill {
+                Skill::Easy => 25,
+                Skill::Normal => 6,
+                _ => 3,
+            },
+        };
+        let way = (self.warzone_dodge).choose(world, &picture, me, want, wishes);
+        cache.picture = picture;
+        way.keys
     }
 }
 
@@ -1027,6 +1053,8 @@ const ROUTE_RECHECK_MOVE_TILES: i32 = 4;
 /// (2026-12-08). Past the budget, bots keep their last answer a little
 /// longer and take turns, so no tick pays for more than about one.
 const ROUTE_WORK_PER_TICK: usize = 50_000;
+/// The same for the ways of Team versus bots, about 2 ms.
+const FAR_WORK_PER_TICK: usize = 10_000;
 #[cfg(test)]
 const MAX_ONE_SEARCH: usize = 100_000;
 
@@ -1050,6 +1078,10 @@ pub struct MapCache {
     /// The tick `route_work` counts for, and the search work spent in it.
     route_tick: u32,
     route_work: usize,
+    /// The most search work [`crate::nodes::path_to`] did in one tick, for
+    /// tests: a tick has 10 ms, and 100,000 nodes take 20.
+    pub most_work: usize,
+    work_tick: (u32, usize),
     entries: Vec<(i64, Reach, Pathfinder)>,
     /// The flag room, worked out once (`None` inside: the map has none).
     flag_room: Option<Option<FlagRoom>>,
@@ -1066,6 +1098,10 @@ pub struct MapCache {
     door_mode: i16,
     /// The Base Duel match this tick (set by [`crate::runner::Runner::set_duel`]).
     pub duel: Option<crate::duelview::DuelView>,
+    /// The Team versus match (set by [`crate::runner::Runner::set_versus`]).
+    pub versus: Option<crate::versus::VersusView>,
+    /// Who asked for teammates to attach to him there.
+    pub calls: crate::versus_attach::Calls,
     /// The King of the Hill round, while one is on (set by
     /// [`crate::runner::Runner::set_king`]).
     pub king: Option<crate::king::KingView>,
@@ -1149,6 +1185,21 @@ impl MapCache {
             },
         );
         path
+    }
+
+    /// Whether [`crate::nodes::path_to`] may still search this tick (Team
+    /// versus; the bots take turns).
+    pub(crate) fn may_search(&self, tick: u32) -> bool {
+        self.work_tick.0 != tick || self.work_tick.1 < FAR_WORK_PER_TICK
+    }
+
+    /// Note what a search of [`crate::nodes::path_to`] cost.
+    pub(crate) fn worked(&mut self, tick: u32, n: usize) {
+        if self.work_tick.0 != tick {
+            self.work_tick = (tick, 0);
+        }
+        self.work_tick.1 += n;
+        self.most_work = self.most_work.max(self.work_tick.1);
     }
 
     /// The Base Duel (Marvin) path graph for ships of `radius_px`,

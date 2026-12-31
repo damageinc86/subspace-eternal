@@ -137,7 +137,8 @@ const SPECTATE_INFO_Y: f32 = 72.0;
 
 /// A new local game (the local test zone) in this ship.
 /// The zone crates for the zone list: file name and the crate, or why it
-/// can't be entered. The SVS, Trench Wars, King of the Hill and Killer Wasp crates first.
+/// can't be entered. The SVS, Trench Wars, King of the Hill, Killer Wasp and
+/// Team versus crates first.
 fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCrate, String>)> {
     // Old text crates and zones of several arenas (Add Zone) together.
     let mut files: Vec<(&String, bool)> = lib
@@ -153,11 +154,13 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
         // "Remove Zone" took these off the list (their files stay).
         .filter(|(f, _)| {
             !lib.removed.contains(*f)
-                && (matches!(f.as_str(), "svs" | "trench" | "king" | "killer-wasp")
-                    || lib
-                        .deployed
-                        .as_ref()
-                        .is_none_or(|deployed| deployed.contains(*f)))
+                && (matches!(
+                    f.as_str(),
+                    "svs" | "trench" | "king" | "killer-wasp" | "versus"
+                ) || lib
+                    .deployed
+                    .as_ref()
+                    .is_none_or(|deployed| deployed.contains(*f)))
         })
         .collect();
     let rank = |f: &str| match f {
@@ -165,7 +168,8 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
         "trench" => 1,
         "king" => 2,
         "killer-wasp" => 3,
-        _ => 4,
+        "versus" => 4,
+        _ => 5,
     };
     files.sort_by_key(|(f, _)| (rank(f), f.to_string()));
     files
@@ -1296,13 +1300,13 @@ async fn main() {
                     s.ask_bots(a);
                 }
                 let used = his
-                    || (stats_window::Stats::of(&game.mode))
+                    || stats_window::source(&game)
                         .is_some_and(|r| stats_window.click(view::ui_mouse(), r));
                 if !used {
                     details.click(view::ui_mouse());
                 }
             }
-            if let Some(r) = stats_window::Stats::of(&game.mode) {
+            if let Some(r) = stats_window::source(&game) {
                 if wheel != 0.0 && !over_chats {
                     stats_window.wheel(view::ui_mouse(), r, if wheel < 0.0 { 3 } else { -3 });
                 }
@@ -1629,6 +1633,7 @@ async fn main() {
                         sounds.play(sound::Sfx::Bounce);
                     }
                     let engine = h.engine();
+                    sounds.hold(sound::Sfx::Rocket2, false);
                     sounds.hold(sound::Sfx::Reverse, engine == Some(sound::Sfx::Reverse));
                     sounds.hold(sound::Sfx::Thrust, engine == Some(sound::Sfx::Thrust));
                     h.draw_scene();
@@ -1656,6 +1661,7 @@ async fn main() {
                     }
                 }
                 Screen::Joining(j, behind) => {
+                    sounds.hold(sound::Sfx::Rocket2, false);
                     sounds.hold(sound::Sfx::Reverse, false);
                     sounds.hold(sound::Sfx::Thrust, true);
                     // The loading screen fades in over the hangar.
@@ -2414,6 +2420,16 @@ async fn main() {
         }
         let lan_online = lan.is_online();
         for command in std::mem::take(&mut chat.local_commands) {
+            // Team versus: `?next` and the like.
+            if modes::versus::Versus::is_command(&command) && game.mode.versus().is_some() {
+                freeze_log::event(format_args!("command {command}"));
+                if game.lan {
+                    chat.add(chat::Kind::Arena, "", commands::VERSUS_ALONE);
+                } else {
+                    game.mode_command(&command);
+                }
+                continue;
+            }
             // (What follows may be a password, as the original wanted it.)
             if lan::pilots::is_command(&command) {
                 freeze_log::event(format_args!("command {}", commands::word(&command)));
@@ -2650,7 +2666,9 @@ async fn main() {
                     announce = Some((text, get_time() + 3.0, slot));
                 }
                 // A match won: its full stats show for 5 seconds (owner).
-                modes::Out::MatchWon { .. } => stats_window.auto_show(get_time()),
+                modes::Out::MatchWon { .. } | modes::Out::MatchDrawn => {
+                    stats_window.auto_show(get_time());
+                }
                 modes::Out::Private { player, text } => {
                     if player == game.me {
                         chat.add(chat::Kind::Arena, "", &text);
@@ -2860,6 +2878,17 @@ async fn main() {
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         draw_flag_timer(&game, &art, &effect_tex, &menu.font);
         wasp.draw_hud(&game, &menu.font);
+        // Team versus: score, pilots left and time, where the countdown was.
+        if let Some(lines) = game.mode.versus().and_then(|v| v.board()) {
+            for (i, l) in lines.iter().enumerate() {
+                menu.font.draw(
+                    l,
+                    ((view::ui_w() - l.len() as f32 * ui::BitmapFont::W) / 2.0).floor(),
+                    28.0 + i as f32 * (ui::BitmapFont::H + 1.0),
+                    ui::TextColour::Yellow,
+                );
+            }
+        }
         draw_crown_timer(&game, &art, &effect_tex, &menu.font);
         // Base Duel: the base and score, below the flag timer's place.
         if let Some(line) = game.mode.score_line() {
@@ -2907,7 +2936,7 @@ async fn main() {
         chats.draw_button(&menu.font);
         details.draw(&game, &menu.font);
         stats_window.update(get_time());
-        match stats_window::Stats::of(&game.mode) {
+        match stats_window::source(&game) {
             Some(r) => stats_window.draw(r, &menu.font),
             None => stats_window.open = false,
         }
@@ -4720,6 +4749,22 @@ fn draw_others(
             y + half - 2.0,
             names,
         );
+        // `Misc:SeeEnergy`: the number ends half a tile left of the ship
+        // (nullspace `PlayerManager`).
+        if let Some((energy, part)) = game.energy_shown(p.id) {
+            let text = energy.to_string();
+            let colour = match part {
+                0 => ui::TextColour::Red,
+                1 => ui::TextColour::Yellow,
+                _ => ui::TextColour::Blue,
+            };
+            font.draw(
+                &text,
+                (x - half - 2.0 - text.len() as f32 * ui::BitmapFont::W).round(),
+                (y - ui::BitmapFont::H / 2.0).round(),
+                colour,
+            );
+        }
     }
 }
 
@@ -4996,13 +5041,15 @@ mod tests {
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone, King of the Hill, Killer Wasp, Sniper 1996"
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, King of the Hill, Killer Wasp, \
+             Team versus test zone, Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
         assert_eq!(find_zone(&zones, "king"), Some(2));
         assert_eq!(find_zone(&zones, "wasp"), Some(3));
-        assert_eq!(find_zone(&zones, "sniper"), Some(4));
+        assert_eq!(find_zone(&zones, "versus"), Some(4));
+        assert_eq!(find_zone(&zones, "sniper"), Some(5));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -5034,7 +5081,10 @@ mod tests {
         let zones = zone_crates(&lib);
         assert_eq!(welcome_for(&zones, 0), Some(WELCOME));
         assert_eq!(welcome_for(&zones, 1), Some(WELCOME));
-        assert_eq!(welcome_for(&zones, 4), None, "a zone the player made");
+        assert_eq!(welcome_for(&zones, 2), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 3), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 4), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 5), None, "a zone the player made");
         assert_eq!(welcome_for(&zones, 9), None);
         assert_eq!(
             WELCOME,
@@ -5049,12 +5099,19 @@ mod tests {
         let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
         assert_eq!(
             names,
-            ["svs", "trench", "king", "killer-wasp", "sniper-1996"]
+            [
+                "svs",
+                "trench",
+                "king",
+                "killer-wasp",
+                "versus",
+                "sniper-1996"
+            ]
         );
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, false, false, true, true],
+            [false, false, false, false, false, true, true],
             "the original built-in zones always stay; Sniper is removable"
         );
     }
@@ -5066,11 +5123,19 @@ mod tests {
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(
             names,
-            ["svs", "trench", "king", "killer-wasp", "aaa", "sniper-1996"]
+            [
+                "svs",
+                "trench",
+                "king",
+                "killer-wasp",
+                "versus",
+                "aaa",
+                "sniper-1996"
+            ]
         );
-        let c = zones[4].1.as_ref().unwrap();
+        let c = zones[5].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
-        let g = new_game(&zones, 4, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 5, 1, &lib, ShipKind::Warbird, None);
         assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
     }
 
@@ -5084,23 +5149,23 @@ mod tests {
         assert_eq!(bar.open, Some(ui::Menu::Zones));
         assert!(bar.zones_open);
         assert_eq!(
-            bar.zone_line, 5,
-            "the group line, SVS, Trench Wars, King of the Hill, Killer Wasp, then it"
+            bar.zone_line, 6,
+            "the group line, SVS, Trench Wars, King of the Hill, Killer Wasp, Team versus, then it"
         );
-        assert!(bar.visible_zone_rows().contains(&5));
+        assert!(bar.visible_zone_rows().contains(&6));
     }
 
     #[test]
     fn the_zone_we_are_in_is_found_again_after_a_reload() {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
-        let g = new_game(&zones, 4, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 5, 1, &lib, ShipKind::Warbird, None);
         let mut lib2 = zone_lib();
         lib2.zone_files
             .insert("aa0".into(), lib2.zone_files["aaa"].clone());
         let reloaded = zone_crates(&lib2);
-        assert_eq!(reloaded[4].0, "aa0", "a new zone sorts in before ours");
-        assert_eq!(zone_index_of(&reloaded, &g, 4), 5);
+        assert_eq!(reloaded[5].0, "aa0", "a new zone sorts in before ours");
+        assert_eq!(zone_index_of(&reloaded, &g, 5), 6);
         let plain = new_game(&zones, 1, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(zone_index_of(&reloaded, &plain, 0), 1, "Trench Wars");
     }
@@ -5110,7 +5175,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let entries = zone_entries(&zones);
-        let g = new_game(&zones, 4, 0, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 5, 0, &lib, ShipKind::Warbird, None);
         let n = g.world.players.len();
         assert_eq!(arena_list_text(&g), format!("Arenas: svs ({n}), mine (0)"));
         assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
@@ -5126,7 +5191,7 @@ mod tests {
         let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(
             go_target(&plain, &entries, "mine"),
-            Some(GoTo::Zone(4)),
+            Some(GoTo::Zone(5)),
             "no arenas here: the zone \"All mine\""
         );
     }

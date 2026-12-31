@@ -609,7 +609,8 @@ pub fn table(s: msg::Stats) -> modes::stats::Table {
     }
 }
 
-/// `None`: it isn't for everybody.
+/// `None`: it isn't for everybody, or not told over the network yet (the end
+/// of a Team versus match, which is played alone so far).
 pub fn said(o: &modes::Out) -> Option<Said> {
     Some(match o {
         modes::Out::Message { text, sound } => Said::Message {
@@ -641,7 +642,7 @@ pub fn said(o: &modes::Out) -> Option<Said> {
             winners: winners.clone(),
             points: *points,
         },
-        modes::Out::Private { .. } => return None,
+        modes::Out::Private { .. } | modes::Out::MatchDrawn => return None,
     })
 }
 

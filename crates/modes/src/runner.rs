@@ -3,6 +3,7 @@
 use crate::duel::Duel;
 use crate::king::{self, King};
 use crate::turf::{self, Out};
+use crate::versus::Versus;
 use sim::world::World;
 
 /// A running mode.
@@ -11,6 +12,7 @@ pub struct Runner {
     turf: turf::Runner,
     duel: Option<Duel>,
     wasp: Option<crate::wasp::game::Wasp>,
+    versus: Option<Versus>,
     /// Base Duel's stats.
     stats: Option<crate::stats::Recorder>,
     /// Crowns: King of the Hill, or switched on beside another mode
@@ -29,6 +31,10 @@ impl Runner {
             stats: duel.as_ref().map(|_| crate::stats::Recorder::default()),
             duel,
             wasp: None,
+            versus: match &mode.kind {
+                crate::ModeKind::TeamVersus(r) => Some(Versus::new(r.clone())),
+                _ => None,
+            },
             king: matches!(mode.kind, crate::ModeKind::King).then(King::new),
         }
     }
@@ -88,12 +94,22 @@ impl Runner {
         self.wasp.as_mut()
     }
 
+    /// Team versus, where it is played.
+    pub fn versus(&self) -> Option<&Versus> {
+        self.versus.as_ref()
+    }
+
+    pub fn versus_mut(&mut self) -> Option<&mut Versus> {
+        self.versus.as_mut()
+    }
+
     /// Run with this tick's world events (once per world tick, after
     /// `World::step`).
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
-        let mut out = match (&mut self.wasp, &mut self.duel) {
-            (Some(w), _) => w.tick(world, name),
-            (_, Some(d)) => {
+        let mut out = match (&mut self.wasp, &mut self.versus, &mut self.duel) {
+            (Some(w), ..) => w.tick(world, name),
+            (_, Some(v), _) => v.tick(world, name),
+            (.., Some(d)) => {
                 let out = d.tick(world, name);
                 if let Some(s) = &mut self.stats {
                     s.tick(world, &out, name);
@@ -119,6 +135,9 @@ impl Runner {
     ) -> Option<Vec<Out>> {
         if let Some(w) = &mut self.wasp {
             return w.command(world, player, text, name);
+        }
+        if let Some(v) = &mut self.versus {
+            return v.command(world, player, text, name);
         }
         self.duel.as_mut()?.command(world, player, text, name)
     }
@@ -211,6 +230,9 @@ impl Runner {
     pub fn status(&self) -> String {
         if let Some(w) = &self.wasp {
             return w.status();
+        }
+        if let Some(v) = &self.versus {
+            return v.status();
         }
         match (&self.duel, &self.king) {
             (Some(d), _) => d.status(),

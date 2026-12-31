@@ -32,6 +32,8 @@ pub enum Timer {
     Attach,
     /// Between repels (zero's `defense_timer`), basing bots.
     Repel,
+    /// Hurt and staying off (Team versus).
+    FallBack,
 }
 
 /// A bot's memory between ticks.
@@ -59,7 +61,7 @@ pub struct Blackboard {
     /// What the bot wants to do this tick.
     pub wish: Wish,
     /// Ticks left on each [`Timer`].
-    pub timers: [u32; 10],
+    pub timers: [u32; 11],
     /// Damage that may hit us soon (1/1000 energy points).
     pub incoming: u32,
     /// Toggle states the bot last asked for (to press only on change).

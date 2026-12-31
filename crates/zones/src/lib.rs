@@ -17,5 +17,6 @@ pub mod lvz;
 pub mod mode_editor;
 pub mod rights;
 pub mod ship_editor;
+pub mod versus_bots;
 pub mod wasp_bots;
 pub mod zonecrate;
