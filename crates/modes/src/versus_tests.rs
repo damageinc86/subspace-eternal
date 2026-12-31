@@ -537,10 +537,10 @@ fn changing_ship() {
     a.run(400);
     assert_eq!(a.w.players[1].kind, ShipKind::Javelin);
     a.w.players[1].ship.repels = 0;
-    // The same ship again would only fill it up.
-    assert!(
-        matches!(take(&mut a, ShipKind::Javelin), ShipAnswer::Refused(t) if t.contains("already"))
-    );
+    // The same ship again: nothing happens.
+    assert_eq!(take(&mut a, ShipKind::Javelin), ShipAnswer::Done);
+    a.run(3);
+    assert_eq!(a.w.players[1].ship.repels, 0);
     // It saves no ship that was hit.
     let full = a.w.players[1].ship.energy;
     a.w.players[1].ship.energy = full / 2;

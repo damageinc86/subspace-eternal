@@ -840,7 +840,13 @@ impl Versus {
         }
         let p = &world.players[id as usize];
         if p.kind == kind && !p.spectating {
-            return (no("You fly that ship already."), out);
+            // Nothing happens, as in Continuum; only another ship wished
+            // for the next life is forgotten.
+            if self.seats[i].wish.take().is_some() {
+                let text = format!("Your next life will be in a {}.", kind.section_name());
+                out.push(tell(id, text));
+            }
+            return (ShipAnswer::Done, out);
         }
         if !world.allows_ship(kind) {
             return (

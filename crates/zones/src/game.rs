@@ -636,6 +636,10 @@ impl Game {
         if self.versus_ship(kind) {
             return;
         }
+        // The ship we fly: nothing happens, as in Continuum (owner, 2026-12-30).
+        if self.kind() == kind && !self.spectating() {
+            return;
+        }
         if self.low_on_energy() {
             self.tell_me("Must have full energy to change ship types.");
             return;
@@ -2178,6 +2182,16 @@ mod tests {
         assert!(g.kind() == kind && told(&mut g, "change ship types"));
         g.toggle_spectate();
         assert!(!g.spectating() && told(&mut g, "spectator mode"));
+        // The ship we fly: nothing, not even a word.
+        g.events.clear();
+        g.change_ship(kind);
+        g.world.players[me].ship.energy = g.world.players[me].ship.max_energy;
+        g.world.players[me].ship.bounty = 77;
+        let at = g.ship().pixel_pos();
+        g.change_ship(kind);
+        g.run_tick(Input::NONE);
+        assert_eq!((g.ship().bounty, g.ship().pixel_pos()), (77, at));
+        assert!(!g.events.iter().any(|e| matches!(e, Event::Notice { .. })));
         // Nor out of an explosion.
         g.world.players[me].ship.energy = g.world.players[me].ship.max_energy;
         g.world.players[me].enter_delay = 100;

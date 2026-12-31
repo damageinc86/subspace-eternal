@@ -76,6 +76,7 @@ impl ShipEditor {
             .position(|s| ship_kind(s) == Some(kind))
         {
             Some(index) => self.select_section(game, index),
+            None if game.kind() == kind && !game.spectating() => {}
             None => game.pick_ship(kind),
         }
     }

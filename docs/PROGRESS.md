@@ -2425,3 +2425,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Owner, same evening: **bots let go at once after attaching** (a rider hit near a fight takes both down). Q50 answered yes:
   changing ship and watching need full energy in every arena (`Game::low_on_energy`; the ship settings editor is left out, as its
   panel and ship go together). New questions Q51 and Q52.
+- Owner's answers: Q51 no (changing arena stays free of the energy rule), Q52 yes (your own ship again: nothing happens). Built.

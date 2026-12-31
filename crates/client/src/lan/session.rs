@@ -3021,11 +3021,9 @@ mod tests {
         l.tick(&[FIRE]);
         l.run(5, &[]);
         assert_eq!(l.pilots[b].game.world.weapons.list.len(), 1);
-        // (The shot cost energy, and a change needs all of it.)
-        let ship = &mut l.pilots[a].game.player_mut().ship;
-        ship.energy = ship.max_energy;
+        // (The Ships menu does nothing then; a match that begins does this.)
         let kind = l.pilots[a].game.kind();
-        l.pilots[a].game.change_ship(kind);
+        l.pilots[a].game.pick_ship(kind);
         l.run(20, &[]);
         assert_eq!(l.pilots[a].game.player().ship.flags, 0);
         assert!(l.pilots[b].game.world.weapons.list.is_empty());

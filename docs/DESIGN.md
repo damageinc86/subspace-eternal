@@ -3247,6 +3247,7 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
   middle of a fight, and always let go at once: a rider is dead weight, and a hit takes both down (owner); they come when a person says "attach" on team chat (also "rigel attach",
   "attach to rigel", "detach"), one after the other because `TurretLimit` is 1; and they ask for it themselves on a hunt.
 - Changing ship and becoming a spectator need full energy in every arena, as in Continuum (owner, 2026-12-30), but not in the
-  ship settings editor.
+  ship settings editor. Picking the ship you already fly does nothing, as in Continuum. Changing arena does **not** need full
+  energy, unlike Continuum: the menu bar does it too, and that is to be seamless (owner, 2026-12-30).
 - Team versus bots search long ways greedily (`Mover::go_far`); zero's own search gives up on this map.
 - The session log has a line `versus: ...` whenever a seat, the score or the course of a match changes.
