@@ -214,12 +214,15 @@ fn wasp_rows(w: &modes::wasp::scan::Scan) -> Vec<(String, TextColour)> {
     rows
 }
 
-/// The Bots section shows: the Game mode builder flying a scanned Base
-/// Duel map.
+/// The Bots section shows: the Game mode builder flying a scanned map that
+/// is ready for its mode.
 fn bots_section(b: &ModeBuilder) -> bool {
     b.workspace == Workspace::GameModeBuilder
-        && b.is_base_duel()
-        && b.scan.as_ref().is_some_and(|s| !s.bases.is_empty())
+        && if b.is_killer_wasp() {
+            b.wasp.is_some() && b.not_ready().is_none()
+        } else {
+            b.is_base_duel() && b.scan.as_ref().is_some_and(|s| !s.bases.is_empty())
+        }
 }
 
 /// The Bots section's lines from `y`; returns where its rows sit.
@@ -230,10 +233,15 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
     out.push(Line(x, *y, "Bots".into(), TextColour::White, None));
     *y += h;
     for team in 0..2u16 {
+        let name = match (b.bots.wasp, team) {
+            (false, _) => format!("Team {team}"),
+            (true, 0) => "Orange".into(),
+            (true, _) => "Blue".into(),
+        };
         let label = if b.bots.owner == Some(team) {
-            format!("Team {team}: You +")
+            format!("{name}: You +")
         } else {
-            format!("Team {team}:")
+            format!("{name}:")
         };
         let mut cx = x + BitmapFont::width(&label) + BitmapFont::W;
         out.push(Line(x, *y, label, TextColour::White, None));
@@ -271,9 +279,14 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
         x + 25.0 * BitmapFont::W,
     );
     out.push(Line(x, *y, "Name".into(), TextColour::White, None));
-    out.push(Line(ship_x, *y, "Ship".into(), TextColour::White, None));
+    // (Killer Wasp gives out ships and roles itself.)
+    let wasp = b.bots.wasp;
+    let team_x = if wasp { ship_x } else { team_x };
     out.push(Line(team_x, *y, "Team".into(), TextColour::White, None));
-    out.push(Line(role_x, *y, "Role".into(), TextColour::White, None));
+    if !wasp {
+        out.push(Line(ship_x, *y, "Ship".into(), TextColour::White, None));
+        out.push(Line(role_x, *y, "Role".into(), TextColour::White, None));
+    }
     *y += h;
     let shown = SHOWN_ROWS;
     let top = *y;
@@ -286,6 +299,17 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
             TextColour::Blue,
             None,
         ));
+        if wasp {
+            out.push(Line(
+                team_x,
+                *y,
+                modes::wasp::game::TEAMS[r.team as usize % 2].into(),
+                TextColour::Yellow,
+                Some(Click::BotTeam(i)),
+            ));
+            *y += h;
+            continue;
+        }
         out.push(Line(
             ship_x,
             *y,
@@ -311,6 +335,16 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
         *y += h;
     }
     *y = top + shown as f32 * h;
+    if wasp {
+        out.push(Line(
+            x,
+            *y,
+            "Add bots, then type .startkw".into(),
+            TextColour::Green,
+            None,
+        ));
+        *y += h;
+    }
     out.push(Line(
         x,
         *y,

@@ -211,7 +211,9 @@ mod tests {
         let mut way = Vec::new();
         f.way(below, &mut way);
         assert_eq!(way.last(), Some(&below));
-        assert!(way.iter().any(|p| p.x >= 451.0 && (p.y - 420.0).abs() < 1.5));
+        assert!(way
+            .iter()
+            .any(|p| p.x >= 451.0 && (p.y - 420.0).abs() < 1.5));
         // Outside the walls nothing is reached.
         assert_eq!(f.distance(v2(390.0, 400.0)), None);
     }

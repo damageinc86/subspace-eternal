@@ -3272,6 +3272,7 @@ kill the queen three times, fill 12 cargo bays, or bring the freighter over your
   rectangle, `station 1 laser & mace`, 8 x 4 tiles lying or 4 x 8 standing (his idea). Section 15 of the design.
 - One dash and a pause as in KQB, but none after a kill; the freighter's hull is never solid, so that a queen can dash through it at whoever is docked
   (owner, 2026-12-30; section 17).
+- Bots (owner, 2026-12-30): a captain for each team gives out the jobs, a pilot in each ship does his, with a player's keys. Section 20 of the design.
 - **The style of our own sounds** (owner, 2026-12-30: "ohhhhh that one is NICE!"): an AdLib chip as in Raptor or Doom, played by an emulator with our own tunes and
   instruments. All of Killer Wasp's sounds are made so. As loud as the green's pickup (`scripts/loudness.py`). Sounds he wants at hand for later: `docs/sound-ideas/`. Ask before replacing an original sound.
 - The style notes come to `main` with this branch's own merge, not before (owner, 2026-12-30).

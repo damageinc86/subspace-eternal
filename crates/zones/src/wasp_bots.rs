@@ -37,7 +37,11 @@ fn ground(w: &Wasp, map: &sim::map::TileMap) -> Option<Ground> {
             .chain(l.bays.iter().flatten().flatten())
             .chain(l.bases.iter().flatten())
             .chain(l.fields.iter().flat_map(|f| &f.tiles))
-            .chain(l.stations.iter().flat_map(|s| s.sides.iter().flat_map(|x| &x.1)))
+            .chain(
+                l.stations
+                    .iter()
+                    .flat_map(|s| s.sides.iter().flat_map(|x| &x.1)),
+            )
     };
     let (x, y) = (|t: &(i64, i64)| t.0, |t: &(i64, i64)| t.1);
     Some(Ground {
@@ -127,6 +131,7 @@ pub fn play(
     size: usize,
     skills: [bots::skill::Skill; 2],
     seed: i32,
+    rules: modes::wasp::rules::WaspRules,
     most: u32,
     see: &mut dyn FnMut(&sim::world::World, &Wasp, &bots::runner::Runner),
 ) -> Played {
@@ -137,7 +142,7 @@ pub fn play(
     let map = sim::map::TileMap::from_lvl(MAP).expect("the built-in map");
     let mut world = sim::world::World::new(map);
     world.apply_cfg(&sim::cfg::Cfg::parse(SHIPS));
-    let mut game = Wasp::new(Default::default(), &world.map);
+    let mut game = Wasp::new(rules, &world.map);
     let mut crew = bots::runner::Runner::new(seed);
     let set = bots::set::builtin_sets()
         .into_iter()
@@ -145,7 +150,10 @@ pub fn play(
         .expect("the set");
     // Every other match Blue comes in first, so that neither gains by it.
     for team in [0, 1u16].map(|t| t ^ (seed & 1) as u16) {
-        let mine = set.bots.iter().filter(|b| b.freq == bots::set::Freq::Fixed(team));
+        let mine = set
+            .bots
+            .iter()
+            .filter(|b| b.freq == bots::set::Freq::Fixed(team));
         for b in mine.take(size) {
             let mut b = b.clone();
             b.skill = skills[team as usize];
@@ -193,10 +201,59 @@ pub fn play(
             began = t;
         }
         see(&world, &game, &crew);
-        if out.iter().any(|o| matches!(o, modes::turf::Out::MatchWon { .. })) {
+        if out
+            .iter()
+            .any(|o| matches!(o, modes::turf::Out::MatchWon { .. }))
+        {
             played.over = true;
             break;
         }
     }
     played
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bots::skill::Skill;
+
+    #[test]
+    fn bots_play_a_whole_round_by_themselves() {
+        let p = play(
+            5,
+            [Skill::Normal; 2],
+            7919,
+            Default::default(),
+            // Seats, countdown and four minutes.
+            27_000,
+            &mut |w, g, _| {
+                // Nobody has a pod or a dock who mayn't.
+                let v = g.view();
+                for id in v.freighter.iter().flat_map(|f| f.dock).flatten() {
+                    assert!(!w.players[id as usize].left);
+                }
+            },
+        );
+        assert!(!p.rounds.is_empty(), "no round ended");
+        let seen = |what: &str| p.log.iter().any(|l| l.1.contains(what));
+        for what in [
+            "station Claimed",
+            "station Upgraded",
+            "cargo Delivered",
+            "freighter Docked",
+            "Queen) died",
+        ] {
+            assert!(seen(what), "never: {what}");
+        }
+    }
+
+    #[test]
+    fn the_same_seed_plays_the_same_match() {
+        let play = || {
+            let see = &mut |_: &_, _: &_, _: &_| {};
+            let r = Default::default();
+            play(3, [Skill::Hard, Skill::Easy], 5, r, 4_000, see).log
+        };
+        assert_eq!(play(), play());
+    }
 }

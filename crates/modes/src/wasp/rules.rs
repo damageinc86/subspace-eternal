@@ -52,7 +52,7 @@ impl Default for WaspRules {
             team_size: 5,
             cargo: 48,
             cargo_returns: 0,
-            push_time: 75,
+            push_time: 45,
             dashes: 1,
             dash_pause: 0,
             dash_rest: 30,
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_bad_number_names_its_line() {
-        let t = mode_text("KW", &WaspRules::default()).replace("push time = 75", "push time = x");
+        let t = mode_text("KW", &WaspRules::default()).replace("push time = 45", "push time = x");
         let e = parse(&t).unwrap_err();
         assert!(
             e.starts_with("line ") && e.contains("push time must be a whole number from 1"),

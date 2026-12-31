@@ -1,6 +1,6 @@
 # Killer Wasp: try it alone
 
-This build is for you alone, in the Game mode builder. The other pilots come next (bots), then your friends (LAN and internet).
+This build is for you and the bots, in the Game mode builder. Your friends come next (LAN and internet).
 
 ## Start it
 
@@ -8,8 +8,9 @@ This build is for you alone, in the Game mode builder. The other pilots come nex
 2. **Engineering > Game mode builder**.
 3. Game modes: click **Killer Wasp**. Settings folders: **Built-in**, then **Killer Wasp**. Map folders: **Built-in**, then **killer-wasp**.
 4. The scan shows what it found on the map. Click **[ Yes ]** to fly it.
-5. Type `.startkw` and press Enter. The window with the roles opens: click one, for example a Worker of Orange.
-6. Guitar, sword clang, the window fades. You are in your hive, the doors are closed. After 10 seconds they open.
+5. In the window on the left, under **Bots**: click **Skill** for Easy, Normal or Hard, then **[ Add bots ]**. (Without bots you are alone, to try things.)
+6. Type `.startkw` and press Enter. The window with the roles opens: click one, for example a Worker of Orange.
+7. As soon as you have picked, the bots take the other places. If you want to be queen, click her place before a bot has it. Guitar, sword clang, the window fades. You are in your hive, the doors are closed. After 10 seconds they open.
 
 ## What to do in the round
 
@@ -28,7 +29,7 @@ This build is for you alone, in the Game mode builder. The other pilots come nex
 | Queen: **Ctrl** | The deadly dash, then 0.3 seconds of pause. If the dash kills somebody, there is no pause: she can dash again at once |
 | Worker with a pod: fly into the middle of your station | It shuts round you. Tap **left** or **right** at once for the power on that side (**Ctrl** settles it); its sign blazes, it opens, and you come out changed |
 
-Three ways to win a round: fill 12 bays, freighter over your line (about 75 seconds of pushing), or kill the enemy queen three times. Three rounds win.
+Three ways to win a round: fill 12 bays, freighter over your line (about 45 seconds of pushing), or kill the enemy queen three times. Three rounds win.
 
 ## Words that save time when you are alone
 

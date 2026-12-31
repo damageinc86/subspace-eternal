@@ -81,7 +81,7 @@ impl Captain {
         } else {
             1.0 + 3.0 * v.stock(f)
         };
-        let freighter = 1.3 + 6.0 * (v.way(f) - 0.5).max(0.0);
+        let freighter = 1.6 + 6.0 * (v.way(f) - 0.5).max(0.0);
         let fight = 1.0 + 0.8 * (3.0 - v.lives[e as usize] as f32).max(0.0);
         let all = cargo + freighter + fight;
         let dice = self.dice(1000) as f32 / 1000.0 * all;
@@ -121,11 +121,11 @@ impl Captain {
         // Within reach of a win, nothing else counts.
         if v.stock(f) >= 0.75 && !v.pods.is_empty() {
             self.plan = Plan::Cargo;
-        } else if v.way(f) >= 0.8 {
+        } else if v.way(f) >= 0.62 {
             self.plan = Plan::Freighter;
         }
         let theirs = v.docks[e as usize].who;
-        self.urgent = theirs.filter(|_| v.way(e) > 0.6 || v.docks[f as usize].who.is_some());
+        self.urgent = theirs.filter(|_| v.way(e) > 0.72 || v.docks[f as usize].who.is_some());
 
         let mates: Vec<u16> = world
             .players
@@ -159,7 +159,9 @@ impl Captain {
         let blocked = theirs.is_some();
         let near_enemy = |spot: Vector2f, far: f32| {
             world.players.iter().any(|p| {
-                p.frequency == e && flying(p) && v.role(p.id) != Role::Worker
+                p.frequency == e
+                    && flying(p)
+                    && v.role(p.id) != Role::Worker
                     && at(p).distance(spot) < far
             })
         };
@@ -176,26 +178,27 @@ impl Captain {
         } else {
             let safe = !near_enemy(dock.at, 12.0);
             match self.plan {
-                Plan::Freighter => safe || friend_at(dock.at, 12.0),
+                Plan::Freighter => safe || v.way(f) > 0.6 || friend_at(dock.at, 12.0),
                 Plan::Fight => safe || v.way(e) > 0.7,
-                Plan::Cargo => safe && v.way(f) > 0.6 || v.way(e) > 0.7 || v.pods.is_empty(),
+                Plan::Cargo => safe && v.way(f) > 0.52 || v.way(e) > 0.7 || v.pods.is_empty(),
             }
         };
         self.block = blocked && want;
         if dock.who.is_none() && want {
             // Who is on his way already goes on.
-            let best = free
-                .iter()
-                .copied()
-                .min_by(|&a, &b| {
-                    let far = |id: u16| {
-                        let on_it = self.job(id) == Some(Job::Dock);
-                        let bias = if on_it { -15.0 } else { 0.0 };
-                        let busy = if v.carrying(id) && !blocked { 15.0 } else { 0.0 };
-                        place(id).distance(dock.at) + bias + busy
+            let best = free.iter().copied().min_by(|&a, &b| {
+                let far = |id: u16| {
+                    let on_it = self.job(id) == Some(Job::Dock);
+                    let bias = if on_it { -15.0 } else { 0.0 };
+                    let busy = if v.carrying(id) && !blocked {
+                        15.0
+                    } else {
+                        0.0
                     };
-                    far(a).total_cmp(&far(b))
-                });
+                    place(id).distance(dock.at) + bias + busy
+                };
+                far(a).total_cmp(&far(b))
+            });
             if let Some(id) = best {
                 self.jobs.insert(id, Job::Dock);
                 free.retain(|&x| x != id);
@@ -255,9 +258,9 @@ impl Captain {
             }
             let Some((_, id, weapon)) = best else { break };
             // Speed or a shield first, now and then.
-            let extra = [Upgrade::Speed, Upgrade::Shield].into_iter().find(|&u| {
-                !has(id, u) && v.station_with(f, u, here(id)).is_some() && left > 6
-            });
+            let extra = [Upgrade::Speed, Upgrade::Shield]
+                .into_iter()
+                .find(|&u| !has(id, u) && v.station_with(f, u, here(id)).is_some() && left > 6);
             let job = match extra {
                 Some(u) if self.dice(100) < 30 => u,
                 _ => weapon,

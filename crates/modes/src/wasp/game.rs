@@ -175,12 +175,11 @@ fn even(homes: &mut [Vec<(i64, i64)>; 2], bases: &[scan::Tiles; 2], freighter: (
     let ends = |b: &scan::Tiles, of: fn(&(i64, i64)) -> i64| {
         b.iter().map(of).min().zip(b.iter().map(of).max())
     };
-    let (x, y): (fn(&(i64, i64)) -> i64, fn(&(i64, i64)) -> i64) = (|t| t.0, |t| t.1);
     let sums = |of| match (ends(&bases[0], of), ends(&bases[1], of)) {
         (Some(a), Some(b)) => (a.0 + b.1, b.0 - a.0),
         _ => (0, 0),
     };
-    let ((sx, dx), (sy, dy)) = (sums(x), sums(y));
+    let ((sx, dx), (sy, dy)) = (sums(|t| t.0), sums(|t| t.1));
     // Left to right, top to bottom, and both.
     for flip in [(true, false), (false, true), (true, true)] {
         let image = |t: &(i64, i64)| {
@@ -1354,7 +1353,10 @@ mod tests {
         let mut homes = [vec![(1, 1), (5, 1)], vec![(20, 1), (12, 1), (30, 1)]];
         let bases = [homes[0].clone(), homes[1].clone()];
         even(&mut homes, &bases, super::super::middle((9, 1)));
-        assert_eq!(homes, [vec![(5, 1), (1, 1)], vec![(12, 1), (20, 1), (30, 1)]]);
+        assert_eq!(
+            homes,
+            [vec![(5, 1), (1, 1)], vec![(12, 1), (20, 1), (30, 1)]]
+        );
     }
 
     #[test]

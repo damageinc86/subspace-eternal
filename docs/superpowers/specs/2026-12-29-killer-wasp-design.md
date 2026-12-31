@@ -150,7 +150,7 @@ line. A pod he carries stays with him. He can be shot there. The freighter isn't
 pass over it [call], so nobody can be crushed.
 
 **Pushing.** One docked worker moves it steadily: about 75 seconds from the middle to a finish line
-without interruption, about 55 with Speed, however long the track is.
+without interruption, about 55 with Speed (45 and 33 since section 20), however long the track is.
 
 **Letting go.** Ctrl undocks him backwards and fires nothing [owner]. He can't be caught
 by a dock again for 1 second.
@@ -394,3 +394,9 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - **Skill:** how soon they react, how well they aim, how often they get out of the way.
 - **Seats:** people pick; bots take what is left when the last person has picked. Only bots on both teams: the match starts by itself.
 - Measured with `crates/zones/examples/wasp_match.rs`, bots against bots. Aim (section 11): each win 15 to 60%, no round without an end.
+- **Measured** (248 rounds, Normal against Normal): fight 52%, cargo 27%, freighter 22%; Orange 115, Blue 133; half a minute to four minutes, no round without
+  an end. Easy against Hard: 9 rounds to 59.
+- **The push takes 45 seconds, not 75** [call]: at 75 the freighter won 4% of the rounds, at 55 8%, at 35 40%. `push time` in the mode's file.
+- **Found on the way:** the two hives' starting spots weren't matched; Orange's queen needed twice as long to her first station, and Blue won two rounds in three.
+  Now one hive's spots are the other's mirror image (or the same distance from the freighter), and the seat decides the spot.
+- Not yet: bots that throw their pods, catch throws, or do what a teammate types.

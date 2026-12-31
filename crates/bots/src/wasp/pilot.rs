@@ -188,8 +188,8 @@ impl Pilot {
     fn held(&mut self, world: &World, v: &View, c: &Captain, id: u16, keys: &mut Input) {
         // (A key counts when it goes down.)
         self.pressed = !self.pressed;
-        if let Some(i) = (0..v.stations.len())
-            .find(|&i| v.stations[i].1.is_some_and(|s| s.player == id))
+        if let Some(i) =
+            (0..v.stations.len()).find(|&i| v.stations[i].1.is_some_and(|s| s.player == id))
         {
             let inside = v.stations[i].1.unwrap();
             let want = match (c.job(id), self.goal) {
@@ -222,7 +222,7 @@ impl Pilot {
                     && at(p).distance(here) < far
             })
         };
-        let danger = near(false, 7.0) && !near(true, 9.0);
+        let danger = near(false, 6.0) && !near(true, 12.0);
         if self.pressed && danger && v.way(f) < 0.85 && c.plan != Plan::Freighter {
             keys.bullet = true;
         }
@@ -244,15 +244,15 @@ impl Pilot {
             Goal::None => true,
             Goal::Pod(p) => v.carrying(me.id) || !v.pods.contains(&p),
             Goal::Bay(i) => !v.carrying(me.id) || v.filled[me.frequency as usize][i],
-            Goal::Station(i, _) => {
-                !v.carrying(me.id) || v.stations[i].0 != Some(me.frequency)
-            }
+            Goal::Station(i, _) => !v.carrying(me.id) || v.stations[i].0 != Some(me.frequency),
             Goal::Dock => c.job(me.id) != Some(Job::Dock),
             Goal::Claim(i) => v.stations[i].0 == Some(me.frequency),
             Goal::Enemy(e) => !flying(&world.players[e as usize]),
             Goal::Guard(_) => false,
         };
-        let old = self.looked.is_none_or(|(t, _)| now.wrapping_sub(t) >= often);
+        let old = self
+            .looked
+            .is_none_or(|(t, _)| now.wrapping_sub(t) >= often);
         if !old && !(done && self.looked.is_some_and(|(t, _)| now.wrapping_sub(t) >= 4)) {
             return;
         }
@@ -407,10 +407,16 @@ impl Pilot {
                     continue;
                 }
                 let value = match (armed(i), weapons) {
+                    _ if last => 0.4,
                     (true, false) => 6.0,
+                    _ if c.plan == Plan::Freighter => 0.8,
                     _ => 2.2,
                 };
-                offer(value, self.flood.distance(v.ground.stations[i].0), Goal::Claim(i));
+                offer(
+                    value,
+                    self.flood.distance(v.ground.stations[i].0),
+                    Goal::Claim(i),
+                );
             }
         }
         for p in &world.players {
@@ -422,14 +428,15 @@ impl Pilot {
                 Role::Worker if v.carrying(p.id) => 1.6,
                 Role::Worker => 1.0,
                 Role::Warrior(_) => 1.4,
-                Role::Queen if c.plan == Plan::Fight => 2.2,
+                Role::Queen if c.plan == Plan::Fight => 1.6,
                 Role::Queen => 0.5,
             };
             if v.carrying(p.id) && v.stock(e) >= 0.6 {
                 value *= 1.6;
             }
+            // Who pushes is easy to hit, but there is time until it matters.
             if held {
-                value *= 2.0;
+                value *= if v.way(e) > 0.6 { 1.6 } else { 0.8 };
             }
             if c.urgent == Some(p.id) {
                 value *= 3.0;
@@ -450,11 +457,19 @@ impl Pilot {
             }
             // A queen has her lives to lose, a warrior only his weapon.
             if queen && v.role(p.id) != Role::Worker {
-                value *= if last { 0.15 } else { 0.5 };
+                value *= if last { 0.15 } else { 0.4 };
+            }
+            // With one life left she lets them come to her.
+            if last {
+                let hive = &v.ground.bays[f as usize];
+                let home = hive.iter().map(|b| b.distance(at(p))).fold(999.0, f32::min);
+                if home > 35.0 && c.urgent != Some(p.id) {
+                    value *= 0.1;
+                }
             }
             // Who guards the freighter doesn't chase anybody across the map.
             let dock = v.docks[f as usize];
-            if c.plan == Plan::Freighter && !queen && at(p).distance(dock.at) > 20.0 {
+            if c.plan == Plan::Freighter && at(p).distance(dock.at) > 20.0 {
                 value *= 0.3;
             }
             // Whom he is after already.
@@ -464,6 +479,11 @@ impl Pilot {
             offer(value, self.flood.distance(at(p)), Goal::Enemy(p.id));
         }
         match best.1 {
+            Goal::Enemy(_) | Goal::None if last && best.0 < 0.006 => {
+                // Home, by the bay in the middle.
+                let hive = &v.ground.bays[f as usize];
+                Goal::Guard(hive[hive.len() / 2])
+            }
             Goal::None => Goal::Guard(v.docks[f as usize].at),
             g => g,
         }
@@ -494,8 +514,7 @@ impl Pilot {
                 .rev()
                 .copied()
                 .find(|&p| {
-                    me.position.distance(p) < 14.0
-                        && free_line(world, me.position, p, radius + 2)
+                    me.position.distance(p) < 14.0 && free_line(world, me.position, p, radius + 2)
                 })
                 .or_else(|| {
                     let near = |a: &&Vector2f, b: &&Vector2f| {
@@ -581,7 +600,9 @@ impl Pilot {
                 // Only a team that plans to kill the queen looks for her.
                 let queen = v.role(p.id) == Role::Queen && self.plan != Plan::Fight;
                 let order = d * if chosen { 0.45 } else { 1.0 } * if queen { 2.0 } else { 1.0 };
-                (d < range * if queen && !chosen { 0.6 } else { 1.0 } && sees(world, me.position, at(p))).then_some((order, p))
+                (d < range * if queen && !chosen { 0.6 } else { 1.0 }
+                    && sees(world, me.position, at(p)))
+                .then_some((order, p))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, p)| p);
@@ -601,9 +622,7 @@ impl Pilot {
         let (there, moves) = (at(prey), speed_of(prey));
         let d = there.distance(me.position);
         let hull = world.ships[prey.kind.index()].radius_pixels() as f32 / 16.0;
-        let nose = orientation_to_heading(
-            world.players[me.id as usize].ship.direction() as u8,
-        );
+        let nose = orientation_to_heading(world.players[me.id as usize].ship.direction() as u8);
         // Who faces us with a shield can't be hit from here.
         let shielded = world.duty(prey.id).is_some_and(|s| {
             s.shield > 0
@@ -719,9 +738,11 @@ impl Pilot {
                     true,
                     3.5,
                 ),
-                Role::Warrior(Upgrade::Laser) => {
-                    (d.ready_in < 20 && far < 40.0 && ahead > 0.9 && aside < 3.0, true, 2.5)
-                }
+                Role::Warrior(Upgrade::Laser) => (
+                    d.ready_in < 20 && far < 40.0 && ahead > 0.9 && aside < 3.0,
+                    true,
+                    2.5,
+                ),
                 Role::Warrior(u) => {
                     let swings = d.strike.is_some() || d.ready_in < 25;
                     // How near he is in a moment.
@@ -784,8 +805,7 @@ impl Pilot {
         let mut best = (f32::MIN, me.heading);
         for k in 0..16 {
             let dir = rotate(v2(1.0, 0.0), k as f32 * std::f32::consts::TAU / 16.0);
-            let then =
-                me.position + (me.velocity * 0.45 + dir * me.max_speed * 0.55) * AHEAD;
+            let then = me.position + (me.velocity * 0.45 + dir * me.max_speed * 0.55) * AHEAD;
             let mut score = on.map_or(0.0, |w| w.dot(dir) * 1.2);
             // Turning round takes time.
             score += normalize(me.velocity).dot(dir) * 0.6;

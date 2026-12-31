@@ -481,7 +481,8 @@ impl ModeBuilder {
     pub fn follow_owner(&mut self, freq: u16) {
         let before = self.bots.specs();
         self.bots.set_owner(freq);
-        if self.bots.specs() != before {
+        // (A Killer Wasp match moves its bots itself.)
+        if self.bots.specs() != before && !self.bots.wasp {
             self.bots_changed();
         }
     }
@@ -513,6 +514,7 @@ impl ModeBuilder {
         self.unsaved = false;
         self.live_dirty = false;
         self.scan = None;
+        self.bots.for_mode(self.is_killer_wasp());
         self.wasp = None;
         self.scan_animation_started = None;
         self.preview_declined = false;

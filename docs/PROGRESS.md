@@ -2442,3 +2442,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Freighter: no jet flames any more, faint smoke from underneath; an engine roar with faint scrapes of steel while it is pushed ("great, use that for now").
 - Killer Wasp's sounds are as loud as the original's now, measured against the green's pickup (`scripts/loudness.py`).
 - Sword: "a tesla coil mixed with a lightsaber, but low-pitched", a slow electrical buzz, fainter than the rest, as long as the swoop. His mix is in the game (`sword`): the one with more coil at full volume, the one with more sabre at 10% under it.
+- **Step 2, bots: built** ("I'd like for you to still design the killer wasp bot set so that I can play against them locally first"). `crates/bots/src/wasp`, a Bots
+  section in the Game mode builder, set "Killer Wasp bots". `cargo run --release -p zones --example wasp_match -- 40` plays bots against bots and counts the wins.
+  Push time 75 -> 45 s and matched starting spots came out of that (section 20 of the design). Next: his notes from playing against them; then step 3 when he says so.

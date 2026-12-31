@@ -525,7 +525,10 @@ impl Game {
             }));
         self.bots
             .set_warzone(!member && matches!(self.mode_info.kind, modes::ModeKind::Warzone));
-        let wasp = self.mode.wasp().filter(|_| !member && !self.bots.ids().is_empty());
+        let wasp = self
+            .mode
+            .wasp()
+            .filter(|_| !member && !self.bots.ids().is_empty());
         let view = wasp.and_then(|w| {
             let before = self.bots.wasp().map(|l| &l.view);
             crate::wasp_bots::view(w, &self.world.map, before)

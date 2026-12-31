@@ -207,7 +207,7 @@ impl Behaviour {
         match self {
             Behaviour::PubFighter | Behaviour::WarzoneFlagging | Behaviour::KillerWasp => {
                 pub_fighter()
-            },
+            }
             Behaviour::Duelist => duelist(),
             Behaviour::Turret => turret(),
             Behaviour::BaseSpider => crate::basing::spider(),
