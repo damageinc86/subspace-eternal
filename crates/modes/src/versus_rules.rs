@@ -17,6 +17,9 @@ pub struct VersusRules {
     /// The teams start where the settings file's `[Spawn]` says, not where
     /// the map scan finds room.
     pub settings_spots: bool,
+    /// After a death pilots appear at their team's start spot, not where the
+    /// settings say.
+    pub back_to_start: bool,
     /// Pilots per team.
     pub size: u32,
     pub lives: u32,
@@ -55,6 +58,7 @@ impl Default for VersusRules {
             settings_folder: None,
             settings_file: None,
             settings_spots: false,
+            back_to_start: false,
             size: 4,
             lives: 3,
             time_limit: 1800,
@@ -122,7 +126,7 @@ const fn knob(
 
 use Unit::{Choice, Count, Seconds};
 
-pub const KNOBS: [Knob; 18] = [
+pub const KNOBS: [Knob; 19] = [
     knob(
         "pilots per team",
         "Pilots per team",
@@ -164,6 +168,13 @@ pub const KNOBS: [Knob; 18] = [
         "The map scan's spots, or the settings file's Team0 and Team1 under [Spawn].",
         (0, 1, 1),
         Choice("map scan", "settings"),
+    ),
+    knob(
+        "after a death",
+        "After a death",
+        "Pilots appear as the settings file says, or at their team's start spot again.",
+        (0, 1, 1),
+        Choice("settings", "start spot"),
     ),
     knob(
         "ready time",
@@ -292,6 +303,7 @@ impl VersusRules {
         match key {
             "bots" => u32::from(self.bots),
             "start spots" => u32::from(self.settings_spots),
+            "after a death" => u32::from(self.back_to_start),
             _ => copy.number(key).map_or(0, |n| *n),
         }
     }
@@ -301,6 +313,7 @@ impl VersusRules {
         match key {
             "bots" => self.bots = value != 0,
             "start spots" => self.settings_spots = value != 0,
+            "after a death" => self.back_to_start = value != 0,
             _ => {
                 if let Some(n) = self.number(key) {
                     *n = value;
@@ -497,6 +510,13 @@ mod tests {
         // Without a map it goes with any.
         let m = parse(&mode_text("Any", &VersusRules::default())).unwrap();
         assert_eq!(m.kind.built_for(), None);
+        assert_eq!(m.kind, ModeKind::TeamVersus(VersusRules::default()));
+    }
+
+    /// The mode that comes with the game has the usual rules.
+    #[test]
+    fn the_built_in_mode_is_the_usual_one() {
+        let m = parse(include_str!("../../../assets/modes/team-versus.mode")).unwrap();
         assert_eq!(m.kind, ModeKind::TeamVersus(VersusRules::default()));
     }
 

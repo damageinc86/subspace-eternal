@@ -31,6 +31,9 @@ pub enum From {
 pub struct Starts {
     pub pairs: Vec<Pair>,
     pub from: From,
+    /// Of 100 pilots who appear after a death as the settings say, so many
+    /// would be where they can't fly to the start spots from.
+    pub astray: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,7 +107,7 @@ impl Room {
 
     /// Everything a ship reaches from (x, y) by whole tiles, within `far`
     /// of it. `seen` keeps what was found.
-    fn flood(&self, from: (i64, i64), far: i64, seen: &mut Vec<u32>, mark: u32) -> Vec<(i64, i64)> {
+    fn flood(&self, from: (i64, i64), far: i64, seen: &mut [u32], mark: u32) -> Vec<(i64, i64)> {
         let mut all = vec![from];
         seen[at(from.0, from.1)] = mark;
         let mut i = 0;
@@ -198,19 +201,40 @@ pub fn find(
     settings_first: bool,
 ) -> Result<Starts, String> {
     let room = Room::new(map, ship_pixels);
-    if let Some(done) = marked(map, &room) {
+    let mut found = look(map, arena, &room, settings_first)?;
+    let mut seen = vec![0; N * N];
+    let s = found.pairs[0].spots[0];
+    room.flood((s.x, s.y), N as i64, &mut seen, 1);
+    found.astray = (0..100)
+        .filter(|&i| {
+            let freq = (i % 2) as u16;
+            let (x, y) = sim::spawn::spawn_tile(arena, map, ship_pixels, freq, 8, i * 7919 + 1);
+            !(0..1024).contains(&x) || !(0..1024).contains(&y) || seen[at(x, y)] == 0
+        })
+        .count() as u32;
+    Ok(found)
+}
+
+fn look(
+    map: &TileMap,
+    arena: &ArenaSettings,
+    room: &Room,
+    settings_first: bool,
+) -> Result<Starts, String> {
+    if let Some(done) = marked(map, room) {
         return done;
     }
-    let by_settings = || of_settings(arena, &room);
+    let by_settings = || of_settings(arena, room);
     if settings_first {
         return by_settings().unwrap_or_else(|| {
             Err("the settings file has no Team0 and Team1 under [Spawn]".into())
         });
     }
-    match scan(&room, middle(arena)) {
+    match scan(room, middle(arena)) {
         Some(pairs) => Ok(Starts {
             pairs,
             from: From::Scan,
+            astray: 0,
         }),
         None => by_settings().unwrap_or_else(|| {
             Err("the map has no two open areas far enough apart that ships can fly between".into())
@@ -260,6 +284,7 @@ fn marked(map: &TileMap, room: &Room) -> Option<Result<Starts, String>> {
     Some(Ok(Starts {
         pairs: numbered(room, pairs),
         from: From::Regions,
+        astray: 0,
     }))
 }
 
@@ -281,6 +306,7 @@ fn of_settings(arena: &ArenaSettings, room: &Room) -> Option<Result<Starts, Stri
     Some(Ok(Starts {
         pairs: numbered(room, vec![spots]),
         from: From::Settings,
+        astray: 0,
     }))
 }
 
@@ -416,6 +442,9 @@ mod tests {
         let [a, b] = s.pairs[0].spots;
         assert_eq!((a.x, a.y), (411, 431), "ten tiles off the walls");
         assert_eq!((b.x, b.y), (629, 589));
+        assert_eq!(s.astray, 0, "ships appear in the middle");
+        let wide = ArenaSettings::from_cfg(&Cfg::parse("[Misc]\nWarpRadiusLimit=1024\n"));
+        assert!(find(&m, &wide, 14, false).unwrap().astray > 5);
         for p in s.pairs.iter().flat_map(|p| p.spots) {
             assert!(p.radius >= 8, "{p:?}");
             assert!((400..640).contains(&p.x) && (420..600).contains(&p.y));

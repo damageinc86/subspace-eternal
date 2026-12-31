@@ -568,7 +568,8 @@ impl Game {
             if let Some(id) = self.mode.wasp().and_then(|w| w.too_many(&self.world)) {
                 self.bots.make_room(&mut self.world, id);
             }
-            if let Some(v) = self.mode.versus() {
+            if let Some(v) = self.mode.versus_mut() {
+                v.alone = self.world.role == sim::remote::Role::Alone;
                 self.versus_bots.before(&mut self.bots, v);
             }
             self.bots.manage(&mut self.world, people);

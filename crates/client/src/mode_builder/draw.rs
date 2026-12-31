@@ -51,6 +51,12 @@ pub enum Click {
     BotRole(usize),
     AddBots,
     RemoveBots,
+    /// Team versus: a start spot to look at (pair, side); a rule down or up;
+    /// what it does; the rules of a saved mode.
+    Spot(usize, usize),
+    Rule(usize, bool),
+    RuleHelp(usize),
+    RulesFrom,
 }
 
 /// What the window asks of the screen.
@@ -402,7 +408,7 @@ fn layout_at(
         && progress.is_none()
         && !b.preview_declined
         && !b.leaving
-        && !(b.is_killer_wasp() && b.not_ready().is_some())
+        && !((b.is_killer_wasp() || b.is_team_versus()) && b.not_ready().is_some())
     {
         b.chosen().map(|map| {
             wrap_text(
@@ -557,6 +563,8 @@ fn layout_at(
                 "Scanning Base Duel regions..."
             } else if b.is_killer_wasp() {
                 "Scanning map regions for Killer Wasp..."
+            } else if b.is_team_versus() {
+                "Looking for places where the teams can start..."
             } else {
                 "Scanning game mode..."
             }
@@ -591,6 +599,11 @@ fn layout_at(
         let mut rows: Vec<(String, TextColour)> = Vec::new();
         if let Some(w) = &b.wasp {
             rows.extend(wasp_rows(w));
+        } else if b.is_team_versus() {
+            // (While flying they are listed to click on.)
+            if b.choosing || b.not_ready().is_some() {
+                rows.extend(super::versus::rows(b));
+            }
         } else if !b.is_base_duel() {
             rows.push(("Game mode loaded.".into(), TextColour::White));
         } else if scan.bases.is_empty() {
@@ -712,6 +725,10 @@ fn layout_at(
         } else {
             if bots_section(b) {
                 bot_list = bot_lines(b, &mut out, &mut y);
+            }
+            if b.is_team_versus() && b.not_ready().is_none() {
+                let end = ui_height - status_height;
+                bot_list = super::versus::lines(b, &mut out, X + PAD, &mut y, end, 38);
             }
             let mut back_x = X + PAD;
             {
@@ -1294,6 +1311,9 @@ fn wheel_at(b: &mut ModeBuilder, layout: &Layout, (mx, my): (f32, f32), rows: i3
         && (bx..bx + W).contains(&mx)
         && (btop..btop + bshown as f32 * BitmapFont::H).contains(&my)
     {
+        if b.is_team_versus() {
+            return super::versus::wheel(b, bshown, rows);
+        }
         let max = b.bots.rows.len().saturating_sub(bshown);
         let s = &mut b.bots.scroll;
         *s = (*s).min(max).saturating_add_signed(rows as isize).min(max);
@@ -1480,6 +1500,10 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         }
         Click::AddBots => b.add_bots(),
         Click::RemoveBots => b.remove_bots(),
+        Click::Spot(pair, side) => b.look_at_spot(pair, side),
+        Click::Rule(i, up) => b.step_rule(i, up),
+        Click::RuleHelp(i) => super::versus::help(b, i),
+        Click::RulesFrom => b.next_saved_rules(),
     }
     Outcome::Stay
 }
@@ -1866,6 +1890,36 @@ mod tests {
         assert_ne!(b.bots.rows[0].ship, ship);
         click(&mut b, Click::BotTeam(0));
         assert_eq!(b.bots.rows[0].team, 1);
+    }
+
+    /// Team versus: every rule can be reached with the wheel, and the window
+    /// stays on the screen.
+    #[test]
+    fn team_versus_rules_scroll() {
+        let mut b = builder();
+        b.choose_mode(2);
+        let i = b.folders.iter().position(|f| f.name == "Built-in").unwrap();
+        let m = b.folders[i].maps.iter().position(|m| m.name == "svs");
+        b.choose_map(i, m.unwrap());
+        assert_eq!(b.not_ready(), None, "{:?}", b.versus.starts);
+        b.choosing = false;
+        for height in [430.0, 760.0, 1000.0] {
+            b.versus.scroll = 0;
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..20 {
+                let l = layout(&b, 1000.0, height);
+                assert!(l.bottom <= height, "{} of {height}", l.bottom);
+                for Line(.., c) in &l.lines {
+                    if let Some(Click::Rule(i, true)) = c {
+                        seen.insert(*i);
+                    }
+                }
+                let (x, top, shown) = l.bot_list;
+                assert!(shown >= 4);
+                wheel_at(&mut b, &l, (x + 1.0, top + 1.0), 1);
+            }
+            assert_eq!(seen.len(), modes::versus_rules::KNOBS.len());
+        }
     }
 
     #[test]

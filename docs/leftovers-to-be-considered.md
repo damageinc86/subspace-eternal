@@ -389,12 +389,16 @@ that it still happens before fixing it.
 
 - **L60. The league version and captains picking teams** (idea K5): rosters, `?allowsub`, burned items. Left out by agreement.
 - **L61. Team versus bots and their rockets**: they seldom use them, so most are lost with the ship.
-- **L62. The arena builder doesn't check the start spots** a Team versus map needs; `?next` says what is missing.
-- **L63. Several Team versus matches at once** (approved design, part 5): copies of the arena and one queue for all. Now each arena has one match; more arenas with the
-  mode in a zone give more matches, each with its own queue.
-- **L64. Team versus numbers in the Game mode editor** (part 6): lives, times, pilots per team and so on are changed in the mode's file with Notepad.
+- **L65. The records window lists the copies of a Team versus arena one by one** ("versus", "versus2", ...). `?stats` and ratings count them
+  as one already. Joining them in the window means joining results signed by different arenas; ask him whether he misses it.
+- **L66. A Team versus map's normal start positions** (after a death) may lie outside its walls with a settings file that isn't the map's.
+  The Game mode builder says so and offers "After a death: start spot". Changing the settings file by itself was not asked for.
+- **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled
+
+- **L62, L63, L64. Team versus: start spots, several matches at once, its rules in a window** (owner, 2026-12-31): built the same day.
+  Sections 11 to 13 of its design.
 
 - **L55. Killer Wasp's own numbers in the records and `?stats`**: built 2026-12-31, all 78 (design, section 24).
 

@@ -108,6 +108,9 @@ struct Leaving {
     done: bool,
 }
 
+/// Somebody at the door, his hello, his key, and since when he waits.
+type Waiting = (Box<dyn Link>, Vec<u8>, Id, u32);
+
 #[derive(Clone, Debug)]
 pub struct Config {
     /// A built-in zone's key ("svs"), or the crate's file name.
@@ -212,7 +215,7 @@ pub struct Room {
     /// Connected, but hasn't said hello yet, and since when.
     knocking: Vec<(Box<dyn Link>, u32)>,
     /// Those whose broken connection is let go in another arena first.
-    back: Vec<(Box<dyn Link>, Vec<u8>, Id, u32)>,
+    back: Vec<Waiting>,
     players: Vec<Player>,
     /// How many are in each arena, as everybody here was told.
     counts: Vec<u16>,

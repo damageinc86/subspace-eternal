@@ -532,6 +532,7 @@ mod tests {
                 "SVS (built in)",
                 "Trench Wars (built in)",
                 "Killer Wasp (built in)",
+                "Team versus (built in)",
                 "Copy of a"
             ]
         );
@@ -562,7 +563,7 @@ mod tests {
         let d = scratch("copy");
         let mut p = Picker::new(&d);
         p.click(2);
-        p.click(3); // Copy of a
+        p.click(4); // Copy of a
         for c in "c".chars() {
             p.type_char(c);
         }

@@ -954,3 +954,42 @@ fn bots_fill_only_one_match_and_sub_leads_there() {
     c.run(1000);
     assert!(c.all[0].v.seat_of(1).is_some() && c.all[0].waits(1).is_none());
 }
+
+#[test]
+fn after_a_death_at_the_start_spot_if_the_mode_says_so() {
+    for back in [false, true] {
+        let r = VersusRules {
+            back_to_start: back,
+            ..people_only()
+        };
+        let mut a = Arena::begin(&[0, 1], 2, r);
+        let start = a.v.starts[a.v.seat_of(1).unwrap()];
+        a.w.warp_to_tile(1, 512, 512, false);
+        a.kill(1, 0);
+        for _ in 0..1000 {
+            a.tick(&[]);
+            if alive(&a.w, 1) {
+                break;
+            }
+        }
+        a.tick(&[]);
+        let p = &a.w.players[1].ship;
+        let at = (p.x / sim::UNITS_PER_TILE, p.y / sim::UNITS_PER_TILE);
+        assert_eq!(at == start, back, "{at:?} {start:?}");
+    }
+}
+
+#[test]
+fn new_rules_count_from_the_next_match() {
+    let mut a = Arena::begin(&[0, 1], 2, people_only());
+    a.v.set_rules(VersusRules {
+        lives: 9,
+        ..people_only()
+    });
+    a.run(5);
+    assert_eq!(a.v.rules.lives, people_only().lives);
+    a.wipe(a.seat(1).team, 0);
+    a.run(RESULT_TIME + 10);
+    assert!(!a.v.on());
+    assert_eq!(a.v.rules.lives, 9);
+}

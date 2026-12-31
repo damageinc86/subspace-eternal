@@ -10,6 +10,7 @@
 //! 250 shot /tmp/a.png       save the picture
 //! 260 stats 1              open the stats window on its second tab ('1 3': on that page of it;
 //!                            '1 0 1 Ann': all about her of team 1)
+//! 270 arena 1              go to that arena of the zone
 //! 300 quit
 //! ```
 
@@ -29,6 +30,7 @@ pub struct Asked {
     pub shot: Option<String>,
     pub quit: bool,
     pub say: Vec<String>,
+    pub arena: Option<usize>,
     /// Open the stats window on this tab, and page; all about whom.
     pub stats: Option<(usize, usize, Option<String>)>,
 }
@@ -65,6 +67,7 @@ impl Script {
             let (verb, rest) = line.split_once(' ').unwrap_or((&line, ""));
             match verb {
                 "say" => asked.say.push(rest.to_owned()),
+                "arena" => asked.arena = rest.parse().ok(),
                 "at" => {
                     let n: Vec<i64> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
                     if let [x, y, d] = n[..] {

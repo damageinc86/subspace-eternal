@@ -3311,7 +3311,7 @@ How it is built (2026-12-30):
   set's bots are not rationed: `king_bots_timing` in `zones::game` measures both.
 - In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
 - [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
-- Network version 21; 22 since Killer Wasp was put on top of it (2026-12-30); 23 with Team versus over a network and the modes' many numbers (2026-12-31).
+- Network version 21; 22 since Killer Wasp was put on top of it (2026-12-30); 23 with Team versus over a network and the modes' many numbers (2026-12-31); 24 with several Team versus matches at once (2026-12-31).
 
 ## Team versus (owner, 2026-12-30; branch `kill-game-K4-Team-versus`)
 
@@ -3323,8 +3323,9 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
 - **A match is made of seats** (`modes::versus`). A seat holds the lives, the ship and what is left of its items; pilots
   and bots come and go. The mode only says which seats want a bot. `zones::versus_bots` moves the line-up's bots.
 - Bots have their own set "Team versus" and behaviour "Versus fighter"; the SVS bots are unchanged.
-- Any map works that has a start spot for each team: regions `tv0_1`, `tv0_2`... and `tv1_1`..., or `Team0` and `Team1`
-  under `[Spawn]`. `?next` says what is missing.
+- Any map works (owner, 2026-12-31): a scan finds start spots in opposite corners and sides, each with a radius that fits. Regions `tv0_1` and `tv1_1`, ... in the
+  map come first. The Game mode builder pairs the mode with a map and a settings file as for Base Duel, with all its rules to click on.
+- **Several matches at once from one queue** (owner, 2026-12-31): a zone holds copies of the arena; pilots are brought to theirs. Sections 11 to 13 of the design.
 - **Greens of killed ships** follow `[DPrizeWeight]` where `Prize:UseDeathPrizeWeights` is 1 (as ASSS), and **energy
   beside ships** follows `Misc:SeeEnergy` and `SpecSeeEnergy`. Both are off where a settings file doesn't name them.
 - Gigamon's server is GPLv2 without "or later", which our licence can't take in: read for facts only, nothing copied.

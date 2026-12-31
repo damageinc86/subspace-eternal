@@ -2550,3 +2550,13 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Not built, from Team versus' design: several matches at once (L63), its numbers in the Game mode editor (L64).
 - Not tried: two separate computers, and a Killer Wasp or Team versus match over the real internet. That is his test.
 - Next: his test; the squash-merge into `main` is his.
+
+## 2026-12-31 — Team versus: several matches at once, any map, rules to click on (owner)
+
+- His words: "let's get several team versus matches at once from one queue", "this game mode will need to be able to be paired with a user's map", and start spots that a scan finds
+  "in an appropriate coordinate and radius automatically". Built: design sections 11 to 13; leftovers L62 to L64 settled, L65 to L67 new.
+- `?return` before the match begins: he remembered it so; now it is so.
+- Tests: copies in `versus_tests.rs`, `two_versus_matches_from_one_queue` (real connections: two matches, a broken connection, back to the seat in the other arena),
+  `team_versus_is_paired_with_a_map` (builder, flying, saving). Scan tried on 16 maps of the reference folder.
+- **Network version 24**: everybody needs this build, directories and Zone Hosts too.
+- Not tried: two separate computers, and the real internet. Next: his test; the squash-merge into `main` is his.

@@ -217,6 +217,7 @@ pub(crate) fn load_sets(conf: &Path) -> Vec<SetRef> {
             ("SVS", "svs.conf"),
             ("Trench Wars", "trench.conf"),
             ("Killer Wasp", "killer-wasp.conf"),
+            ("Team versus", "versus.conf"),
         ])
         .map(|((_, text), (name, file_name))| SetRef {
             name: name.to_owned(),
@@ -2140,7 +2141,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let conf = d.join("conf");
         std::fs::create_dir_all(&conf).unwrap();
-        let [(_, svs), (_, trench), _] = sets::templates();
+        let [(_, svs), (_, trench), ..] = sets::templates();
         sets::create(&conf, "pub", svs).unwrap();
         sets::create(&conf, "tw", trench).unwrap();
         std::fs::write(conf.join("tw").join("tw-vie.conf"), svs).unwrap();
@@ -2233,6 +2234,10 @@ mod tests {
                 (
                     "Killer Wasp".to_owned(),
                     "MaxFlags is 0, needs 1 or more (+1 more)".to_owned()
+                ),
+                (
+                    "Team versus".to_owned(),
+                    "MaxFlags is 0, needs 1 or more".to_owned()
                 )
             ]
         );

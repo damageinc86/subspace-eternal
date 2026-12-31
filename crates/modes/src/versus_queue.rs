@@ -101,7 +101,10 @@ impl Versus {
             }
         } else if self.rules.bots && h.queue.len() < need {
             let wait = self.wait_for_bots(&h).div_ceil(100);
-            text += &format!(" Bots take the empty seats in {wait} s.");
+            text += &match wait {
+                0 => " Bots take the empty seats.".to_owned(),
+                s => format!(" Bots take the empty seats in {s} s."),
+            };
         }
         out.push(tell(id, text));
     }
@@ -285,6 +288,9 @@ impl Versus {
 
     /// Ticks until bots fill up a match.
     fn wait_for_bots(&self, h: &Inner) -> u32 {
+        if self.alone {
+            return 0;
+        }
         let waited = (h.queue.first_since()).map_or(0, |s| h.now.wrapping_sub(s));
         (self.rules.bots_after * 100).saturating_sub(waited)
     }
@@ -425,9 +431,18 @@ impl Versus {
             return;
         };
         let was = std::mem::replace(&mut s.free, free && s.call.is_none());
-        if !self.now.is_multiple_of(10) && was == s.free {
-            return;
+        if was != s.free || self.now.is_multiple_of(10) {
+            drop(h);
+            self.publish_now();
         }
+    }
+
+    pub(super) fn publish_now(&mut self) {
+        let hall = self.hall.clone();
+        let mut h = hall.lock();
+        let Some(s) = h.arenas.get_mut(self.arena) else {
+            return;
+        };
         let live = |s: &&Seat| self.phase != Phase::Free && !s.out_of_lives();
         let live: Vec<&Seat> = self.seats.iter().filter(live).collect();
         let over = matches!(self.phase, Phase::Over(_));
@@ -655,7 +670,7 @@ impl Versus {
         }
         match self.on() {
             true => Vec::new(), // (Told when he is benched.)
-            false => vec![tell(id, WELCOME)],
+            false => vec![tell(id, self.welcome())],
         }
     }
 

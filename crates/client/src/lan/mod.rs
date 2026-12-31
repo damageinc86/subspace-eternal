@@ -2089,7 +2089,9 @@ mod tests {
         for (key, name) in BUILT_IN {
             let z = Zone::built_in(key).unwrap();
             assert_eq!((z.key.as_str(), z.name()), (key, name));
-            assert!(z.host(0).is_ok() && z.arenas().len() == 1);
+            // (Team versus: three matches at once.)
+            let arenas = if key == "versus" { 3 } else { 1 };
+            assert!(z.host(0).is_ok() && z.arenas().len() == arenas, "{key}");
         }
         assert!(Zone::built_in("nowhere").is_err());
     }
@@ -2509,7 +2511,10 @@ mod tests {
         let w = wait(|| l.poll_joining().map(Result::unwrap));
         g = l.enter(w, ship).unwrap();
         assert_eq!(at(&g), 0);
-        turn(&mut l, &mut g);
+        for _ in 0..20 {
+            turn(&mut l, &mut g);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(g.mode_command("?return"));
         wait(|| {
             for (l, g) in &mut all {

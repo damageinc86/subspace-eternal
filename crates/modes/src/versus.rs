@@ -241,6 +241,10 @@ pub struct Versus {
     /// share; which of them this is.
     hall: Hall,
     arena: usize,
+    /// Rules changed while a match is on: they count from the next one.
+    changed: Option<VersusRules>,
+    /// Nobody else can come: bots needn't wait for people.
+    pub alone: bool,
     /// Who is on his way to a match here.
     coming: Option<queue::Coming>,
     seats: Vec<Seat>,
@@ -295,6 +299,7 @@ fn has(name: &str) -> &'static str {
 
 const WELCOME: &str =
     "Type ?next to wait for a match. Bots take empty seats. More: [Game mode details].";
+const WELCOME_PEOPLE: &str = "Type ?next to wait for a match. More: [Game mode details].";
 /// What a command to another computer begins with; and the wish for a ship.
 const TOLD: &str = ".tv ";
 const SHIP: &str = "?ship ";
@@ -326,6 +331,8 @@ impl Versus {
             now: 0,
             hall: Hall::new(&[(0, String::new())]),
             arena: 0,
+            changed: None,
+            alone: false,
             coming: None,
             seats: Vec::new(),
             score: [0, 0],
@@ -357,6 +364,22 @@ impl Versus {
     pub fn is_command(text: &str) -> bool {
         let word = text.split_whitespace().next().unwrap_or_default();
         COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(word))
+    }
+
+    /// Play by these rules: from now on, or from the next match if one is on.
+    pub fn set_rules(&mut self, rules: VersusRules) {
+        if self.on() {
+            self.changed = Some(rules);
+        } else {
+            (self.rules, self.changed) = (rules, None);
+        }
+    }
+
+    fn welcome(&self) -> &'static str {
+        match self.rules.bots {
+            true => WELCOME,
+            false => WELCOME_PEOPLE,
+        }
     }
 
     /// Where the teams may start here. (The map is looked at once.)
@@ -881,10 +904,13 @@ impl Versus {
         self.stats.fresh.clear();
         self.now = self.now.wrapping_add(1);
         if self.now == 1 {
-            out.push(all(WELCOME.into()));
+            out.push(all(self.welcome().into()));
         }
         if self.on() {
             self.newcomers(world, &mut out);
+        }
+        if self.changed.is_some() && !self.on() {
+            self.rules = self.changed.take().unwrap_or_default();
         }
         self.errands(world, name, &mut out);
         self.make_matches(world, &mut out);
@@ -1044,6 +1070,7 @@ impl Versus {
         self.stats.stands(id, false);
         self.stats.settle();
         self.stats.fresh.retain(|f| f.0 != id);
+        self.publish_now();
         out
     }
 
@@ -1239,6 +1266,7 @@ impl Versus {
                 s.sat = false;
                 s.change_until = now + self.rules.change_time * 100;
                 s.changes = 0;
+                s.place |= self.rules.back_to_start;
                 if let Some(k) = s.wish.take().filter(|k| *k != s.ship) {
                     s.ship = k;
                     world.change_ship(id, k);

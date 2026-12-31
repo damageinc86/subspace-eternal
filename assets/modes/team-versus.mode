@@ -24,15 +24,18 @@ ship changes = 2
 ; Whether bots take empty seats, and how long the first one waits for people.
 bots = yes
 bots after = 20
+; Online: so many matches at the same time, from one queue.
+matches at once = 3
 
 [Details]
 Playing: type ?next to wait for a match. With fewer than eight people, bots take the empty seats after 20 seconds. Turn or fire to show that you are ready.
+Several at once: online, up to 3 matches are played at the same time from one queue. You are brought to yours by itself.
 Winning: every pilot has 3 lives. The last team with a pilot left wins. After 30 minutes a team 2 points ahead wins, else there are 5 minutes of overtime.
 Points: a kill is a point for your team. Killing a teammate, or yourself, is a point for the others.
 Items: every life starts with the same few items. What you don't use is gone when you die. Half of the greens killed ships leave hold an item.
 Ships: you can change ship for 60 seconds after a death, twice at most. ?sc and a ship's number chooses the one for your next life.
 Attaching: select a teammate in the player list and press F7 to be with him at once, with a third of your energy. It takes full energy, and a ship carries one. Say "attach" on team chat and your bots come to you, one after the other.
-Leaving: you have 30 seconds to come back with ?return. Then a bot takes your seat, and you can still take it back. After the third time you can't.
+Leaving: you have 30 seconds to come back with ?return, before the match begins too. Then a bot takes your seat, and you can still take it back. After the third time you can't.
 Substitutes: ?requestsub asks for somebody to take your seat. ?sub takes a free seat, or a bot's, with its ship, its lives and what is left of its items, as soon as that ship has full energy.
 Groups: ?group invite NAME asks somebody into your group, ?group accept NAME says yes. A group as big as a team plays on one team; its leader types ?next.
 Rating: everybody begins at 1500. Only a person who kills a person moves it, never bots, nor who wins the match. ?rating tells yours, ?rating NAME another pilot's.

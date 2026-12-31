@@ -1771,7 +1771,7 @@ async fn main() {
                                         if let Some((f, m)) = map.split_once('/') {
                                             // Base Duel: nothing is chosen on
                                             // opening.
-                                            b.choose_mode(0);
+                                            b.choose_mode(if sn == "Team versus" { 2 } else { 0 });
                                             let fi = b.folders.iter().position(|x| x.name == f);
                                             let mi = fi.and_then(|fi| {
                                                 b.folders[fi].maps.iter().position(|x| x.name == m)
@@ -1782,6 +1782,7 @@ async fn main() {
                                                 if b.scan
                                                     .as_ref()
                                                     .is_some_and(|s| s.bases.is_empty())
+                                                    && sn != "Team versus"
                                                 {
                                                     b.choose_mode(1);
                                                 }
@@ -2102,6 +2103,25 @@ async fn main() {
                     }
                 ));
                 mode_builder::apply_bot_request(request, &mut game.bots, &mut game.world, game.me);
+            }
+            // Team versus: changed rules count at once (a match that is on
+            // goes on by its own), and a start spot can be looked at.
+            if let (false, Some(v)) = (b.choosing, game.mode.versus_mut()) {
+                if let Some(r) = b.versus.take_rules() {
+                    v.set_rules(r);
+                }
+                if let Some((x, y)) = b.versus.take_look() {
+                    if v.on() {
+                        chat.add(
+                            chat::Kind::Arena,
+                            "",
+                            "A match is on: look at the start spots after it.",
+                        );
+                    } else {
+                        let me = game.me;
+                        game.world.warp_to_tile(me, x, y, false);
+                    }
+                }
             }
             // Graphics saved into a pack: zone crates holding it are read
             // again, so they show the new graphics at once.
@@ -3101,6 +3121,9 @@ async fn main() {
             let asked = s.run(&mut game);
             if let Some((tab, page, who)) = asked.stats {
                 stats_window.show(tab, page, who);
+            }
+            if let Some(i) = asked.arena {
+                screen = Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None);
             }
             for line in asked.say {
                 if wasp::is_join(&line) {
