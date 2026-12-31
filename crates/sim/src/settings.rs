@@ -442,6 +442,11 @@ pub struct ArenaSettings {
     pub reward_include_safe: bool,
     /// Points for a kill.
     pub kill_points: KillPoints,
+    /// `Misc:SeeEnergy` and `Misc:SpecSeeEnergy`: whose energy is shown
+    /// beside their ships to those who fly, and to spectators (owner,
+    /// 2026-12-30: only where a file says so).
+    pub see_energy: SeeEnergy,
+    pub spec_see_energy: SeeEnergy,
     /// `Kill:BountyIncreaseForKill`: what a kill adds to the killer's
     /// bounty.
     pub bounty_increase_for_kill: i16,
@@ -670,6 +675,10 @@ pub struct ArenaWeapons {
     pub count_bricks_as_walls: bool,
     /// `[PrizeWeight]` in prize order (Recharge = `QuickCharge` ... Portal).
     pub prize_weights: [u8; 28],
+    /// `[DPrizeWeight]`, for the greens killed ships leave, where
+    /// `Prize:UseDeathPrizeWeights` is on (Gigamon's server; owner,
+    /// 2026-12-30): the weight of no green at all, then the prizes'.
+    pub death_prize_weights: Option<(u8, [u8; 28])>,
     /// Greens on the map (`[Prize]`): how many per player (1000 = one),
     /// ticks between spawn rounds, spots tried per round, the spawn square
     /// (`MinimumVirtual` + `UpgradeVirtual` per player, in tiles) and how
@@ -686,6 +695,32 @@ pub struct ArenaWeapons {
     /// (a fixed prize for killing a teammate, ASSS `game.c`).
     pub use_teamkill_prize: bool,
     pub teamkill_prize: i16,
+}
+
+/// Whose energy one sees (ASSS `game.c`, `SEE_ENERGY_MAP`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeeEnergy {
+    #[default]
+    Nobody,
+    Everybody,
+    Team,
+    /// Only the one a spectator watches.
+    Watched,
+}
+
+impl SeeEnergy {
+    /// ASSS's names (`SEE_TEAM`; `$SEE_TEAM` in its files), Gigamon's
+    /// (`Team`), or ASSS's numbers. Anything else: nobody's.
+    pub fn parse(v: Option<&str>) -> SeeEnergy {
+        let v = v.unwrap_or_default().trim().trim_start_matches('$');
+        let v = v.to_ascii_lowercase();
+        match v.strip_prefix("see_").unwrap_or(&v) {
+            "all" | "1" => SeeEnergy::Everybody,
+            "team" | "2" => SeeEnergy::Team,
+            "spec" | "3" => SeeEnergy::Watched,
+            _ => SeeEnergy::Nobody,
+        }
+    }
 }
 
 /// `[PrizeWeight]` key names, in prize-id order (id = index + 1).
@@ -766,6 +801,11 @@ impl ArenaWeapons {
             brick_mode: BrickMode::parse(cfg.get("Brick", "BrickMode")),
             count_bricks_as_walls: cfg.number("Brick", "CountBricksAsWalls").unwrap_or(1) != 0,
             prize_weights: PRIZE_WEIGHT_KEYS.map(|k| byte("PrizeWeight", k)),
+            death_prize_weights: (cfg.number("Prize", "UseDeathPrizeWeights").unwrap_or(0) != 0)
+                .then(|| {
+                    let weights = PRIZE_WEIGHT_KEYS.map(|k| byte("DPrizeWeight", k));
+                    (byte("DPrizeWeight", "NullPrize"), weights)
+                }),
             prize_factor: i("Prize", "PrizeFactor"),
             prize_delay: i("Prize", "PrizeDelay"),
             prize_hide_count: byte("Prize", "PrizeHideCount"),
@@ -835,6 +875,8 @@ impl ArenaSettings {
             reward_points: cfg.number("Periodic", "RewardPoints").unwrap_or(100) as i32,
             reward_include_safe: cfg.number("Periodic", "IncludeSafeZones").unwrap_or(0) != 0,
             kill_points: KillPoints::from_cfg(cfg),
+            see_energy: SeeEnergy::parse(cfg.get("Misc", "SeeEnergy")),
+            spec_see_energy: SeeEnergy::parse(cfg.get("Misc", "SpecSeeEnergy")),
             bounty_increase_for_kill: cfg.i16("Kill", "BountyIncreaseForKill"),
             spectator_frequency: cfg
                 .number("Team", "SpectatorFrequency")
@@ -876,6 +918,19 @@ impl Default for ArenaSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whose_energy_is_seen() {
+        let read = |t: &str| ArenaSettings::from_cfg(&Cfg::parse(t));
+        let a = read("[Misc]\nBounceFactor=22\n");
+        assert_eq!((a.see_energy, a.spec_see_energy), Default::default());
+        let a = read("[Misc]\nSeeEnergy = $SEE_TEAM\nSpecSeeEnergy=All\n");
+        assert_eq!(a.see_energy, SeeEnergy::Team);
+        assert_eq!(a.spec_see_energy, SeeEnergy::Everybody);
+        assert_eq!(SeeEnergy::parse(Some("SEE_SPEC")), SeeEnergy::Watched);
+        assert_eq!(SeeEnergy::parse(Some("0")), SeeEnergy::Nobody);
+        assert_eq!(ArenaSettings::svs().see_energy, SeeEnergy::Nobody);
+    }
 
     const ORIGINAL_CD: [(&str, &str); 5] = [
         (

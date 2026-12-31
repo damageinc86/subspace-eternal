@@ -22,7 +22,7 @@ use crate::flaggame::FlagGame;
 use crate::greens::{Collector, Greens, SeedSource};
 use crate::map::{Brick, TileMap};
 use crate::player::Player;
-use crate::prize::{apply_prize, generate_prize_id, Prize, PRIZE_COUNT};
+use crate::prize::{apply_prize, death_prize_id, Prize, PRIZE_COUNT};
 use crate::remote::{Role, Sent, Shot};
 use crate::rng::VieRng;
 use crate::settings::{ArenaSettings, BrickMode, ShipKind, ShipSettings};
@@ -1354,7 +1354,7 @@ impl World {
         } else {
             // Stands in for the server's random numbers until Milestone 3.
             let mut rng = VieRng::new(VieRng::xorshift(tick ^ ((i as u32) << 16) ^ 0x5eed) as i32);
-            generate_prize_id(&arena, &mut rng, false)
+            death_prize_id(&arena, &mut rng)
         };
         if moving && !member {
             if arena.sniper_1996 {

@@ -188,6 +188,32 @@ pub fn generate_prize_id(arena: &ArenaSettings, rng: &mut VieRng, negative_allow
     0
 }
 
+/// The prize of the green a killed ship leaves (0: none): from
+/// `[DPrizeWeight]` where the arena uses it, else as any other green's.
+pub fn death_prize_id(arena: &ArenaSettings, rng: &mut VieRng) -> i32 {
+    let Some((nothing, weights)) = &arena.weapons.death_prize_weights else {
+        return generate_prize_id(arena, rng, false);
+    };
+    let total = weights
+        .iter()
+        .fold(u32::from(*nothing), |t, &w| t + u32::from(w));
+    if total == 0 {
+        return 0;
+    }
+    let mut r = rng.next() % total;
+    if r < u32::from(*nothing) {
+        return 0;
+    }
+    r -= u32::from(*nothing);
+    for (i, &w) in weights.iter().enumerate() {
+        if r < u32::from(w) {
+            return i as i32 + 1;
+        }
+        r -= u32::from(w);
+    }
+    0
+}
+
 /// Prizes that multiprize and start-up prizes never give.
 fn is_valid_multiprize_id(id: i32) -> bool {
     !matches!(id, 0 | 14 | 18 | 17 | 25 | 7)
@@ -468,6 +494,34 @@ pub fn apply_prize(
 mod tests {
     use super::*;
     use crate::settings::ShipKind;
+
+    #[test]
+    fn greens_of_killed_ships_have_their_own_weights() {
+        use crate::cfg::Cfg;
+        let mut text = String::from("[PrizeWeight]\nGun=50\nBomb=20\n");
+        let off = ArenaSettings::from_cfg(&Cfg::parse(&text));
+        text += "[Prize]\nUseDeathPrizeWeights=1\n";
+        text += "[DPrizeWeight]\nNullPrize=10\nDecoy=20\nPortal=10\n";
+        let on = ArenaSettings::from_cfg(&Cfg::parse(&text));
+        // Off: the very same prizes as before, dice included.
+        let (mut a, mut b) = (VieRng::new(77), VieRng::new(77));
+        for _ in 0..200 {
+            let id = generate_prize_id(&off, &mut b, false);
+            assert_eq!(death_prize_id(&off, &mut a), id);
+        }
+        let mut seen = [0u32; 29];
+        for _ in 0..4_000 {
+            seen[death_prize_id(&on, &mut a) as usize] += 1;
+        }
+        let (none, decoy, portal) = (seen[0], seen[23], seen[28]);
+        assert_eq!(none + decoy + portal, 4_000, "{seen:?}");
+        assert!((800..1200).contains(&none) && (1800..2200).contains(&decoy));
+        // Greens on the map keep `[PrizeWeight]`.
+        assert!((0..50).all(|_| [8, 9].contains(&generate_prize_id(&on, &mut a, false))));
+        // Switched on with nothing listed: no greens.
+        let bare = Cfg::parse("[Prize]\nUseDeathPrizeWeights=1\n[PrizeWeight]\nGun=5\n");
+        assert_eq!(death_prize_id(&ArenaSettings::from_cfg(&bare), &mut a), 0);
+    }
 
     #[test]
     fn prize_ids_follow_the_weight_table() {
