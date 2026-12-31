@@ -210,6 +210,7 @@ pub struct WaspArt {
     mace: [Texture2D; 2],
     link: Texture2D,
     station: super::station::Pictures,
+    pub nest: super::nest::Pictures,
     nugget: Texture2D,
     rail: [Texture2D; 2],
     ground: super::ground::Ground,
@@ -381,6 +382,7 @@ impl WaspArt {
             ],
             link: built_in(include_bytes!("../../../../assets/wasp/link.png")),
             station: super::station::Pictures::new(),
+            nest: super::nest::Pictures::new(),
             nugget: built_in(include_bytes!("../../../../assets/wasp/nugget.png")),
             rail: [
                 built_in(include_bytes!("../../../../assets/wasp/rail.png")),
@@ -644,6 +646,11 @@ impl WaspArt {
             }
             draw_circle(b.x, b.y, 6.0 * left, faded(WHITE, left));
         }
+    }
+
+    /// A wisp of steam.
+    pub fn wisp(&self, at: Vec2, size: f32, which: u64, c: Color) {
+        self.ground.wisp(at, size, which, c);
     }
 
     /// Faint grey smoke that seeps out from under the freighter, off the rails

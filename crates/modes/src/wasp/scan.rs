@@ -65,6 +65,17 @@ pub struct Field {
     pub pods: Option<u32>,
 }
 
+/// A queen's pod (owner, 2026-12-30): it hangs from its area's upper edge, 5
+/// tiles wide and 6 high.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueenPod {
+    /// The tile a ship is on in there.
+    pub seat: (i64, i64),
+}
+
+/// Rows from a pod's upper edge to its seat.
+pub const SEAT: i64 = 3;
+
 /// Everything the mode needs from the map. Tiles by row, then column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -73,6 +84,9 @@ pub struct Layout {
     /// Each team's cargo bays, by number.
     pub bays: [Vec<Tiles>; 2],
     pub bases: [Tiles; 2],
+    /// The pods each queen comes out of, by number: the tile a ship is on in
+    /// one, and its upper edge. May be none; as many for both teams.
+    pub pods: [Vec<QueenPod>; 2],
     pub fields: Vec<Field>,
     pub stations: Vec<Station>,
     /// Where ships only crawl along (`molasses`).
@@ -202,6 +216,7 @@ pub fn scan(map: &TileMap) -> Scan {
     let bases = [need("freq0 base"), need("freq1 base")];
 
     let mut bays: [BTreeMap<u32, Tiles>; 2] = Default::default();
+    let mut pods: [BTreeMap<u32, Tiles>; 2] = Default::default();
     let mut fields = Vec::new();
     let mut molasses = Tiles::new();
     let mut stations: BTreeMap<u32, Vec<(Upgrade, Tiles)>> = BTreeMap::new();
@@ -211,6 +226,11 @@ pub fn scan(map: &TileMap) -> Scan {
             ["freq", f @ ("0" | "1"), "cb", n] => {
                 if let Ok(n) = n.parse() {
                     bays[usize::from(f == "1")].insert(n, tiles.clone());
+                }
+            }
+            ["freq", f @ ("0" | "1"), "queen", "pod", n] => {
+                if let Ok(n) = n.parse() {
+                    pods[usize::from(f == "1")].insert(n, tiles.clone());
                 }
             }
             ["cargo", "field"] => fields.push(Field {
@@ -288,6 +308,38 @@ pub fn scan(map: &TileMap) -> Scan {
             counts[0]
         ));
     }
+    let pods = pods.map(|p| -> Vec<QueenPod> {
+        p.values()
+            .map(|t| {
+                let edge = |of: fn(&(i64, i64)) -> i64| {
+                    let all = || t.iter().map(of);
+                    (all().min().unwrap_or(0), all().max().unwrap_or(0))
+                };
+                let ((x0, x1), (y0, _)) = (edge(|t| t.0), edge(|t| t.1));
+                QueenPod {
+                    seat: ((x0 + x1) / 2, y0 + SEAT),
+                }
+            })
+            .collect()
+    });
+    if pods[0].len() != pods[1].len() {
+        out.problems.push(format!(
+            "Freq 0 has {} queen pods, freq 1 has {}. Both need the same number (or none).",
+            pods[0].len(),
+            pods[1].len()
+        ));
+    }
+    for (f, p) in pods.iter().enumerate() {
+        for (i, p) in p.iter().enumerate() {
+            let (x, y) = p.seat;
+            if (y - 1..=y + 5).any(|y| (x - 1..=x + 1).any(|x| map.is_solid(x, y))) {
+                out.problems.push(format!(
+                    "A wall stands in or under the freq {f} queen pod {}: it needs 5 x 6 free tiles and room below.",
+                    i + 1
+                ));
+            }
+        }
+    }
     if fields.is_empty() {
         out.problems
             .push("No region called \"cargo field 1\".".to_owned());
@@ -364,6 +416,7 @@ pub fn scan(map: &TileMap) -> Scan {
         finish,
         bays: [b0.into_values().collect(), b1.into_values().collect()],
         bases,
+        pods,
         fields,
         stations: whole,
         molasses,

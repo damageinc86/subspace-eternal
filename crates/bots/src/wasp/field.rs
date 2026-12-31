@@ -95,7 +95,7 @@ impl Flood {
                         continue;
                     }
                     if let Some(i) = self.index(x, y) {
-                        self.weight[i] = (u32::from(self.weight[i]) + d.cost).min(16) as u8;
+                        self.weight[i] = (u32::from(self.weight[i]) + d.cost).min(15) as u8;
                     }
                 }
             }
@@ -122,6 +122,10 @@ impl Flood {
                     continue; // A shorter way was found meanwhile.
                 }
                 let (x, y) = self.place(i);
+                // Along a wall is the last choice: a ship in a hurry touches it.
+                let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|&(dx, dy)| !reach.fits(x + dx, y + dy));
                 for (dx, dy) in STEPS {
                     let (nx, ny) = (x + dx, y + dy);
                     let slant = dx != 0 && dy != 0;
@@ -134,7 +138,8 @@ impl Flood {
                     {
                         continue;
                     }
-                    let step = if slant { 14 } else { 10 } * u32::from(self.weight[j]);
+                    let step = if slant { 14 } else { 10 }
+                        * (u32::from(self.weight[j]) + 2 * u32::from(beside));
                     let c = at + step;
                     if c < self.dist[j] {
                         (self.dist[j], self.from[j]) = (c, i as u32);

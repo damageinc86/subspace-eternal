@@ -476,13 +476,132 @@ def mace():
     return {"mace": m.picture(), "mace-lights": m.lights(), "link": k.picture()}
 
 
+# The queen's pod (owner, 2026-12-30; third design: "closer to our established
+# graphics theme"): made of what freighter, dock and station are made of, seen
+# from above as they are. Its chamber's middle:
+POD = (40, 56)
+# Its coil has this many pieces a side; each is lit by the game on its own.
+COIL = 11
+
+
+def pod():
+    """80 x 104: a block of hull at the wall, and a round chamber that opens
+    away from it."""
+    w, h = 80, 104
+    p = Relief(w, h)
+    cx, cy = POD
+    yy, xx = np.mgrid[0 : h * S, 0 : w * S] / S
+    r = np.hypot(xx - cx, yy - cy)
+
+    def sym(points):
+        return both(p.poly([(cx + x, y) for x, y in points]), 1)
+
+    # Finned blocks at both sides, under the hull, as the freighter's engines.
+    p.raise_(sym([(24, 18), (35, 18), (39, 22), (39, 38), (35, 43), (24, 43)]), 5, DARK, 2.6, 0.5)
+    for k in range(4):
+        y = 21 + k * 5
+        p.raise_(sym([(31, y), (40, y), (40, y + 2.4), (31, y + 2.4)]), -2, DEEP, 0.6)
+    # The hull at the wall, and its neck down to the chamber.
+    p.raise_(sym([(0, 0), (40, 0), (40, 15), (32, 23), (27, 28), (27, 50), (0, 50)]), 7, STEEL, 3, 0.45)
+    p.seam(sym([(0, 3), (36.5, 3), (36.5, 13.5), (29.5, 21), (0, 21)]))
+    p.rivets([(cx + k * x, 18) for x in (20, 25) for k in (-1, 1)] + [(cx + k * 34, 6) for k in (-1, 1)])
+    # A plain dark bar (owner: instead of the freighter's stripes), and lamps.
+    p.raise_(p.rect(cx - 18, 6, cx + 18, 13, 1.2), 3, (62, 67, 79), 1.4, 0.5)
+    for side in (-1, 1):
+        for y in (6.0, 10.0):
+            x = cx + side * 27
+            p.raise_(p.rect(x - 4.5, y - 0.6, x + 4.5, y + 2.6, 0.5), -1.2, (26, 30, 40), 0.5, 0.9)
+            for i in range(3):
+                p.light(p.rect(x - 4 + i * 2.9, y, x - 2 + i * 2.9, y + 2))
+        # Brass pipes feed the chamber.
+        for x in (8, 12.5):
+            pipe = p.rect(cx + side * x - 1.5, 15, cx + side * x + 1.5, 32, 1.4)
+            p.raise_(pipe, 3.4, (156, 136, 98), 1.4, 0.8)
+    # The slab the chamber stands on, and the way out.
+    p.raise_(sym([(x, cy + y) for x, y in ((0, -32), (22, -32), (38, -16), (38, 16), (29, 30), (24, 38), (0, 38))]), 5, STEEL, 2.8, 0.45, base=2)
+    p.seam(sym([(x, cy + y) for x, y in ((0, -28), (21, -28), (35, -14), (35, 15), (27, 27), (0, 27))]))
+    ramp = p.rect(cx - 15, cy, cx + 15, cy + 44, 1)
+    p.raise_(ramp, 1.5, (52, 57, 70), 1, 0.2, base=0)
+    for y in (cy + 28, cy + 33, cy + 38):
+        chevron = (np.abs(yy - y + np.abs(xx - cx) * 0.35) < 0.9) & (np.abs(xx - cx) < 10)
+        p.light(chevron, 0.95)
+    # The well, with the station's rings.
+    p.raise_(r < 25, 1, (40, 44, 56), 1, 0.2, base=0)
+    for k in (8, 14, 20):
+        p.high = np.where(np.abs(r - k) < 0.6, p.high - 0.7, p.high)
+    for k in range(8):
+        a = np.radians(k * 45 + 22.5)
+        off = np.abs((xx - cx) * np.sin(a) - (yy - cy) * np.cos(a))
+        ahead = (xx - cx) * np.cos(a) + (yy - cy) * np.sin(a)
+        p.light((off < 0.7) & (ahead > 9) & (ahead < 13), 0.7)
+    # The rim, open below, with the dock's groove for the coil.
+    gap = (yy > cy) & (np.abs(xx - cx) < 15)
+    rim = (r > 24.5) & (r < 35) & ~gap
+    p.raise_(rim, 9, (142, 149, 164), 2.4, 0.6)
+    p.raise_((r > 27) & (r < 32) & ~gap & (np.abs(xx - cx) > 2.5), -3, DEEP, 0.9, 0.1)
+    for bar in coil(xx, yy):
+        p.raise_(bar, 2.2, (120, 104, 84), 0.7, 0.7)
+    for side in (-1, 1):
+        x, y = cx + side * 17.2, cy + 24.6
+        p.raise_(p.disc(x, y, 4.4), 12, (164, 170, 182), 1.8, 0.8, base=2)
+        p.raise_(p.disc(x, y, 1.7), -2, DEEP, 0.8)
+    return {"pod": p.picture(), "pod-lights": p.lights()}
+
+
+def coil(xx, yy):
+    """The coil's pieces, from the way out up both sides, two by two."""
+    cx, cy = POD
+    r = np.hypot(xx - cx, yy - cy)
+    a = np.degrees(np.arctan2(np.abs(xx - cx), yy - cy))  # 0: down, 180: up
+    for i in range(COIL):
+        yield (np.abs(a - (40 + i * 13)) < 4.4) & (r > 27.3) & (r < 31.7)
+
+
+def pod_coil():
+    """The coil's light, a column of 80 x 80 pictures: 0 to all pieces lit."""
+    sheet = Image.new("RGBA", (80, 80 * (COIL + 1)))
+    yy, xx = np.mgrid[0 : 80 * S, 0 : 80 * S] / S
+    yy = yy + POD[1] - 40
+    for n in range(1, COIL + 1):
+        p = Relief(80, 80)
+        for i, bar in enumerate(coil(xx, yy)):
+            if i < n:
+                p.light(bar)
+        sheet.paste(p.lights(), (0, 80 * n))
+    return {"pod-coil": sheet}
+
+
+def pod_lid():
+    """The left half of the dome over the chamber, 26 x 52, with half a round
+    window in it; the right one mirrors it. As the station's `shell`."""
+    s = Relief(26, 52)
+    c = 26
+    yy, xx = np.mgrid[0 : 52 * S, 0 : 26 * S] / S
+    r = np.hypot(xx - c, yy - c)
+    s.dome(c, c, 25.4, 14, (134, 142, 160), m=r > 11.5)
+    s.raise_((r > 11.5) & (r < 14.6), 2.4, (164, 170, 182), 1.2, 0.9)
+    s.high = np.where(np.abs(r - 19.5) < 0.8, s.high - 1.2, s.high)
+    s.colour[np.abs(r - 19.5) < 0.8] = DEEP
+    for a in (-55, 0, 55):
+        t = np.radians(180 + a)
+        off = np.abs((xx - c) * np.sin(t) - (yy - c) * np.cos(t))
+        ahead = (xx - c) * np.cos(t) + (yy - c) * np.sin(t)
+        rib = (off < 1.8) & (ahead > 14.6) & (r < 24.5)
+        s.high = np.where(rib, s.high + 1.6, s.high)
+        s.light((off < 0.6) & (ahead > 15.5) & (ahead < 23.5))
+    s.light((np.abs(r - 13) < 0.7) | (xx > 24.7) & (r < 25) & (r > 14.6))
+    return {"pod-lid": s.picture(), "pod-lid-lights": s.lights()}
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     made = {**freighter(), **dock(), **station(), **shell(), **rail()}
     made |= {"puffs": puffs(), "nugget": nugget()}
     for name, make in (("bay", bay), ("finish", finish), ("field", field)):
         made |= {name + k: im for k, im in pieces(make).items()}
-    made |= mace()  # (Last: the pictures before it stay as they are.)
+    made |= mace()
+    # (Last: the pictures before them stay as they are.)
+    made |= {**pod(), **pod_coil(), **pod_lid()}
     del made["field"]
     for name, im in made.items():
         im.save(os.path.join(OUT, name + ".png"), optimize=True)

@@ -2445,3 +2445,4 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - **Step 2, bots: built** ("I'd like for you to still design the killer wasp bot set so that I can play against them locally first"). `crates/bots/src/wasp`, a Bots
   section in the Game mode builder, set "Killer Wasp bots". `cargo run --release -p zones --example wasp_match -- 40` plays bots against bots and counts the wins.
   Push time 75 -> 45 s and matched starting spots came out of that (section 20 of the design). Next: his notes from playing against them; then step 3 when he says so.
+- **Queens' pods built** (his idea and design notes, same evening): three over each hive, one a life; section 21 of the design. The map's border went up 12 tiles.

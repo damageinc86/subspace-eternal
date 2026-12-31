@@ -541,7 +541,8 @@ mod tests {
                 "Target practice",
                 "TW base (16)",
                 "Base Duel bots",
-                WARZONE_SET
+                WARZONE_SET,
+                KILLER_WASP_SET
             ]
         );
         for set in &sets {

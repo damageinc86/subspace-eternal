@@ -508,14 +508,17 @@ impl Pilot {
         let next = if far < 12.0 && free_line(world, me.position, to, radius) {
             to
         } else {
-            // The farthest point of the way that he can fly straight to.
-            self.way
-                .iter()
-                .rev()
-                .copied()
-                .find(|&p| {
-                    me.position.distance(p) < 14.0 && free_line(world, me.position, p, radius + 2)
+            // The farthest point of the way that he can fly straight to, with
+            // room to spare if there is any.
+            let straight = |room: i64| {
+                self.way.iter().rev().copied().find(|&p| {
+                    me.position.distance(p) < 14.0
+                        && free_line(world, me.position, p, radius + room)
                 })
+            };
+            straight(10)
+                .or_else(|| straight(2))
+                .or_else(|| straight(0))
                 .or_else(|| {
                     let near = |a: &&Vector2f, b: &&Vector2f| {
                         let d = |p: &Vector2f| p.distance_sq(me.position);

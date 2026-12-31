@@ -2807,6 +2807,7 @@ async fn main() {
             banner.active.as_ref(),
             &wasp,
         );
+        wasp.draw_over(&game, cam);
         effects.draw(&game, &art, &effect_tex, cam, true);
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
         view::ui_layer();

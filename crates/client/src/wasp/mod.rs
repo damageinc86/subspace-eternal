@@ -6,6 +6,7 @@
 mod art;
 mod ground;
 mod hud;
+mod nest;
 mod roster;
 mod station;
 
@@ -125,6 +126,11 @@ impl Screen {
             for at in knocks(old, &new) {
                 sounds.play_at(Sfx::BallBounce, near_point(game, at));
             }
+            for (a, b) in old.nests.iter().flatten().zip(new.nests.iter().flatten()) {
+                if let Some(sfx) = nest::news(a.state, b.state) {
+                    sounds.play_at(sfx, near_point(game, (b.x, b.y)));
+                }
+            }
             for (a, b) in old.stations.iter().zip(&new.stations) {
                 if let Some(sfx) = station::news(a.inside.as_ref(), b.inside.as_ref()) {
                     sounds.play_at(sfx, near_point(game, (b.x, b.y)));
@@ -183,12 +189,43 @@ impl Screen {
         ) {
             a.draw_under(v, l, font, cam, game, &self.sparks, &self.engines);
             a.draw_beams(game, cam);
+            for (n, t, at) in nests(v, cam) {
+                let queen = v.seats[t].first().copied().flatten();
+                let alive = queen
+                    .and_then(|id| game.world.players.get(id as usize))
+                    .is_some_and(|p| p.in_game && !p.is_dead());
+                a.nest.draw_under(a, n, t, at, alive, game.tick);
+            }
         }
+    }
+
+    /// What lies over the ships: the front of the queens' pods.
+    pub fn draw_over(&self, game: &Game, cam: (f32, f32)) {
+        if let (Some(v), Some(a)) = (&self.view, &self.art) {
+            for (n, t, at) in nests(v, cam) {
+                a.nest.draw_over(a, n, t, at, game.tick);
+            }
+        }
+    }
+
+    /// Whether player `id` is a queen still growing in her pod.
+    fn unborn(&self, id: u16) -> bool {
+        self.view.as_ref().is_some_and(|v| {
+            (0..2).any(|t| {
+                v.seats[t].first() == Some(&Some(id))
+                    && v.nests[t]
+                        .iter()
+                        .any(|n| matches!(n.state, modes::wasp::game::NestState::Growing(_)))
+            })
+        })
     }
 
     /// Player `id`'s ship at (`x`, `y`) on the screen, with all that belongs
     /// to it. False in other modes: draw it as ever.
     pub fn draw_ship(&self, game: &Game, id: u16, x: f32, y: f32) -> bool {
+        if self.unborn(id) {
+            return true;
+        }
         match (&self.view, &self.art) {
             (Some(v), Some(a)) => {
                 let swing = self.swings.get(id as usize).copied().flatten();
@@ -201,6 +238,9 @@ impl Screen {
 
     /// Whether player `id` is shut in a station: his name isn't shown then.
     pub fn hides(&self, id: u16) -> bool {
+        if self.unborn(id) {
+            return true;
+        }
         let inside = |s: &modes::wasp::game::StationView| s.inside.is_some_and(|i| i.player == id);
         self.view
             .as_ref()
@@ -259,6 +299,21 @@ impl Screen {
         let (team, seat) = l.hit(mouse).filter(|_| roster::open(v.phase))?;
         Some(format!(".kwpick {team} {seat}"))
     }
+}
+
+/// The pods on the screen: each with its team and place there.
+fn nests(
+    v: &View,
+    cam: (f32, f32),
+) -> impl Iterator<Item = (&modes::wasp::game::NestView, usize, Vec2)> {
+    let (w, h) = (crate::view::world_w(), crate::view::world_h());
+    (0..2)
+        .flat_map(|t| v.nests[t].iter().map(move |n| (n, t)))
+        .map(move |(n, t)| {
+            let at = crate::to_screen(cam, n.x as f32 / 1000.0, n.y as f32 / 1000.0);
+            (n, t, Vec2::from(at))
+        })
+        .filter(move |(_, _, p)| p.x > -90.0 && p.y > -90.0 && p.x < w + 90.0 && p.y < h + 90.0)
 }
 
 /// How loud something at player `i` is (as weapons: nothing beyond a screen

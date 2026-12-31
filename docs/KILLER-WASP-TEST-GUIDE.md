@@ -25,6 +25,8 @@ This build is for you and the bots, in the Game mode builder. Your friends come 
 | Fly through the brown molasses | You slow down |
 | Worker: fly into the orange ring at the freighter | You are locked in and push it towards your finish line |
 | Press **Ctrl** there | You are let go; nothing is fired |
+| Queen, before the round | The first of the three pods over your hive lights up; it opens a few seconds before the hive's doors do, and you fly out |
+| Queen: die | After your explosion your screen waits at the next pod; it opens when your time is up |
 | Queen: touch a station | It turns your colour |
 | Queen: **Ctrl** | The deadly dash, then 0.3 seconds of pause. If the dash kills somebody, there is no pause: she can dash again at once |
 | Worker with a pod: fly into the middle of your station | It shuts round you. Tap **left** or **right** at once for the power on that side (**Ctrl** settles it); its sign blazes, it opens, and you come out changed |
@@ -44,6 +46,7 @@ Type them during a round:
 | `.kw enemy`, `.kw friend` | An enemy worker, or one of your team, stands in front of you |
 | `.kw block` | He docks at the freighter. Dock first yourself, then type it: he heats up and explodes after 4.6 seconds |
 | `.kw clear` | He is gone |
+| `.kw die` | You die at once: as queen, to see your next pod |
 
 **To see the blocker saved:** you can't shoot yourself while you push. Dock, type `.kw block`, and press **F11** (spectate) while he is red: he cools
 down and pushes. (When nobody flies for 10 seconds, the match ends by itself; F11 again brings you back.)

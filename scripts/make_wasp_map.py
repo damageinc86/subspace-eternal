@@ -2,14 +2,15 @@
 """Make Killer Wasp's first map (assets/maps/killer-wasp.lvl) and its settings
 (assets/ships/killer-wasp.conf). Run from the project's folder.
 
-The map is 160 x 90 tiles around the middle of the arena, mirrored left and
+The map is 160 x 102 tiles around the middle of the arena, mirrored left and
 right (docs/mockups/killer-wasp-first-map-open.png). Region names as in the design.
 """
 import re
 
 import lvl
 
-W, H = 160, 90
+# (Rows count from where the border was before the queen's pods: it is at TOP.)
+W, TOP = 160, -12
 OX, OY = 432, 467
 wall, door = set(), {}
 
@@ -33,9 +34,9 @@ def gap(*r):
 
 
 # The border.
-build(0, 0, 79, 0)
+build(0, TOP, 79, TOP)
 build(0, 89, 79, 89)
-build(0, 0, 0, 89)
+build(0, TOP, 0, 89)
 # No rooms (owner, 2026-12-30: "a lot of open space to fly and jump from
 # platform to platform", as in Killer Queen Black): short platforms in one open
 # space, never less than ten tiles apart, staggered from row to row.
@@ -57,7 +58,7 @@ for x0, x1, y in (
     build(x0, y, x1, y)
 # The hive: 12 places for cargo with only a back wall each (owner, 2026-12-30),
 # and two wide ways out with doors.
-build(30, 0, 30, 21)
+build(30, TOP, 30, 21)
 build(0, 21, 30, 21)
 bays = []
 for row in range(3):
@@ -96,8 +97,14 @@ ORANGE, BLUE, GOLD, GREY = (255, 110, 0), (70, 205, 255), (235, 205, 90), (170, 
 region("freighter track", rect(8, 69, 151, 69), (120, 128, 150))
 region("freq0 finish line", rect(7, 63, 7, 75), ORANGE)
 region("freq1 finish line", rect(152, 63, 152, 75), BLUE)
-region("freq0 base", rect(1, 1, 29, 20), ORANGE)
-region("freq1 base", mirrored(rect(1, 1, 29, 20)), BLUE)
+region("freq0 base", rect(1, TOP + 1, 29, 20), ORANGE)
+region("freq1 base", mirrored(rect(1, TOP + 1, 29, 20)), BLUE)
+# Three pods hang from the border over each hive (owner, 2026-12-30): the queen
+# comes back out of one. 5 x 6 tiles.
+for n, x in enumerate((23, 13, 3), 1):
+    pod = rect(x, TOP + 1, x + 4, TOP + 6)
+    region(f"freq0 queen pod {n}", pod, ORANGE)
+    region(f"freq1 queen pod {n}", mirrored(pod), BLUE)
 for n, (x, y) in enumerate(bays, 1):
     region(f"freq0_cb_{n:02}", rect(x, y, x + 1, y + 1), ORANGE)
     region(f"freq1_cb_{n:02}", mirrored(rect(x, y, x + 1, y + 1)), BLUE)

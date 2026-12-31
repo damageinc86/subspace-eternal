@@ -23,6 +23,12 @@ const CONFIRMED: u32 = 350;
 const FIRST_COUNTDOWN: u32 = 1000;
 const NEXT_COUNTDOWN: u32 = 500;
 const RESULT: u32 = 300;
+/// The doors of a queen's pod take this long to open.
+const POD_OPENS: u32 = 60;
+/// Before a round she is out this long before the hives open (owner,
+/// 2026-12-30: her first life begins behind the locked doors).
+const POD_EARLY: u32 = 300;
+const POD_EARLY_NEXT: u32 = 200;
 /// The longest a ship is safe at home after coming back.
 const SAFE: u32 = 500;
 
@@ -97,6 +103,28 @@ pub enum PodView {
     Carried(u16),
 }
 
+/// A queen's pod (owner, 2026-12-30): each is one of her lives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NestState {
+    /// Shut; its turn is still to come.
+    #[default]
+    Waiting,
+    /// She grows in there; how far, in thousandths.
+    Growing(u32),
+    /// Its doors open; how far, in thousandths.
+    Opening(u32),
+    /// She has left it.
+    Open,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NestView {
+    /// Where a ship is in there.
+    pub x: i64,
+    pub y: i64,
+    pub state: NestState,
+}
+
 /// Everything a screen shows of the mode. (The shields and strikes are the
 /// world's: `World::duties`.)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,6 +136,8 @@ pub struct View {
     pub freighter: Option<FreighterView>,
     pub stations: Vec<StationView>,
     pub pods: Vec<PodView>,
+    /// Each queen's pods.
+    pub nests: [Vec<NestView>; 2],
     pub roles: Vec<Role>,
     pub gear: Vec<Gear>,
     /// Who sits where, by team; the first seat is the queen's.
@@ -136,6 +166,8 @@ pub struct Wasp {
     dead: Vec<bool>,
     queen: [Option<u16>; 2],
     seats: [Vec<Option<u16>>; 2],
+    /// Each queen's pods, by number.
+    nests: [Vec<NestState>; 2],
     /// The cargo as every round begins with it.
     laid_out: Cargo,
     /// By player: the queen's dashes in a row, and ticks since the last.
@@ -202,10 +234,13 @@ impl Wasp {
             Some(l) => [0, 1].map(|f| {
                 // Not in or beside a cargo bay.
                 let near = |t: &(i64, i64)| {
-                    l.bays.iter().flatten().any(|b| {
-                        b.iter()
-                            .any(|b| (b.0 - t.0).abs().max((b.1 - t.1).abs()) <= 1)
-                    })
+                    let pod =
+                        |p: &scan::QueenPod| (p.seat.0 - t.0).abs() <= 3 && t.1 <= p.seat.1 + 4;
+                    l.pods.iter().flatten().any(pod)
+                        || l.bays.iter().flatten().any(|b| {
+                            b.iter()
+                                .any(|b| (b.0 - t.0).abs().max((b.1 - t.1).abs()) <= 1)
+                        })
                 };
                 let open: Vec<_> = l.bases[f].iter().copied().filter(|t| !near(t)).collect();
                 let all = if open.is_empty() { &l.bases[f] } else { &open };
@@ -233,6 +268,7 @@ impl Wasp {
             dead: Vec::new(),
             queen: [None, None],
             seats: Default::default(),
+            nests: Default::default(),
             laid_out: Cargo::default(),
             dashes: Vec::new(),
             empty: 0,
@@ -319,9 +355,122 @@ impl Wasp {
                     Place::Used(_) => None,
                 })
                 .collect(),
+            nests: [0, 1].map(|f| {
+                (l.pods[f].iter().zip(&self.nests[f]))
+                    .map(|(p, &state)| {
+                        let (x, y) = super::middle(p.seat);
+                        NestView { x, y, state }
+                    })
+                    .collect()
+            }),
             roles: self.roles.clone(),
             gear: self.gear.clone(),
             seats: self.seats.clone(),
+        }
+    }
+
+    /// Which of team `f`'s pods its queen comes out of, or came out of last:
+    /// one for each life.
+    fn nest(&self, f: u16) -> Option<usize> {
+        let n = self.layout.as_ref()?.pods[f as usize].len();
+        let left = self.lives[f as usize].max(1);
+        (n > 0).then(|| (self.rules.lives.saturating_sub(left)) as usize % n)
+    }
+
+    fn nest_seat(&self, f: u16) -> Option<(i64, i64)> {
+        Some(self.layout.as_ref()?.pods[f as usize][self.nest(f)?].seat)
+    }
+
+    /// The tile player `id` comes back on for team `f`: a queen in her pod.
+    fn home(&self, id: u16, f: u16) -> Option<(i64, i64)> {
+        if self.roles.get(id as usize) == Some(&Role::Queen) {
+            if let Some(seat) = self.nest_seat(f) {
+                return Some(seat);
+            }
+        }
+        let homes = &self.homes[f as usize];
+        homes.get(self.spot(id) % homes.len().max(1)).copied()
+    }
+
+    /// Where a dead queen's pod is, once her explosion is over: her screen
+    /// waits there (owner, 2026-12-30).
+    pub fn waits_at(&self, world: &World, id: u16) -> Option<(i64, i64)> {
+        let p = world.players.get(id as usize)?;
+        let f = (0..2).find(|&f| self.queen[f as usize] == Some(id))?;
+        let round = matches!(self.phase, Phase::Playing(_));
+        if !round || !p.is_dead() || p.explosion_ticks > 0 || self.lives[f as usize] == 0 {
+            return None;
+        }
+        self.nest_seat(f).map(super::middle)
+    }
+
+    /// What the pods do on this tick.
+    fn hatch(&mut self, world: &mut World) {
+        for f in 0..2u16 {
+            let i = f as usize;
+            let (Some(now), Some(l)) = (self.nest(f), &self.layout) else {
+                continue;
+            };
+            let grows = |left: u32, long: u32| {
+                if left <= POD_OPENS {
+                    NestState::Opening(1000 - left * 1000 / POD_OPENS)
+                } else {
+                    let all = long.saturating_sub(POD_OPENS).max(1);
+                    NestState::Growing(1000 - ((left - POD_OPENS) * 1000 / all).min(1000))
+                }
+            };
+            let queen = self.queen[i].map(|id| &world.players[id as usize]);
+            let state = match self.phase {
+                _ if queen.is_none_or(|p| p.left || p.spectating) => NestState::Waiting,
+                Phase::Countdown(t, first) => {
+                    let (long, early) = if first {
+                        (FIRST_COUNTDOWN, POD_EARLY)
+                    } else {
+                        (NEXT_COUNTDOWN, POD_EARLY_NEXT)
+                    };
+                    match t.saturating_sub(early) {
+                        0 => NestState::Open,
+                        left => grows(left, long - early),
+                    }
+                }
+                Phase::Playing(_) if self.lives[i] > 0 => match queen {
+                    Some(p) if p.is_dead() => {
+                        let long = world.arena.enter_delay.max(0) as u32;
+                        grows(p.enter_delay, long + sim::player::EXPLOSION_TICKS)
+                    }
+                    _ => NestState::Open,
+                },
+                Phase::Playing(_) | Phase::Between(_) => NestState::Open,
+                _ => NestState::Waiting,
+            };
+            let waiting = matches!(
+                self.phase,
+                Phase::Idle | Phase::Choosing(_) | Phase::Confirmed(_)
+            );
+            self.nests[i] = (0..l.pods[i].len())
+                .map(|k| match k.cmp(&now) {
+                    _ if waiting => NestState::Waiting,
+                    std::cmp::Ordering::Less => NestState::Open,
+                    std::cmp::Ordering::Equal => state,
+                    std::cmp::Ordering::Greater => NestState::Waiting,
+                })
+                .collect();
+            // Until it opens she waits in it, nose down. (On a map whose hives
+            // don't close, `keep_in` holds her there on.)
+            let shut = state != NestState::Open || !l.gated;
+            if let (Phase::Countdown(..), Some(id)) = (self.phase, self.queen[i]) {
+                let (x, y) = super::middle(l.pods[i][now].seat);
+                let hold = shut.then_some(sim::duty::Hold {
+                    x,
+                    y,
+                    direction: 20,
+                });
+                if alive(world, id) {
+                    if let Some(d) = world.duty_mut(id) {
+                        d.hold = hold;
+                    }
+                }
+            }
         }
     }
 
@@ -541,7 +690,7 @@ impl Wasp {
         const HELP: &str = "To try things alone: .kw queen, worker, laser, mace, sword, speed or \
                             shield changes you; .kw claim gives your team all stations; .kw pod \
                             gives you a pod; .kw enemy (or friend) puts a worker in front of you; \
-                            .kw block lets him dock; .kw clear takes him away.";
+                            .kw block lets him dock; .kw clear takes him away; .kw die kills you.";
         let [word] = words else { return say(HELP) };
         if !matches!(self.phase, Phase::Playing(_)) {
             return say("Type .startkw first and wait for the round to start.");
@@ -611,6 +760,10 @@ impl Wasp {
                 }
                 self.put_dummy = Some((h.x, h.y));
                 say("The enemy worker docks. (If nobody pushes, he does.)")
+            }
+            "die" => {
+                world.kill(i, me);
+                say("You are dead.")
             }
             "clear" => {
                 self.remove_dummy(world);
@@ -722,6 +875,7 @@ impl Wasp {
                 self.play(world, name, &mut out);
             }
         }
+        self.hatch(world);
         out
     }
 
@@ -785,12 +939,9 @@ impl Wasp {
                 d.through = self.rules.laser_walls == 1;
                 d.thick = if thick { self.rules.molasses } else { 0 };
             }
-            let spot = self.spot(id);
+            let homes = [0, 1].map(|f| self.home(id, f));
             if let Some(d) = world.duty_mut(id) {
-                d.homes = [0, 1].map(|f| {
-                    let homes = &self.homes[f];
-                    homes.get(spot % homes.len().max(1)).copied()
-                });
+                d.homes = homes;
             }
         }
         for id in crowd {
@@ -919,7 +1070,7 @@ impl Wasp {
                     continue;
                 }
                 world.refit(id, self.roles[id as usize].kind());
-                if let Some((x, y)) = world.duty(id).and_then(|d| d.homes[f as usize]) {
+                if let Some((x, y)) = self.home(id, f) {
                     world.warp_to_tile(id, x, y, true);
                 }
                 if let Some(d) = world.duty_mut(id) {
@@ -980,10 +1131,17 @@ impl Wasp {
         let Some(l) = self.layout.clone() else { return };
         for id in 0..world.players.len() as u16 {
             let dead = world.players[id as usize].is_dead();
-            if dead && !std::mem::replace(&mut self.dead[id as usize], dead) {
+            if dead && !self.dead[id as usize] {
                 self.died(id, name, out);
             }
-            self.dead[id as usize] = dead;
+            // Out of her pod she comes nose down.
+            let back = std::mem::replace(&mut self.dead[id as usize], dead) && !dead;
+            if back && self.roles[id as usize] == Role::Queen {
+                let f = world.players[id as usize].frequency;
+                if f < 2 && self.nest(f).is_some() {
+                    world.players[id as usize].ship.rotation = 20_000;
+                }
+            }
         }
         for e in world.events.clone() {
             match e {
@@ -1357,6 +1515,91 @@ mod tests {
             homes,
             [vec![(5, 1), (1, 1)], vec![(12, 1), (20, 1), (30, 1)]]
         );
+    }
+
+    /// A queen and a worker each on the built-in map, in the first round.
+    fn with_pods() -> Test {
+        let mut t = begin();
+        let map = TileMap::from_lvl(include_bytes!("../../../../assets/maps/killer-wasp.lvl"));
+        t.w.map = map.unwrap();
+        t.g = Wasp::new(WaspRules::default(), &t.w.map);
+        t.type_(0, ".startkw").unwrap();
+        t.run(1, &[]);
+        t.pick_all();
+        t.run(1 + CONFIRMED, &[]);
+        t
+    }
+    fn state(t: &Test, f: usize, k: usize) -> NestState {
+        t.g.view().nests[f][k].state
+    }
+
+    #[test]
+    fn the_first_pod_opens_behind_the_locked_doors() {
+        use NestState::*;
+        let mut t = with_pods();
+        t.run(1, &[]);
+        assert!(matches!(t.g.phase, Phase::Countdown(..)));
+        assert!(matches!(state(&t, 0, 0), Growing(0..=20)));
+        assert_eq!((state(&t, 0, 1), state(&t, 0, 2)), (Waiting, Waiting));
+        let seat = super::super::middle(t.g.layout().unwrap().pods[0][0].seat);
+        assert_eq!(place(&t.w, 0), seat);
+        assert_eq!(t.w.players[0].ship.direction(), 20);
+        assert!(t.w.duty(0).unwrap().hold.is_some());
+        // Out and free while the hive is still shut.
+        t.run(FIRST_COUNTDOWN - POD_EARLY - 30, &[]);
+        assert!(matches!(state(&t, 0, 0), Opening(_)));
+        t.run(40, &[]);
+        assert_eq!(state(&t, 0, 0), Open);
+        assert!(t.w.duty(0).unwrap().hold.is_none());
+        assert_eq!(t.w.map.doors_closed, 0xFF);
+        // A worker never sits in one.
+        assert_ne!(place(&t.w, 2), seat);
+    }
+
+    #[test]
+    fn a_dead_queen_comes_out_of_her_next_pod_and_watches_it() {
+        use NestState::*;
+        let mut t = with_pods();
+        t.run(FIRST_COUNTDOWN + 5, &[]);
+        assert!(matches!(t.g.phase, Phase::Playing(_)));
+        for life in 1..3 {
+            let seat = super::super::middle(t.g.layout().unwrap().pods[1][life].seat);
+            t.w.kill(1, 0);
+            t.run(5, &[]);
+            assert_eq!(t.g.waits_at(&t.w, 1), None, "her explosion first");
+            assert_eq!(state(&t, 1, life - 1), Open);
+            assert!(matches!(state(&t, 1, life), Growing(_)));
+            t.run(100, &[]);
+            assert_eq!(t.g.waits_at(&t.w, 1), Some(seat));
+            assert_eq!(t.g.waits_at(&t.w, 0), None);
+            let left = t.w.players[1].enter_delay;
+            t.run(left - 20, &[]);
+            assert!(matches!(state(&t, 1, life), Opening(500..)));
+            t.run(22, &[]);
+            assert!(alive(&t.w, 1));
+            assert_eq!(state(&t, 1, life), Open);
+            assert_eq!(t.g.waits_at(&t.w, 1), None);
+            assert_eq!(place(&t.w, 1), seat);
+            assert_eq!(t.w.players[1].ship.direction(), 20);
+            t.w.duty_mut(1).unwrap().protected = false;
+        }
+        // The third death is the last.
+        t.w.kill(1, 0);
+        t.run(3, &[]);
+        assert_eq!(t.g.rounds, [1, 0]);
+        t.run(RESULT + 5, &[]);
+        assert!(matches!(state(&t, 1, 0), Growing(_)));
+        assert_eq!(state(&t, 1, 1), Waiting);
+    }
+
+    #[test]
+    fn a_map_without_pods_plays_as_before() {
+        let mut t = begin();
+        t.go();
+        assert!(t.g.view().nests.iter().all(Vec::is_empty));
+        t.w.kill(0, 1);
+        t.run(100, &[]);
+        assert_eq!(t.g.waits_at(&t.w, 0), None);
     }
 
     #[test]

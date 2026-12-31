@@ -82,6 +82,9 @@ pub struct Game {
     /// While spectating: the player we watch (chosen with Tab from the
     /// roster's tick), whose view the screen, radar and sounds use.
     pub watched: Option<u16>,
+    /// Where the screen is while our ship (or the watched one) is away: a
+    /// Killer Wasp queen's pod.
+    waits: Option<Ship>,
     /// The arena's own team spawns (Zone Admin > Arena settings), when
     /// they differ from the ship settings file's `[Spawn]`.
     pub spawn_override: Option<[sim::settings::SpawnArea; 4]>,
@@ -348,6 +351,7 @@ impl Game {
             zone_arenas: None,
             carried: None,
             watched: None,
+            waits: None,
             spawn_override: None,
             scripted: Vec::new(),
             names: Vec::new(),
@@ -409,6 +413,9 @@ impl Game {
     /// watched player's (Continuum's spectator view follows them: the
     /// map, the ships, the radar and the sounds).
     pub fn view_ship(&self) -> &Ship {
+        if let Some(s) = &self.waits {
+            return s;
+        }
         if !self.spectating() {
             return self.ship();
         }
@@ -582,6 +589,17 @@ impl Game {
                 crate::freeze_log::event(format_args!("{log}killer wasp: {line}"));
             }
         }
+        // (Nobody is at the screen of an arena that a beacon runs.)
+        let seen = match self.me {
+            NOBODY => None,
+            _ if self.spectating() => self.watched,
+            me => Some(me),
+        };
+        self.waits = seen.and_then(|id| {
+            let (x, y) = self.mode.wasp()?.waits_at(&self.world, id)?;
+            let ship = self.world.players[id as usize].ship;
+            Some(Ship { x, y, ..ship })
+        });
         tick_stage(5, tick);
         self.mode_out.extend(out);
         let mut events = std::mem::take(&mut self.world.events);

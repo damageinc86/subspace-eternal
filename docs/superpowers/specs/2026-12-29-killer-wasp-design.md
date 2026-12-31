@@ -214,6 +214,7 @@ a number make no difference: `freq0_cb_01`, `Freq0 CB 1` and `freq0 cb 1` are th
 | `freq0_cb_01` ... `freq0_cb_12`, `freq1_cb_01` ... `freq1_cb_12` | One cargo bay each [owner]. Both teams need the same number; 4 to 20 work |
 | `freq0 base`, `freq1 base` | The area where a team comes back, and can't be hurt until it leaves [call] |
 | `cargo field 1`, `cargo field 2` ... | Areas where the mode spawns the cargo. It chooses the spots itself and spreads them evenly [owner: the mode spawns it] |
+| `freq0 queen pod 1` ..., `freq1 queen pod 1` ... | Where queens come out, section 21 [owner]; none are needed |
 | `station 1 laser & mace` | A whole station: one rectangle, 8 x 4 tiles (lying: left side, right side) or 4 x 8 (standing: upper, lower) [owner, 2026-12-30]. Upgrades: `laser`, `mace`, `sword`, `speed`, `shield`. `station 1 laser` + `station 1 mace` as two halves work too |
 
 - **The track has no direction of its own.** The mode takes the way along the painted tiles from one finish line to
@@ -394,9 +395,25 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
 - **Skill:** how soon they react, how well they aim, how often they get out of the way.
 - **Seats:** people pick; bots take what is left when the last person has picked. Only bots on both teams: the match starts by itself.
 - Measured with `crates/zones/examples/wasp_match.rs`, bots against bots. Aim (section 11): each win 15 to 60%, no round without an end.
-- **Measured** (248 rounds, Normal against Normal): fight 52%, cargo 27%, freighter 22%; Orange 115, Blue 133; half a minute to four minutes, no round without
-  an end. Easy against Hard: 9 rounds to 59.
+- **Measured** (237 rounds, Normal against Normal, with the queens' pods): fight 44%, cargo 34%, freighter 22%; Orange 109, Blue 128; no round without an end.
+  Easy against Hard: 10 rounds to 60.
 - **The push takes 45 seconds, not 75** [call]: at 75 the freighter won 4% of the rounds, at 55 8%, at 35 40%. `push time` in the mode's file.
 - **Found on the way:** the two hives' starting spots weren't matched; Orange's queen needed twice as long to her first station, and Blue won two rounds in three.
   Now one hive's spots are the other's mirror image (or the same distance from the freighter), and the seat decides the spot.
 - Not yet: bots that throw their pods, catch throws, or do what a teammate types.
+
+## 21. The queens' pods (owner, 2026-12-30, evening)
+
+- **Three pods hang from the map's upper border over each hive**, for which the border went up 12 tiles (the map is 160 x 102 now). One pod for each life:
+  the first opens during the countdown, behind the locked doors, and the queen flies out "to use up her first attempt at life"; the second after her first death,
+  the third after her second.
+- **When she dies** her explosion is seen as ever (0.72 s); then her screen waits at her next pod for the rest of the normal death timer (`EnterDelay`), and so
+  does the screen of whoever watches her. The coil round the chamber lights up piece by piece, she takes shape behind the lid's window, it trembles, the lid slides
+  apart with steam, and she is there, nose down. A pod she has left stays open and dark, so everybody sees how many lives are left.
+- Before a round she is out 3 seconds before the doors open (2 before the later rounds) [call].
+- **Regions** `freq0 queen pod 1`, `freq1 queen pod 1` ...: 5 x 6 tiles under a wall. As many for both teams, or none: then queens start as before. With fewer pods than lives
+  they are used again from the first.
+- **Picture** (`pod` in `make_wasp_art.py`): his third design, "closer to our established graphics theme". A capsule seen from the side, oval or angular, wasn't it; seen from
+  above, of the freighter's, dock's and station's own parts, it is. The chamber close to the wall and a plain dark gray bar instead of warning stripes (his changes).
+- `.kw die` kills you, to see it.
+- Preview: `docs/mockups/killer-wasp-queen-pod.gif`.
