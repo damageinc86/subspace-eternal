@@ -2446,3 +2446,5 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   section in the Game mode builder, set "Killer Wasp bots". `cargo run --release -p zones --example wasp_match -- 40` plays bots against bots and counts the wins.
   Push time 75 -> 45 s and matched starting spots came out of that (section 20 of the design). Next: his notes from playing against them; then step 3 when he says so.
 - **Queens' pods built** (his idea and design notes, same evening): three over each hive, one a life; section 21 of the design. The map's border went up 12 tiles.
+- **He played two full matches against the bots** (2026-12-30, build d580828): "that worked perfectly in the game mode builder! ... phenomenal work". Step 2 is done unless he
+  brings notes (skill levels, the 45-second push). Next is step 3, LAN and internet, only when he says so.
