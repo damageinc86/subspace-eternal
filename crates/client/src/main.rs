@@ -3055,6 +3055,9 @@ async fn main() {
         }
         if let Some(s) = &mut script {
             let asked = s.run(&mut game);
+            if let Some(tab) = asked.stats {
+                (stats_window.open, stats_window.tab) = (true, tab.min(2));
+            }
             for line in asked.say {
                 match &mut lan.session {
                     Some(s) => s.command(&line),

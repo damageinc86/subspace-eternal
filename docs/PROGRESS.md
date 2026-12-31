@@ -2465,3 +2465,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   numbers `main` doesn't use (to the server 32 to 34, to the players 42 to 45); network version 22. The SVS bots are exactly `main`'s.
 - Crowns can be switched on beside Killer Wasp, as in any arena.
 - Then on with step 3, LAN and internet: whole matches in the tests, on a good and a bad connection, end alike on every computer, with the same stats.
+- **Step 3 is built** (2026-12-31): roles, strikes, shields, pods, stations and freighter between computers; bots make room for people; stats window; records; arena packs;
+  the zone "Killer Wasp" ready to deploy. Tried with two real programs on one computer. Test list for him: `docs/KILLER-WASP-TEST-GUIDE.md`, "With friends".
+  Next: his test with friends, then step 4 (polish) and the merge, when he says so.

@@ -417,3 +417,20 @@ Not found: how fast KQB's snail is, and how many pods its maps hold. Those are o
   above, of the freighter's, dock's and station's own parts, it is. The chamber close to the wall and a plain dark gray bar instead of warning stripes (his changes).
 - `.kw die` kills you, to see it.
 - Preview: `docs/mockups/killer-wasp-queen-pod.gif`.
+
+## 22. LAN and internet, step 3 (owner, 2026-12-30: "playing with friends lan and internet play, with stats. the next big step.")
+
+- **Who decides what.** Each pilot's own computer: where his ship is, whether an attack hits it, his shield, his death. The host: phase, seats, roles,
+  lives, cargo, stations, freighter. A dash is checked along the way it was told, not where the last news of the dasher left him; a dash that meets a
+  shield elsewhere ends at once here and not only when that computer says so.
+- The host tells the whole state of the match when something in it changes, and once a second in a round (`modes/wasp/net.rs`, `told` and `hear`); between two
+  such words every computer runs clocks, freighter and flights on by itself (`watch`).
+- **Bots make room** [call]: a team of five with a bot in it is not full for a person. The bot without a place goes first, then a worker, the queen last. A bot comes
+  back when he leaves. In the middle of a round he takes the bot's place at once.
+- When the mode moves a person to another team or out to watch, the host tells his computer (`Sent::Order`) and doesn't listen to older news of his team
+  meanwhile. Clicks in the role window aren't shown in the others' chat.
+- **Stats** [call: which numbers]: kills, queens among them, deaths, pods home, thrown in, upgrades, claims, time pushing, blocks, time; the best of each below. In the window
+  of Base Duel's stats, for five seconds by itself after a match. In the zone's records a match is one game, "Orange won 3 - 1", checked by the players' games.
+- **A zone ready to use** [call]: "Killer Wasp", as King of the Hill has one: map, settings, mode and bots built in. After a change of the map run
+  `cargo run -p zones --example wasp_mode_file`.
+- Arena packs and zone crates take the mode; it brings its map and settings along, as Base Duel does.

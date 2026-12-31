@@ -1,8 +1,27 @@
-# Killer Wasp: try it alone
+# Killer Wasp: try it with friends, or alone
 
-This build is for you and the bots, in the Game mode builder. Your friends come next (LAN and internet).
+**Everybody needs this same download.** Older builds can't join it, and it can't join zones that run an older build (network version 22).
 
-## Start it
+## With friends
+
+1. Unzip the download into a new folder on every computer and start `subspace-eternal.exe`.
+2. **You (the host):** in the hangar click **Deployment**, then **Deploy LAN beacon**, then **Killer Wasp**.
+3. Press **Esc**, click **Local VS.**, click your zone's line and enter it.
+4. **Friends in your house:** **Local VS.**, then the zone's line. **Friends elsewhere:** as with every other zone of yours: export the
+   beacon and run it in Zone Host (`ZONE-HOST-TEST-GUIDE.md`), or list it online; they join from there.
+5. Ten bots come in, one every three seconds. When a friend joins, a bot makes room for him; when he leaves, one comes back. Without bots:
+   Zone Admin, Bots, **Recall all**.
+6. Anybody types `.startkw`. The role window opens on every screen; each clicks a role. (Clicking a role of the other team moves you there.)
+7. Play. After the match the stats show for five seconds; the button **Stats for last match** (left of the energy bar) opens them any time, with
+   the tabs Last match, This match and Last round. **Records** keeps the matches.
+
+Worth trying: two queens dash at each other; one dashes into the other's shield; a friend joins in the middle of a round; the queen's player
+leaves in the middle of a round (another one must take over); throw a pod to a friend; block a friend at the freighter.
+
+To make a zone of your own with it: Arena builder, game mode **Killer Wasp** (it brings its map and settings along), save the arena pack, then put it
+into a zone as usual.
+
+## Alone, in the Game mode builder
 
 1. Unzip the download into a new folder and start `subspace-eternal.exe`.
 2. **Engineering > Game mode builder**.

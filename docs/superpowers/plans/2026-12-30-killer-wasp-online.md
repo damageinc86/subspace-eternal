@@ -26,15 +26,15 @@ Player ids differ from computer to computer: everything with an id goes through 
 
 ## Tasks
 
-- [ ] 1 `sim`: strikes told and heard (`Sent::Strike`, `strike_remote`), shield hits told, remote ships and `refit`/`kill`/speed go out as `Sent` orders. Tests as in `remote.rs`.
-- [ ] 2 `modes/wasp/net.rs`: `told`/`hear` with a round trip test; `Wasp::watch`: clocks, freighter, flights and stations run on between two states; own ship: attack, hold, home, safety.
-- [ ] 3 `modes/wasp/stats.rs`: kills, queen kills, deaths, pods delivered, thrown in, upgrades, freighter distance, blocks, stations claimed; per round and match.
-- [ ] 4 `net`: the messages above, with limits; fuzz/round-trip tests as the others have.
-- [ ] 5 `zones/lan/host.rs` and `client/lan/session.rs`: send and take them; who joins late gets the state; who leaves mid-round is replaced as in section 2.
-- [ ] 6 Whole match in a test: host with bots and two sessions, with lost and late packets; every computer agrees on lives, bays, rounds.
-- [ ] 7 Arena packs and zone crates: save the mode, add it to a zone, open it to LAN. Bots chosen in Zone Admin (set "Killer Wasp bots").
-- [ ] 8 Stats window (as Base Duel's), records (matches, wins; kills on bots counted apart, Q29).
-- [ ] 9 Two real programs on one computer; test guide for the owner; PROGRESS, DESIGN, leftovers; build.
+- [x] 1 `sim`: strikes told and heard (`Sent::Strike`, `strike_remote`), shield hits told, remote ships and `refit`/`kill`/speed go out as `Sent` orders. Tests as in `remote.rs`.
+- [x] 2 `modes/wasp/net.rs`: `told`/`hear` with a round trip test; `Wasp::watch`: clocks, freighter, flights and stations run on between two states; own ship: attack, hold, home, safety.
+- [x] 3 `modes/wasp/stats.rs`: kills, queen kills, deaths, pods delivered, thrown in, upgrades, freighter distance, blocks, stations claimed; per round and match.
+- [x] 4 `net`: the messages above, with limits; fuzz/round-trip tests as the others have.
+- [x] 5 `zones/lan/host.rs` and `client/lan/session.rs`: send and take them; who joins late gets the state; who leaves mid-round is replaced as in section 2.
+- [x] 6 Whole match in a test: host with bots and two sessions, with lost and late packets; every computer agrees on lives, bays, rounds.
+- [x] 7 Arena packs and zone crates: save the mode, add it to a zone, open it to LAN. Bots chosen in Zone Admin (set "Killer Wasp bots").
+- [x] 8 Stats window (as Base Duel's), records (matches, wins; kills on bots counted apart, Q29).
+- [x] 9 Two real programs on one computer; test guide for the owner; PROGRESS, DESIGN, leftovers; build.
 
 ## Review focus
 

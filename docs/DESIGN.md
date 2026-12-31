@@ -3276,7 +3276,7 @@ kill the queen three times, fill 12 cargo bays, or bring the freighter over your
 - **The style of our own sounds** (owner, 2026-12-30: "ohhhhh that one is NICE!"): an AdLib chip as in Raptor or Doom, played by an emulator with our own tunes and
   instruments. All of Killer Wasp's sounds are made so. As loud as the green's pickup (`scripts/loudness.py`). Sounds he wants at hand for later: `docs/sound-ideas/`. Ask before replacing an original sound.
 - The style notes come to `main` with this branch's own merge, not before (owner, 2026-12-30).
-- Not yet: bots that know it, LAN and internet, arena packs, stats (steps 2 and 3). The Arena builder says so if such a mode is chosen.
+- LAN and internet, stats, records, arena packs and a zone ready to use: built 2026-12-31 (section 22 of the design). Bots make room for people.
 - Developer option `SSR_SCRIPT=<file>`: types mode commands, places the ship, holds keys and saves pictures at given ticks (`dev_script.rs`).
 
 ## King of the Hill and crowns in any arena (owner, 2026-12-30; branch `legacy-mode-king-of-the-hill`)

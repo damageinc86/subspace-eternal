@@ -381,10 +381,10 @@ that it still happens before fixing it.
   `docs/DESIGN.md`, "Walls as solid as they look". (Numbered after L43, the last one on
   the `internet-multiplayer` branch.)
 
-- **L54. Killer Wasp, what comes next** (2026-12-30; branch `possible-game-mode-killer-wasp`): step 2, bots, is built; for later: bots that throw pods
-  into bays, catch throws, and do what a teammate types on team chat; step 3, LAN and internet, arena packs, stats and records (`PROTOCOL` goes up); step 4,
-  real pictures and polish. The guitar, the sword clang and the sounds of sword and mace are computed placeholders: files called `kwstart.wav`,
-  `kwsword.wav`, `kwmace.wav`, `kwdash.wav`, `kwlaser.wav` and `kwround.wav` in a sound pack replace them.
+- **L54. Killer Wasp, what comes next** (2026-12-30; branch `possible-game-mode-killer-wasp`): steps 2 (bots) and 3 (LAN, internet, stats, records, arena packs, built-in zone) are built; for later: bots that throw pods
+  into bays, catch throws, and do what a teammate types on team chat; step 4, polish. To ask him: is Normal too easy or too hard, is the push of 45 seconds
+  too fast, is the laser too strong on the open map; does he like bots filling up the ready-made zone from the start.
+
 ## Settled
 
 - **Q47** (2026-12-30): a thrown nugget rolls out like the original's ball, but **only teammates catch it**; an enemy knocks it away, and then nobody

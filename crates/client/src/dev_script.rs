@@ -8,6 +8,7 @@
 //! 210 hold up fire          the keys held from now on (none: let go)
 //! 240 spectate              leave play, or come back
 //! 250 shot /tmp/a.png       save the picture
+//! 260 stats 1              open the stats window on its second tab
 //! 300 quit
 //! ```
 
@@ -27,6 +28,8 @@ pub struct Asked {
     pub shot: Option<String>,
     pub quit: bool,
     pub say: Vec<String>,
+    /// Open the stats window on this tab.
+    pub stats: Option<usize>,
 }
 
 impl Script {
@@ -85,6 +88,7 @@ impl Script {
                     asked.shot = Some(rest.to_owned());
                     break;
                 }
+                "stats" => asked.stats = rest.parse().ok(),
                 "quit" => asked.quit = true,
                 _ => eprintln!("SSR_SCRIPT: what is \"{line}\"?"),
             }
