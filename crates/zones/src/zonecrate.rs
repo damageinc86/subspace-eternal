@@ -61,8 +61,12 @@ impl ZoneCrate {
 
 /// The built-in arenas a zone can use: crate key and arena name. They
 /// bring their bots (their deploy rules are built in).
-pub const BUILTIN_ARENAS: [(&str, &str); 3] =
-    [("svs", "svs"), ("trench", "trench"), ("king", "king")];
+pub const BUILTIN_ARENAS: [(&str, &str); 4] = [
+    ("svs", "svs"),
+    ("trench", "trench"),
+    ("king", "king"),
+    ("killer-wasp", "killerwasp"),
+];
 
 /// An arena's name as SubSpace/Continuum writes them: all lowercase, no
 /// spaces (owner, 2026-12-09). A pack "Flag Rush" is arena "flagrush".
@@ -428,7 +432,12 @@ mod tests {
         assert_eq!(arena_name("  My  Big Arena "), "mybigarena");
         assert_eq!(
             BUILTIN_ARENAS,
-            [("svs", "svs"), ("trench", "trench"), ("king", "king")]
+            [
+                ("svs", "svs"),
+                ("trench", "trench"),
+                ("king", "king"),
+                ("killer-wasp", "killerwasp")
+            ]
         );
         // Older zone files: names shown the new way, packs still found.
         let bytes = write_zone("Z", &[svs(), pack("Flag Rush")]);

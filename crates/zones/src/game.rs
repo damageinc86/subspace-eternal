@@ -1702,6 +1702,42 @@ mod tests {
         assert!(g.world.flag_game.flags.is_empty());
     }
 
+    /// The built-in Killer Wasp zone: its mode was made for the map as it is,
+    /// and its bots play a match in it.
+    #[test]
+    fn the_killer_wasp_zone_plays() {
+        let mut g = from_builtin("killer-wasp");
+        let modes::ModeKind::KillerWasp(r) = &g.mode_info.kind else {
+            panic!()
+        };
+        let map = include_bytes!("../../../assets/maps/killer-wasp.lvl");
+        assert!(
+            r.fits_map("killer-wasp.lvl", map),
+            "run the example wasp_mode_file"
+        );
+        assert!(g.world.flags_off && g.world.warp_off);
+        assert_eq!(g.bots.lineup.bots.len(), 10);
+        for _ in 0..4000 {
+            g.run_tick(Input::NONE);
+            g.events.clear();
+        }
+        // We have a place, and so nine of them are there.
+        assert_eq!(g.bots.ids().len(), 9);
+        assert!(g.mode_command(".startkw"));
+        let mut won = false;
+        for _ in 0..200_000 {
+            g.run_tick(Input::NONE);
+            g.events.clear();
+            won |= std::mem::take(&mut g.mode_out)
+                .iter()
+                .any(|o| matches!(o, modes::Out::RoundWon { .. }));
+            if won {
+                break;
+            }
+        }
+        assert!(won);
+    }
+
     /// Who wins rounds: bots who know about crowns, or the same bots
     /// without that? Same pilots, sides swapped.
     /// cargo test -p zones king_bots_report -- --ignored --nocapture

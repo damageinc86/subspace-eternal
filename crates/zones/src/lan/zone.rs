@@ -171,7 +171,7 @@ mod freeze {
     #[test]
     #[ignore = "a measurement"]
     fn first_bots() {
-        for key in ["svs", "trench", "king"] {
+        for key in ["svs", "trench", "king", "killer-wasp"] {
             for set in bots::set::builtin_sets() {
                 let g = Zone::built_in(key).unwrap().host(0).unwrap();
                 let mut host = crate::lan::host::Host::new(g, "1");

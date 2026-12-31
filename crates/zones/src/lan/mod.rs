@@ -11,8 +11,9 @@ pub mod wire;
 pub mod zone;
 
 /// Zones that need no download: (key, name).
-pub const BUILT_IN: [(&str, &str); 3] = [
+pub const BUILT_IN: [(&str, &str); 4] = [
     ("svs", "SVS"),
     ("trench", "Trench Wars"),
     ("king", "King of the Hill"),
+    ("killer-wasp", "Killer Wasp"),
 ];
