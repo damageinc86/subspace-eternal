@@ -570,8 +570,10 @@ impl Session {
                 } else if !f.spectating && p.frequency != f.freq {
                     game.world.outside(|w| w.change_frequency(me, f.freq));
                 }
-                // (In Killer Wasp the role decides the ship.)
-                if game.mode.wasp().is_none() {
+                // (In Killer Wasp the role decides the ship, and where it is.)
+                if let Some(w) = game.mode.wasp() {
+                    w.show_homes(&mut game.world);
+                } else {
                     if !f.spectating && kind(f.ship) != p.kind {
                         game.world.outside(|w| w.change_ship(me, kind(f.ship)));
                     }
@@ -4465,7 +4467,7 @@ mod tests {
         let (px, py) = (v.nests[0][0].x, v.nests[0][0].y);
         let s = *l.pilots[2].game.ship();
         assert!(
-            (s.x - px).abs() < 16_000 * 3 && s.y > py + 16_000 * 4,
+            (s.x - px).abs() < 16_000 * 3 && (py + 16_000 * 4..py + 16_000 * 13).contains(&s.y),
             "{s:?} {px} {py}"
         );
         let h = l.host.0.borrow().game.world.players[cy as usize].ship;

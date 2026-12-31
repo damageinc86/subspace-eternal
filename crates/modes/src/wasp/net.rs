@@ -209,6 +209,18 @@ impl Wasp {
                 }
             }
             *self = new;
+            self.show_homes(world);
+        }
+    }
+
+    /// Where everybody comes in from now on: a ship may appear before this
+    /// computer's next tick of the match.
+    pub fn show_homes(&self, world: &mut World) {
+        for id in 0..world.players.len() as u16 {
+            let homes = [0, 1].map(|f| self.home(id, f));
+            if let Some(d) = world.duty_mut(id) {
+                d.homes = homes;
+            }
         }
     }
 
