@@ -467,7 +467,7 @@ pub fn heard(dir: &Path, w: Which, story: &[u8]) -> bool {
 pub fn account(dir: &Path, book: &Id) -> Option<Account> {
     let mut all: Vec<Account> = Account::all(dir)
         .into_iter()
-        .filter(|a| a.is_in(unix()))
+        .filter(|a| a.is_in())
         .collect();
     let last = last(dir, book);
     if last == NONE {
@@ -560,9 +560,9 @@ impl Window {
         self.accounts = Account::all(&self.dir);
         let now = unix();
         let known = self.accounts.iter().map(|a| Known {
-            pilot: a.pilot(now),
+            pilot: a.pilot(),
             open: a.open_requests(now),
-            is_in: a.is_in(now),
+            is_in: a.is_in(),
             must_tell: a.must_tell(),
             flown: account(&self.dir, &a.book).is_some_and(|f| f.id == a.id),
         });
@@ -649,7 +649,7 @@ impl Window {
             let mut a = open(&dir, w)?;
             let mut t = talk(&dir, &all, &w.0)?;
             a.refresh(&mut t)?;
-            let list = if a.is_in(unix()) {
+            let list = if a.is_in() {
                 a.computers(&mut t)?
             } else {
                 Vec::new()

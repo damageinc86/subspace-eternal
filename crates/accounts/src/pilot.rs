@@ -2,16 +2,18 @@
 //! does with them. Each of these waits for a directory's answers and for
 //! slow arithmetic, so they belong on a thread of their own.
 
-use crate::book::{good_name, By, Deed, Hash, Signed, NAME_TAKEN};
+use crate::book::{good_name, Deed, NAME_TAKEN};
 use crate::desk::effort_for;
-use crate::lock::{key_of_words, make_code, new_seed, read_code, stretch_with, weak, work, Seed};
+use crate::lock::{new_seed, stretch, weak, work, Seed};
 use crate::login::{keep, Proving, Setting};
 use crate::people::{Parcel, People, Sealed, Word};
 use crate::results;
 use crate::say::{
-    prove_computer, proven_directory, ticket_words, Computer, Mark, Named, Say, Secret, Tell, PAGE,
+    email_words, prove_computer, proven_directory, ticket_words, Computer, Mark, Named, Say,
+    Secret, Tell, PAGE,
 };
 use crate::squads::SquadDeed;
+pub use crate::story::NEEDS_CODE;
 use crate::story::{Face, Step, Story, Told};
 use crate::swap::{self, Kind, Mate};
 use net::cert::Fingerprint;
@@ -153,6 +155,18 @@ impl Talk {
         }
     }
 
+    /// The database's signature under this step, for a code it sent.
+    fn vouched(&mut self, code: &str, step: &Step) -> Result<net::player::Proof, String> {
+        let s = Say::Code {
+            code: code.to_owned(),
+            step: step.clone(),
+        };
+        match self.ask(&s)? {
+            Tell::Vouched(p) => Ok(p),
+            _ => Err(ODD.into()),
+        }
+    }
+
     /// `Err`: why not.
     pub fn free(&mut self, name: &str) -> Result<(), String> {
         good_name(name)?;
@@ -229,9 +243,9 @@ impl Talk {
     fn new_secret(
         &mut self,
         (mark, root, id): (&Id, &str, &Id),
-        (password, code): (&str, &str),
+        password: &str,
     ) -> Result<(Key, Sealed), String> {
-        let s = stretch_with(mark, root, password, code)?;
+        let s = stretch(mark, root, password)?;
         let master = new_seed()?;
         let locked = s.lock_up(id, &master)?;
         let (setting, request) = Setting::begin(&s.login).ok_or(ODD)?;
@@ -247,7 +261,6 @@ impl Talk {
         let secret = Secret {
             upload: keep(&upload).ok_or(ODD)?,
             locked,
-            coded: !code.is_empty(),
         };
         let k = Key::from_seed(&master);
         let sealed = Sealed::new(id, &k, secret);
@@ -255,13 +268,8 @@ impl Talk {
     }
 
     /// The master key, with the password; locked too.
-    fn log_in(
-        &mut self,
-        who: &Named,
-        (password, code): (&str, &str),
-    ) -> Result<(Sealed, Seed), String> {
-        let wrong = wrong(code);
-        let s = stretch_with(&who.mark, &who.root, password, code)?;
+    fn log_in(&mut self, who: &Named, password: &str) -> Result<(Sealed, Seed), String> {
+        let s = stretch(&who.mark, &who.root, password)?;
         let (p, request) = Proving::begin(&s.login).ok_or(ODD)?;
         let Tell::Login(answer) = self.ask(&Say::Login {
             id: who.id,
@@ -270,11 +278,11 @@ impl Talk {
         else {
             return Err(ODD.into());
         };
-        let last = p.end(&s.login, &answer).ok_or(wrong)?;
+        let last = p.end(&s.login, &answer).ok_or(WRONG)?;
         let Tell::In(sealed) = self.ask(&Say::LoginEnd(last))? else {
             return Err(ODD.into());
         };
-        let master = s.open(&who.id, &sealed.secret.locked).ok_or(wrong)?;
+        let master = s.open(&who.id, &sealed.secret.locked).ok_or(WRONG)?;
         Ok((sealed, master))
     }
 
@@ -284,13 +292,7 @@ impl Talk {
     }
 }
 
-fn wrong(code: &str) -> &'static str {
-    if code.is_empty() {
-        "Name and password don't fit. If your pilot has a pilot code, type it too."
-    } else {
-        "Name, password and pilot code don't fit."
-    }
-}
+const WRONG: &str = "Name and password don't fit.";
 
 impl Drop for Talk {
     fn drop(&mut self) {
@@ -403,24 +405,16 @@ pub fn keep_copy(at: &Path, t: &mut Talk) -> Result<usize, String> {
     }
 }
 
-/// A request that waits.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Open {
-    /// [`Step::link`] of it.
-    pub ask: Hash,
-    /// It counts from then on.
-    pub due: u64,
-    pub deed: Deed,
-}
-
 /// What a pilot may do things with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub master: Id,
     pub devices: Vec<Id>,
-    /// Recovery by email is on.
+    /// An email address is linked.
     pub recovery: bool,
-    pub words: Option<Id>,
+    /// When his password was last changed with a code by email, as far as known
+    /// here.
+    pub reset: Option<u64>,
 }
 
 /// How he stands.
@@ -429,7 +423,6 @@ pub struct Pilot {
     pub id: Id,
     pub name: String,
     pub state: State,
-    pub open: Vec<Open>,
 }
 
 /// A pilot on this computer.
@@ -442,26 +435,23 @@ pub struct Account {
     pub name: String,
     /// This computer's.
     pub key: Key,
-    /// Locked master keys, by what they open; and the pilot code that is in
-    /// the password.
-    locked: Vec<(Id, Vec<u8>, String)>,
+    /// Locked master keys, by what they open.
+    locked: Vec<(Id, Vec<u8>)>,
     /// What his passwords are proven with: a directory may lose it.
     sealed: Vec<Sealed>,
     story: Option<Story>,
-    /// The last step a directory had too, as far as we know.
-    there: Hash,
     /// In our directory somebody else has his name.
     pub clash: bool,
     /// Our directory says this computer isn't on his list any more. (By our
     /// own clock it may be for a while: whoever was away counts later.)
     off: bool,
-    /// The pilot code as he types it, if this computer doesn't know it.
-    typed: String,
+    /// Why no code went to the address he gave when he was made.
+    pub unsent: Option<String>,
 }
 
 /// Files of an account no directory has confirmed begin so.
 const NEW: &str = "new-";
-/// Locked master keys kept: the one now, those asked for, some before.
+/// Locked master keys kept: the one now, and some before.
 const MOST_LOCKED: usize = 8;
 
 fn hex(b: &[u8]) -> String {
@@ -471,17 +461,6 @@ fn hex(b: &[u8]) -> String {
 /// Where a game keeps the pilots of this group.
 pub fn folder(dir: &Path, book: &Id) -> PathBuf {
     dir.join("pilots").join(hex(&book[..8]))
-}
-
-/// What came of [`Account::stop`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stopped {
-    Everywhere,
-    /// The database doesn't know yet.
-    NotThereYet,
-    /// It counts there already: only zones that heard of it late still take
-    /// him.
-    TooLate,
 }
 
 /// What a zone is given at its door.
@@ -535,10 +514,9 @@ impl Account {
             locked: Vec::new(),
             sealed: Vec::new(),
             story: None,
-            there: [0; 32],
             clash: false,
             off: false,
-            typed: String::new(),
+            unsent: None,
         }
     }
 
@@ -560,10 +538,10 @@ impl Account {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let w = W::new(5).raw(&self.book).raw(&self.id).text(&self.name);
-        let w = w.list(&self.locked, |w, (m, l, c)| w.raw(m).bytes(l).text(c));
+        let w = W::new(6).raw(&self.book).raw(&self.id).text(&self.name);
+        let w = w.list(&self.locked, |w, (m, l)| w.raw(m).bytes(l));
         let w = w.list(&self.sealed, |w, s| s.write(w));
-        let w = w.raw(&self.there).u8(u8::from(self.clash));
+        let w = w.u8(u8::from(self.clash));
         let w = w.u8(u8::from(self.off));
         // (It can be long.)
         match &self.story {
@@ -607,8 +585,8 @@ impl Account {
     fn open(file: &Path) -> Option<Account> {
         let b = veil::read(file, Lock::default()).ok()?;
         let mut r = R(&b);
-        let kind = r.u8()?;
-        if !(2..=5).contains(&kind) {
+        // (Older ones were locked with a pilot code: the test network's.)
+        if r.u8()? != 6 {
             return None;
         }
         let key = Key::read(&file.with_extension("key"))?;
@@ -618,53 +596,19 @@ impl Account {
             id: r.take()?,
             name: r.text(64)?,
             key,
-            locked: r.list(|r| {
-                let (m, l) = (r.take()?, r.bytes(1024)?);
-                let code = if kind >= 4 {
-                    r.text(16)?
-                } else {
-                    String::new()
-                };
-                Some((m, l, code))
-            })?,
+            locked: r.list(|r| Some((r.take()?, r.bytes(1024)?)))?,
             sealed: Vec::new(),
             story: None,
-            there: [0; 32],
             clash: false,
             off: false,
-            typed: String::new(),
+            unsent: None,
         };
         let now = unix();
-        if kind == 5 {
-            a.sealed = r.list(Sealed::read)?;
-            (a.there, a.clash, a.off) = (r.take()?, r.flag()?, r.flag()?);
-            if !r.0.is_empty() {
-                a.story = Some(Told::read(&mut r)?.story(now).ok()?.0);
-            }
-            return Some(a);
+        a.sealed = r.list(Sealed::read)?;
+        (a.clash, a.off) = (r.flag()?, r.flag()?);
+        if !r.0.is_empty() {
+            a.story = Some(Told::read(&mut r)?.story(now).ok()?.0);
         }
-        // From before directories were equals.
-        use crate::old::Entry;
-        let stops = r.list(Signed::read)?;
-        let seen: Vec<(Hash, u64)> = r.list(|r| Some((r.take()?, r.u64()?)))?;
-        r.list(Entry::read)?;
-        if kind >= 3 {
-            r.list(Entry::read)?;
-            r.u64()?;
-        }
-        let mut all = Vec::new();
-        for _ in 0..r.u32()? {
-            let mut e = Entry::read(&mut r)?;
-            let link = e.signed.link();
-            e.time = seen.iter().find(|s| s.0 == link).map_or(e.time, |s| s.1);
-            all.push(e);
-        }
-        let (mut s, _) = crate::old::told(a.book, &all).story(now).ok()?;
-        for x in stops {
-            // (One that came to nothing is refused.)
-            let _ = s.add(&Step::old(x), now);
-        }
-        a.story = Some(s);
         Some(a)
     }
 
@@ -744,16 +688,15 @@ impl Account {
         self.file.with_extension("chats")
     }
 
-    /// How he stands, by this computer's clock.
-    pub fn face(&self, now: u64) -> Option<Face> {
-        self.story.as_ref().map(|s| s.view(now))
+    /// How he stands.
+    pub fn face(&self) -> Option<Face> {
+        self.story.as_ref().map(|s| s.face().clone())
     }
 
-    pub fn pilot(&self, now: u64) -> Option<Pilot> {
-        let f = self.face(now)?;
+    pub fn pilot(&self) -> Option<Pilot> {
+        let f = self.face()?;
         Some(Pilot {
             id: f.id,
-            open: self.open_requests(now),
             name: f.name,
             state: State {
                 master: f.master,
@@ -766,58 +709,28 @@ impl Account {
                     false => f.devices,
                 },
                 recovery: !f.vouch.is_empty(),
-                words: f.words,
+                reset: self.story.as_ref().and_then(Story::reset_at),
             },
         })
     }
 
-    /// Requests that wait.
-    pub fn open_requests(&self, now: u64) -> Vec<Open> {
-        let Some(s) = &self.story else {
-            return Vec::new();
-        };
-        let open = s.view(now).open;
-        open.into_iter()
-            .map(|o| Open {
-                ask: o.ask,
-                due: s.due(&o),
-                deed: o.deed,
-            })
-            .collect()
-    }
-
-    /// A directory has to hear of something yet.
-    pub fn must_tell(&self) -> bool {
-        self.story
-            .as_ref()
-            .is_some_and(|s| s.face().last != self.there)
+    /// Whether taking this one off his list needs a code from his email.
+    pub fn needs_code(&self, device: &Id) -> bool {
+        let Some(f) = self.face() else { return false };
+        let keep: Vec<Id> = f.devices.iter().copied().filter(|d| d != device).collect();
+        let here = f.devices.iter().position(|d| *d == self.key.id());
+        f.removes_older(&keep, here.unwrap_or(usize::MAX))
     }
 
     /// Whether his directory has this computer on his list.
-    pub fn is_listed(&self, now: u64) -> bool {
-        !self.off && self.is_in(now)
+    pub fn is_listed(&self) -> bool {
+        !self.off && self.is_in()
     }
 
     /// Whether this computer may fly him, now.
-    pub fn is_in(&self, now: u64) -> bool {
+    pub fn is_in(&self) -> bool {
         let me = self.key.id();
-        self.face(now).is_some_and(|f| f.devices.contains(&me))
-    }
-
-    /// A zone hands on his story as it knows it: there may be requests in it
-    /// that no directory told us. Whether something is news.
-    pub fn hear(&mut self, told: &[u8]) -> Result<bool, String> {
-        let Some(t) = Told::read(&mut R(told)).filter(|t| t.mark == self.book) else {
-            return Ok(false);
-        };
-        let Some(s) = &mut self.story else {
-            return Ok(false);
-        };
-        let news = s.take(&t.steps, None, unix()).news > 0;
-        if news {
-            self.save()?;
-        }
-        Ok(news)
+        self.face().is_some_and(|f| f.devices.contains(&me))
     }
 
     pub fn pass(&self) -> Pass {
@@ -845,34 +758,8 @@ impl Account {
     pub fn refresh(&mut self, t: &mut Talk) -> Result<bool, String> {
         let now = unix();
         let mine = self.story.as_mut().ok_or(ODD)?;
-        let was = (
-            mine.face().last,
-            mine.work,
-            self.clash,
-            self.there,
-            self.off,
-        );
-        // What he asked for here counts now: said once, so that all know.
+        let was = (mine.face().last, mine.work, self.clash, self.off);
         let me = self.key.id();
-        let due = (mine.face().open.iter()).find(|o| {
-            let ours = match &o.deed {
-                Deed::Ask { device, .. } => *device == me,
-                _ => mine.face().devices.contains(&me),
-            };
-            ours && mine.due(o) <= now
-        });
-        if let Some(ask) = due.map(|o| o.ask) {
-            let last = mine.face().last;
-            let s = Step::new(
-                &self.book,
-                self.id,
-                last,
-                Deed::Count(ask),
-                &[&self.key],
-                None,
-            );
-            let _ = mine.add(&s, now);
-        }
         for round in 0..2 {
             let theirs = t.story(&self.id)?;
             let mine = self.story.as_mut().ok_or(ODD)?;
@@ -883,9 +770,9 @@ impl Account {
             }
             let mut lacks = true;
             if let Some(p) = &theirs {
-                let took = mine.take(&p.told.steps, None, now);
+                mine.take(&p.told.steps, None, now);
                 mine.show_work(p.told.work);
-                let there = p.told.story(now).ok().map(|s| s.0.view(now));
+                let there = p.told.story(now).ok().map(|s| s.0.face().clone());
                 self.off = there.is_some_and(|f| !f.devices.contains(&me));
                 let has = |s: &Sealed| p.sealed.iter().any(|x| x.master == s.master);
                 let master = mine.face().master;
@@ -893,16 +780,9 @@ impl Account {
                 lacks = p.told.steps != mine.steps()
                     || p.told.work != mine.work
                     || ours.is_some_and(|s| !has(s));
-                // (It has a step more, which must wait a while here.)
-                if took.waits.is_some() && p.told.steps.starts_with(mine.steps()) {
-                    lacks = false;
-                }
                 // (It heard ours, and stays with its own.)
                 if round > 0 {
                     mine.follow(&p.told, now);
-                }
-                if p.told.steps == mine.steps() {
-                    self.there = mine.face().last;
                 }
             }
             if !lacks || round > 0 {
@@ -916,13 +796,7 @@ impl Account {
         let named = t.who(&self.name)?;
         self.clash = named.first().is_some_and(|n| n.id != self.id);
         let mine = self.story.as_ref().ok_or(ODD)?;
-        let is = (
-            mine.face().last,
-            mine.work,
-            self.clash,
-            self.there,
-            self.off,
-        );
+        let is = (mine.face().last, mine.work, self.clash, self.off);
         if is != was {
             self.save()?;
         }
@@ -969,9 +843,9 @@ impl Account {
         let me = self.key.id();
         let weak = matches!(
             deed,
-            Deed::Ask { .. } | Deed::Register { .. } | Deed::Count(_) | Deed::Device(_)
+            Deed::Reset { .. } | Deed::Register { .. } | Deed::Device(_)
         );
-        let listed = self.face(unix()).is_some_and(|f| f.devices.contains(&me));
+        let listed = self.face().is_some_and(|f| f.devices.contains(&me));
         let hand = (!weak && listed).then_some(&self.key);
         Step::new(&self.book, self.id, last, deed, keys, hand)
     }
@@ -981,26 +855,22 @@ impl Account {
     /// guesses at it there can hold him up here.)
     fn master(&mut self, t: &mut Talk, password: &str) -> Result<Key, String> {
         self.refresh(t)?;
-        let now = self.face(unix()).ok_or(ODD)?.master;
+        let now = self.face().ok_or(ODD)?.master;
         if self.locked.iter().any(|l| l.0 == now) {
             return self.master_here(password);
         }
-        let code = match self.code_is_unknown() {
-            true => self.typed.clone(),
-            false => self.code().to_owned(),
-        };
         let who = Named {
             id: self.id,
             mark: self.book,
             root: self.story.as_ref().ok_or(ODD)?.root().to_owned(),
             name: self.name.clone(),
         };
-        let (sealed, seed) = t.log_in(&who, (password, &code))?;
+        let (sealed, seed) = t.log_in(&who, password)?;
         let k = Key::from_seed(&seed);
         if now != k.id() {
             return Err(ODD.into());
         }
-        self.keep(&k, sealed, &code);
+        self.keep(&k, sealed);
         self.save()?;
         Ok(k)
     }
@@ -1008,12 +878,9 @@ impl Account {
     /// Without a directory.
     fn master_here(&self, password: &str) -> Result<Key, String> {
         let s = self.story.as_ref().ok_or(ODD)?;
-        // (Whoever is to be stopped may count by the clock already.)
-        for m in [s.view(unix()).master, s.face().master] {
-            let Some((_, l, code)) = self.locked.iter().find(|l| l.0 == m) else {
-                continue;
-            };
-            let x = stretch_with(&self.book, s.root(), password, code)?;
+        let m = s.face().master;
+        if let Some((_, l)) = self.locked.iter().find(|l| l.0 == m) {
+            let x = stretch(&self.book, s.root(), password)?;
             let k = x.open(&self.id, l).map(|s| Key::from_seed(&s));
             if let Some(k) = k.filter(|k| k.id() == m) {
                 return Ok(k);
@@ -1023,43 +890,7 @@ impl Account {
     }
 
     fn master_now(&self) -> Option<Id> {
-        self.face(unix()).map(|f| f.master)
-    }
-
-    /// His pilot code; empty if he is from before there were codes.
-    pub fn code(&self) -> &str {
-        let now = self.master_now();
-        let of = |m: &Id| self.locked.iter().find(|l| l.0 == *m);
-        // (After a new password on another computer: it stayed the same.)
-        let l = now.as_ref().and_then(of).or(self.locked.last());
-        l.map_or("", |l| &l.2)
-    }
-
-    /// He got his first one on another computer: only there it is shown.
-    pub fn code_is_unknown(&self) -> bool {
-        let now = self.master_now();
-        let here = now.is_none_or(|m| self.locked.iter().any(|l| l.0 == m));
-        !here && self.code().is_empty()
-    }
-
-    /// Then he types it.
-    pub fn type_code(&mut self, typed: &str) -> Result<(), String> {
-        self.typed = read_code(typed)?;
-        Ok(())
-    }
-
-    /// The code of a new password that doesn't count yet, if it is another.
-    pub fn next_code(&self) -> Option<&str> {
-        let l = self.locked.last().map(|l| &l.2[..])?;
-        (l != self.code()).then_some(l)
-    }
-
-    /// The same for a new password; a new one if he has none.
-    fn code_or_new(&self) -> Result<String, String> {
-        match self.code() {
-            "" => make_code(),
-            c => Ok(c.to_owned()),
-        }
+        self.face().map(|f| f.master)
     }
 
     #[cfg(test)]
@@ -1067,42 +898,12 @@ impl Account {
         self.locked.iter().find_map(|l| s.open(&self.id, &l.1))
     }
 
-    /// As a pilot was before there were codes: another password without one.
-    /// What it is proven with only his directory has.
-    #[cfg(test)]
-    pub fn drop_code(&mut self, t: &mut Talk, password: &str) -> (Id, Secret) {
-        let m = self.master(t, password).unwrap();
-        let who = (&self.book.clone(), &self.root()[..], &self.id.clone());
-        let (k, sealed) = t.new_secret(who, (password, "")).unwrap();
-        let deed = Deed::Renew {
-            master: k.id(),
-            keep: self.face(unix()).unwrap().devices,
-        };
-        let secret = sealed.secret.clone();
-        self.act_anew(t, (&k, sealed, ""), deed, &[&m, &k], "")
-            .unwrap();
-        self.locked.retain(|l| l.0 == k.id());
-        self.sealed.clear();
-        std::fs::remove_file(self.file.with_extension("pilot")).unwrap();
-        self.save().unwrap();
-        (k.id(), secret)
-    }
-
-    /// (From before there were codes, it may come without a signature: with
-    /// the master key we give it one, if there is a code.)
-    fn keep(&mut self, master: &Key, sealed: Sealed, code: &str) {
+    fn keep(&mut self, master: &Key, sealed: Sealed) {
         let id = master.id();
         self.locked.retain(|l| l.0 != id);
-        let locked = sealed.secret.locked.clone();
-        self.locked.push((id, locked, code.to_owned()));
-        if sealed.secret.coded {
-            let good = match sealed.is_real(&self.id) {
-                true => sealed,
-                false => Sealed::new(&self.id, master, sealed.secret),
-            };
-            self.sealed.retain(|s| s.master != id);
-            self.sealed.push(good);
-        }
+        self.locked.push((id, sealed.secret.locked.clone()));
+        self.sealed.retain(|s| s.master != id);
+        self.sealed.push(sealed);
     }
 
     /// These steps, at a directory; then here.
@@ -1126,7 +927,6 @@ impl Account {
         for s in &steps {
             story.add(s, now)?;
         }
-        self.there = story.face().last;
         self.save()
     }
 
@@ -1135,15 +935,18 @@ impl Account {
     fn act_anew(
         &mut self,
         t: &mut Talk,
-        (master, sealed, code): (&Key, Sealed, &str),
+        (master, sealed): (&Key, Sealed),
         deed: Deed,
         keys: &[&Key],
-        label: &str,
+        code: Option<&str>,
     ) -> Result<(), String> {
-        self.keep(master, sealed.clone(), code);
+        self.keep(master, sealed.clone());
         self.save()?;
-        let s = self.sign(deed, keys);
-        self.act(t, vec![s], Some(sealed), label)
+        let mut s = self.sign(deed, keys);
+        if let Some(code) = code {
+            s.signed.sigs.push(t.vouched(code, &s)?);
+        }
+        self.act(t, vec![s], Some(sealed), "")
     }
 
     fn root(&self) -> String {
@@ -1155,39 +958,42 @@ impl Account {
     pub fn change(&mut self, t: &mut Talk, old: &str, new: &str) -> Result<(), String> {
         good_password(new, &self.name)?;
         let m = self.master(t, old)?;
-        let keep = self.face(unix()).ok_or(ODD)?.devices;
-        self.renew(t, &m, new, keep)
+        let keep = self.face().ok_or(ODD)?.devices;
+        self.renew(t, &m, new, keep, None)
     }
 
-    /// He is from before there were codes: he gets one, with the password he has.
-    /// (Not while something waits: a new lock would end that.)
-    pub fn get_code(&mut self, t: &mut Talk, password: &str) -> Result<(), String> {
+    /// Off his list. The password stays. `code`: from his email, if that computer
+    /// is longer on the list than this one ([`Account::needs_code`]).
+    pub fn remove(
+        &mut self,
+        t: &mut Talk,
+        password: &str,
+        device: &Id,
+        code: &str,
+    ) -> Result<(), String> {
         let m = self.master(t, password)?;
-        let face = self.face(unix()).ok_or(ODD)?;
-        if !self.code().is_empty() {
-            return Ok(());
+        let needs = self.needs_code(device);
+        if needs && code.trim().is_empty() {
+            return Err(NEEDS_CODE.into());
         }
-        if !face.open.is_empty() {
-            return Err("Something you asked for still waits. Get the code when it counts.".into());
-        }
-        self.renew(t, &m, password, face.devices)
-    }
-
-    /// Off his list. The password stays.
-    pub fn remove(&mut self, t: &mut Talk, password: &str, device: &Id) -> Result<(), String> {
-        let m = self.master(t, password)?;
-        let mut keep = self.face(unix()).ok_or(ODD)?.devices;
+        let mut keep = self.face().ok_or(ODD)?.devices;
         keep.retain(|d| d != device);
-        self.renew(t, &m, password, keep)
+        self.renew(t, &m, password, keep, needs.then_some(code))
     }
 
-    fn renew(&mut self, t: &mut Talk, m: &Key, new: &str, keep: Vec<Id>) -> Result<(), String> {
-        let code = self.code_or_new()?;
+    fn renew(
+        &mut self,
+        t: &mut Talk,
+        m: &Key,
+        new: &str,
+        keep: Vec<Id>,
+        code: Option<&str>,
+    ) -> Result<(), String> {
         let who = (&self.book.clone(), &self.root()[..], &self.id.clone());
-        let (k, sealed) = t.new_secret(who, (new, &code))?;
+        let (k, sealed) = t.new_secret(who, new)?;
         let master = k.id();
         let deed = Deed::Renew { master, keep };
-        self.act_anew(t, (&k, sealed, &code), deed, &[m, &k], "")
+        self.act_anew(t, (&k, sealed), deed, &[m, &k], code)
     }
 
     /// Another name, while somebody else has his. Password and all stay.
@@ -1217,123 +1023,59 @@ impl Account {
         self.act(t, vec![s], None, "")
     }
 
-    /// Recovery by email, on (to this address) or off. `second`: another
-    /// directory. Then neither of them alone can say it was him.
-    pub fn email(
+    /// Codes go to this address from now on, once [`Account::linked`] says that
+    /// one came there. `old`: the one before, if he had one and this isn't the
+    /// computer he has longest.
+    pub fn link(
         &mut self,
         t: &mut Talk,
-        second: Option<&mut Talk>,
         password: &str,
-        to: Option<&str>,
+        (email, old): (&str, &str),
     ) -> Result<(), String> {
         let m = self.master(t, password)?;
-        let mark = to.map(|a| mark_of(&self.id, a)).transpose()?;
-        let mut both = vec![t];
-        both.extend(second.filter(|_| mark.is_some()));
-        both.dedup_by_key(|t| t.key);
-        let named = match mark {
-            Some(_) if both.iter().any(|t| !t.mail) => {
-                return Err(
-                    "This directory sends no recovery emails: leave the address empty.".into(),
-                )
-            }
-            Some(_) => both.iter().map(|t| t.key).collect(),
-            None => Vec::new(),
+        self.link_with(t, &m, (email, old))
+    }
+
+    fn link_with(
+        &mut self,
+        t: &mut Talk,
+        m: &Key,
+        (email, old): (&str, &str),
+    ) -> Result<(), String> {
+        let c = t.link.connection().ok_or(ODD)?;
+        let mark = mark_of(&self.id, email)?;
+        let on = self.face().is_some_and(|f| !f.vouch.is_empty());
+        let step = (!on).then(|| self.sign(Deed::Vouch(vec![t.key]), &[m]));
+        let s = Say::Email {
+            device: self.key.id(),
+            proof: prove_computer(&self.key, &c),
+            sig: m.sign_words(&email_words(&c, &self.id, &mark)),
+            mark,
+            email: email.trim().to_owned(),
+            old: old.trim().to_owned(),
+            step,
         };
-        let s = self.sign(Deed::Vouch(named), &[&m]);
-        self.act(both[0], vec![s], None, "")?;
-        for t in &mut both {
-            if t.story(&self.id)?
-                .is_none_or(|p| p.told.steps.len() < self.steps())
-            {
-                let p = self.parcel().ok_or(ODD)?;
-                t.give(self.id, &p);
-            }
-            self.tell_mark(t, mark)?;
+        match t.ask(&s)? {
+            Tell::Sent => Ok(()),
+            _ => Err(ODD.into()),
         }
-        Ok(())
+    }
+
+    /// The code came; and the other one, if one went to the old address.
+    pub fn linked(&mut self, t: &mut Talk, (code, old): (&str, &str)) -> Result<(), String> {
+        let c = t.link.connection().ok_or(ODD)?;
+        t.done(&Say::Linked {
+            device: self.key.id(),
+            proof: prove_computer(&self.key, &c),
+            code: code.to_owned(),
+            old: old.to_owned(),
+        })?;
+        self.refresh(t).map(|_| ())
     }
 
     #[cfg(test)]
     pub fn story(&self) -> &Story {
         self.story.as_ref().unwrap()
-    }
-
-    fn steps(&self) -> usize {
-        self.story.as_ref().map_or(0, |s| s.steps().len())
-    }
-
-    /// The address, scrambled, only for a directory he named.
-    fn tell_mark(&self, t: &mut Talk, mark: Option<Mark>) -> Result<(), String> {
-        let c = t.link.connection().ok_or(ODD)?;
-        t.done(&Say::Email {
-            device: self.key.id(),
-            proof: prove_computer(&self.key, &c),
-            mark,
-        })
-    }
-
-    /// Twelve words from now on (in a week).
-    pub fn words(&mut self, t: &mut Talk, password: &str, words: &str) -> Result<(), String> {
-        let w = key_of_words(words)?;
-        let m = self.master(t, password)?;
-        let s = self.sign(Deed::Words(w.id()), &[&m, &w]);
-        self.act(t, vec![s], None, "")
-    }
-
-    /// The password is forgotten, but this is one of his computers.
-    pub fn ask_here(&mut self, t: &mut Talk, new: &str) -> Result<(), String> {
-        good_password(new, &self.name)?;
-        self.refresh(t)?;
-        let code = self.code_or_new()?;
-        let who = (&self.book.clone(), &self.root()[..], &self.id.clone());
-        let (k, sealed) = t.new_secret(who, (new, &code))?;
-        let deed = Deed::Ask {
-            by: By::Device,
-            master: k.id(),
-            device: self.key.id(),
-        };
-        let me = self.key.again();
-        self.act_anew(t, (&k, sealed, &code), deed, &[&me, &k], "")
-    }
-
-    /// "That wasn't me." Works without a directory too: his game tells every
-    /// zone he enters, and a directory as soon as it can
-    /// ([`Account::refresh`]).
-    pub fn stop(
-        &mut self,
-        t: Result<Talk, String>,
-        password: &str,
-        ask: Hash,
-    ) -> Result<Stopped, String> {
-        let mut t = t;
-        let m = match self.master_here(password) {
-            Ok(m) => m,
-            Err(e) => match &mut t {
-                Ok(t) => self.master(t, password)?,
-                Err(_) => return Err(e),
-            },
-        };
-        let s = self.sign(Deed::Stop(ask), &[&m]);
-        let story = self.story.as_mut().ok_or(ODD)?;
-        if story.add(&s, unix()).is_err() {
-            // (It isn't open any more.)
-            return Ok(Stopped::TooLate);
-        }
-        self.save()?;
-        let known = match t {
-            Ok(mut t) => self.refresh(&mut t).is_ok(),
-            Err(_) => false,
-        };
-        // (Somewhere it counted already, and that stands.)
-        let story = self.story.as_ref().ok_or(ODD)?;
-        Ok(if !story.steps().contains(&s) {
-            Stopped::TooLate
-        } else if known && !self.must_tell() {
-            Stopped::Everywhere
-        } else {
-            Stopped::NotThereYet
-        })
     }
 }
 
@@ -1392,9 +1134,7 @@ fn make_with(
     match t.free(name) {
         // Made already, but the answer got lost on the way.
         Err(e) if e == NAME_TAKEN => {
-            let code = Coming::of(dir, name).code;
-            let done = enter(dir, t, (name, password, &code), label);
-            return done.map_err(|_| e);
+            return enter(dir, t, (name, password), label).map_err(|_| e);
         }
         r => r?,
     }
@@ -1410,28 +1150,21 @@ fn make_with(
     let id = key.id();
     let mut a = Account::new(dir, mark, id, name, key);
     let made = (|| {
-        let to = to.map(|e| mark_of(&id, e)).transpose()?;
-        let coming = Coming::begin(dir, name)?;
-        let (m, sealed) = t.new_secret((&mark, name, &id), (password, &coming.code))?;
+        // (A slip in it shows before anything is made.)
+        to.map(|e| mark_of(&id, e)).transpose()?;
+        let (m, sealed) = t.new_secret((&mark, name, &id), password)?;
         let deed = Deed::Register {
             name: name.to_owned(),
             master: m.id(),
-            recovery: false,
         };
         let n = work(&effort_for(&mark, &id, name));
         let me = a.key.again();
         let begin = a.sign(deed, &[&m, &me]);
         let now = unix();
-        let mut s = Story::new(mark, n, std::slice::from_ref(&begin), None, now)?.0;
-        let mut steps = vec![begin];
-        if to.is_some() {
-            let v = Deed::Vouch(vec![t.key]);
-            let v = Step::new(&mark, id, s.face().last, v, &[&m], Some(&me));
-            s.add(&v, now)?;
-            steps.push(v);
-        }
-        (a.there, a.story) = (s.face().last, Some(s));
-        a.keep(&m, sealed.clone(), &coming.code);
+        let s = Story::new(mark, n, std::slice::from_ref(&begin), None, now)?.0;
+        let steps = vec![begin];
+        a.story = Some(s);
+        a.keep(&m, sealed.clone());
         a.save()?;
         t.done(&Say::Register {
             mark,
@@ -1440,15 +1173,15 @@ fn make_with(
             work: n,
             label: label.to_owned(),
         })?;
-        Ok((to, coming))
+        Ok(m)
     })();
     match made {
-        Ok((to, coming)) => {
+        Ok(m) => {
             a.move_in()?;
-            if to.is_some() {
-                a.tell_mark(t, to)?;
-            }
-            Ok(coming.arrived(a))
+            // (He has his pilot, whatever becomes of that: he can link it later.)
+            let sent = to.map(|e| a.link_with(t, &m, (e, "")));
+            a.unsent = sent.and_then(Result::err);
+            Ok(a)
         }
         Err(e) => {
             let _ = a.forget();
@@ -1457,42 +1190,10 @@ fn make_with(
     }
 }
 
-/// The pilot code of a password that is just being set: on the disk before a
-/// directory has it. If its answer got lost, he couldn't know his code.
-struct Coming {
-    at: PathBuf,
-    code: String,
-}
-
-impl Coming {
-    fn of(dir: &Path, name: &str) -> Coming {
-        let name = net::cert::sha256(name.trim().to_ascii_lowercase().as_bytes());
-        let at = dir.join("pilots").join(format!("{}.code", hex(&name[..8])));
-        let b = veil::read(&at, Lock::default()).unwrap_or_default();
-        let code = String::from_utf8(b).unwrap_or_default();
-        Coming { at, code }
-    }
-
-    fn begin(dir: &Path, name: &str) -> Result<Coming, String> {
-        let mut c = Coming::of(dir, name);
-        if c.code.is_empty() {
-            c.code = make_code()?;
-            veil::write(&c.at, Lock::default(), c.code.as_bytes())?;
-        }
-        Ok(c)
-    }
-
-    /// His account has it now.
-    fn arrived(self, a: Account) -> Account {
-        let _ = std::fs::remove_file(self.at);
-        a
-    }
-}
-
 /// The account of this pilot that is here already and works.
 fn here(dir: &Path, id: &Id) -> Option<Account> {
     let mut all = Account::all(dir).into_iter();
-    all.find(|a| a.id == *id && a.is_listed(unix()))
+    all.find(|a| a.id == *id && a.is_listed())
 }
 
 const HERE: &str = "This pilot is on this computer already.";
@@ -1501,32 +1202,22 @@ const HERE: &str = "This pilot is on this computer already.";
 pub fn enter(
     dir: &Path,
     t: &mut Talk,
-    (name, password, code): (&str, &str, &str),
+    (name, password): (&str, &str),
     label: &str,
 ) -> Result<Account, String> {
-    let code = read_code(code)?;
-    let coming = Coming::of(dir, name);
     let all = t.who(name)?;
-    let mut codes = vec![code.clone()];
-    if code.is_empty() && !coming.code.is_empty() {
-        // (Given to him, but the answer that he has it got lost; or it never
-        // was.)
-        codes.insert(0, coming.code.clone());
-    }
-    let mut found = Err(wrong(&code).to_owned());
+    let mut found = Err(WRONG.to_owned());
     // (Two may have one name, where groups of directories met.)
-    'all: for who in &all {
-        for code in &codes {
-            match t.log_in(who, (password, code)) {
-                Ok(l) => {
-                    found = Ok((who, code.clone(), l));
-                    break 'all;
-                }
-                Err(e) => found = Err(e),
+    for who in &all {
+        match t.log_in(who, password) {
+            Ok(l) => {
+                found = Ok((who, l));
+                break;
             }
+            Err(e) => found = Err(e),
         }
     }
-    let (who, code, (sealed, seed)) = found?;
+    let (who, (sealed, seed)) = found?;
     let m = Key::from_seed(&seed);
     if here(dir, &who.id).is_some() {
         return Err(HERE.into());
@@ -1536,12 +1227,10 @@ pub fn enter(
         let _ = a.forget();
         return Err(ODD.into());
     }
-    a.keep(&m, sealed, &code);
+    a.keep(&m, sealed.clone());
     let me = a.key.again();
     let s = a.sign(Deed::Device(me.id()), &[&m, &me]);
-    // (With a signature now, if it had none.)
-    let sealed = a.sealed.last().cloned();
-    finish(t, a, s, sealed, label).map(|a| coming.arrived(a))
+    finish(t, a, s, Some(sealed), label)
 }
 
 /// An account of this pilot with a key of its own for this computer.
@@ -1550,7 +1239,7 @@ fn fresh(dir: &Path, t: &mut Talk, who: &Named) -> Result<Account, String> {
     let (s, _) = p.told.story(unix())?;
     let key = device(dir, &s.mark, Some(&who.id), None)?;
     let mut a = Account::new(dir, s.mark, who.id, &s.face().name, key);
-    (a.there, a.story) = (s.face().last, Some(s));
+    a.story = Some(s);
     Ok(a)
 }
 
@@ -1574,133 +1263,31 @@ fn finish(
     }
 }
 
-/// Who is meant, and which directories may say that he asked by email.
-fn named(t: &mut Talk, name: &str) -> Result<Option<(Named, Vec<Id>)>, String> {
-    let Some(who) = t.who(name)?.into_iter().next() else {
-        return Ok(None);
-    };
-    let p = t.story(&who.id)?.ok_or(ODD)?;
-    let (s, _) = p.told.story(unix())?;
-    Ok(Some((who, s.face().vouch.clone())))
-}
-
-/// Ask for a code by email; if two directories have to say so, for one from
-/// each. The answer is the same whether they fit or not; how many codes.
-pub fn mail(all: &mut [Talk], name: &str, email: &str) -> Result<usize, String> {
-    let first = all.first_mut().ok_or(LATE)?;
-    let Some((who, vouch)) = named(first, name)? else {
-        return Ok(1);
-    };
-    // (All or none: a second email makes the first code worthless.)
-    if !vouch.iter().all(|v| all.iter().any(|t| t.key == *v)) {
-        return Err(AWAY.into());
+/// Ask for a code by email. The answer is the same whether name and address fit
+/// or not.
+pub fn mail(t: &mut Talk, name: &str, email: &str) -> Result<(), String> {
+    if !t.mail {
+        return Err("This pilot database sends no emails.".into());
     }
-    let mut asked = 0;
-    for v in &vouch {
-        let t = all.iter_mut().find(|t| t.key == *v).ok_or(AWAY)?;
+    if let Some(who) = t.who(name)?.into_iter().next() {
         let email = email.trim().to_owned();
         t.ask(&Say::Mail { id: who.id, email })?;
-        asked += 1;
     }
-    Ok(asked.max(1))
+    Ok(())
 }
 
-const AWAY: &str = "A directory that has to confirm this pilot's email can't be reached now. Try \
-                    again later, or use the 12 words.";
-
-/// With the code (or both): a new password, and this computer, in a week.
+/// With the code: a new password, and this computer, at once. `others`: his other
+/// computers stay on his list.
 pub fn recover(
     dir: &Path,
-    all: &mut [Talk],
-    (name, codes, new): (&str, &str, &str),
-    label: &str,
-) -> Result<Account, String> {
-    good_password(new, name)?;
-    let first = all.first_mut().ok_or(LATE)?;
-    let (who, vouch) = named(first, name)?.ok_or("That code isn't right, or it is too old.")?;
-    if here(dir, &who.id).is_some() {
-        return Err(HERE.into());
-    }
-    let mut a = fresh(dir, first, &who)?;
-    let coming = Coming::begin(dir, &a.name)?;
-    let done = (|| {
-        let (k, sealed) =
-            all[0].new_secret((&who.mark, &who.root, &who.id), (new, &coming.code))?;
-        a.keep(&k, sealed.clone(), &coming.code);
-        let deed = Deed::Ask {
-            by: By::Email,
-            master: k.id(),
-            device: a.key.id(),
-        };
-        let mut s = a.sign(deed, &[&a.key, &k]);
-        if vouch.is_empty() {
-            return Err("That code isn't right, or it is too old.".into());
-        }
-        let digits: String = codes.chars().filter(char::is_ascii_digit).collect();
-        let codes: Vec<&str> = (0..digits.len().div_ceil(8))
-            .map(|i| &digits[8 * i..(8 * i + 8).min(digits.len())])
-            .collect();
-        if codes.len() < vouch.len() {
-            return Err(format!(
-                "{} emails came, from two directories: type both codes, one after the other.",
-                vouch.len()
-            ));
-        }
-        let mut sigs = Vec::new();
-        for v in &vouch {
-            let t = all.iter_mut().find(|t| t.key == *v).ok_or(AWAY)?;
-            let mut said = Err(String::new());
-            for c in &codes {
-                said = t.ask(&Say::Code {
-                    code: (*c).to_owned(),
-                    step: s.clone(),
-                });
-                if said.is_ok() {
-                    break;
-                }
-            }
-            match said? {
-                Tell::Vouched(p) => sigs.push(p),
-                _ => return Err(ODD.into()),
-            }
-        }
-        s.signed.sigs.extend(sigs);
-        Ok((s, sealed))
-    })();
-    match done {
-        Ok((s, sealed)) => {
-            let t = all.first_mut().ok_or(LATE)?;
-            finish(t, a, s, Some(sealed), label).map(|a| coming.arrived(a))
-        }
-        Err(e) => {
-            let _ = a.forget();
-            Err(e)
-        }
-    }
-}
-
-/// With his twelve words: a new password at once, and this computer only.
-pub fn recover_by_words(
-    dir: &Path,
     t: &mut Talk,
-    (name, words, new): (&str, &str, &str),
+    (name, code, new): (&str, &str, &str),
+    others: bool,
     label: &str,
 ) -> Result<Account, String> {
     good_password(new, name)?;
-    let w = key_of_words(words)?;
-    let no = "These aren't the words of that pilot.";
-    let now = unix();
-    let mut found = None;
-    for who in t.who(name)? {
-        let Some(p) = t.story(&who.id)? else {
-            continue;
-        };
-        if p.told.story(now)?.0.view(now).words == Some(w.id()) {
-            found = Some(who);
-            break;
-        }
-    }
-    let who = found.ok_or(no)?;
+    let no = "That code isn't right, or it is too old.";
+    let who = t.who(name)?.into_iter().next().ok_or(no)?;
     let mut a = match here(dir, &who.id) {
         Some(mut a) => {
             a.refresh(t)?;
@@ -1708,14 +1295,32 @@ pub fn recover_by_words(
         }
         None => fresh(dir, t, &who)?,
     };
-    let coming = Coming::begin(dir, &a.name)?;
-    let (k, sealed) = t.new_secret((&who.mark, &who.root, &who.id), (new, &coming.code))?;
-    a.keep(&k, sealed.clone(), &coming.code);
-    let deed = Deed::ByWords {
-        master: k.id(),
-        device: a.key.id(),
-    };
-    let me = a.key.again();
-    let s = a.sign(deed, &[&w, &k, &me]);
-    finish(t, a, s, Some(sealed), label).map(|a| coming.arrived(a))
+    let done = (|| {
+        let f = a.face().ok_or(ODD)?;
+        if f.vouch.is_empty() {
+            return Err(no.to_owned());
+        }
+        let (k, sealed) = t.new_secret((&who.mark, &who.root, &who.id), new)?;
+        a.keep(&k, sealed.clone());
+        let me = a.key.again();
+        let mut keep = f.devices;
+        keep.retain(|d| others && *d != me.id());
+        let deed = Deed::Reset {
+            master: k.id(),
+            device: me.id(),
+            keep,
+        };
+        let mut s = a.sign(deed, &[&me, &k]);
+        s.signed.sigs.push(t.vouched(code, &s)?);
+        Ok((s, sealed))
+    })();
+    match done {
+        Ok((s, sealed)) => finish(t, a, s, Some(sealed), label),
+        Err(e) => {
+            if a.is_new() {
+                let _ = a.forget();
+            }
+            Err(e)
+        }
+    }
 }

@@ -17,7 +17,6 @@ impl Me {
         let deed = Deed::Register {
             name: name.into(),
             master: master.id(),
-            recovery: false,
         };
         let s = Step::new(&MARK, pc.id(), [0; 32], deed, &[&master, &pc], None);
         let story = Story::new(MARK, 0, &[s], None, unix()).unwrap().0;

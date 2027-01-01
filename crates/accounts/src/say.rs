@@ -11,7 +11,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 12;
+pub const SPEAKS: u16 = 13;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;
@@ -32,8 +32,6 @@ pub struct Secret {
     /// As the directory keeps it ([`crate::login::keep`]).
     pub upload: Vec<u8>,
     pub locked: Vec<u8>,
-    /// A pilot code is in the password: anybody may have this.
-    pub coded: bool,
 }
 
 impl std::fmt::Debug for Secret {
@@ -122,12 +120,26 @@ pub enum Say {
         work: u64,
         label: String,
     },
-    /// Send codes for this pilot to this address, if it is his.
+    /// Codes for this pilot go to this address from now on. `sig`: his password's
+    /// word for it ([`email_words`]). A code goes there first, and if he had
+    /// another address, one to that (`old`), unless this is the computer he has
+    /// longest. The answer is [`Say::Linked`]; a [`Tell::No`] says what is missing.
     Email {
         device: Id,
         proof: Proof,
-        /// None: forget it.
-        mark: Option<Mark>,
+        sig: Proof,
+        mark: Mark,
+        email: String,
+        old: String,
+        /// The first address: his [`crate::book::Deed::Vouch`], for when the code came.
+        step: Option<Step>,
+    },
+    /// Both codes; the second one is empty if none was needed.
+    Linked {
+        device: Id,
+        proof: Proof,
+        code: String,
+        old: String,
     },
     /// Send a code to this address, if it is this pilot's.
     Mail {
@@ -270,6 +282,12 @@ pub fn proven_computer(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
     signed_words(id, &mine(connection), proof)
 }
 
+/// What the password signs for another email address ([`Say::Email`]).
+pub fn email_words(connection: &[u8; 32], pilot: &Id, mark: &Mark) -> Vec<u8> {
+    let head = b"subspace-eternal: codes for my pilot go there\0";
+    [&head[..], connection, pilot, mark].concat()
+}
+
 /// What a database signs about the key its tickets are checked with.
 pub fn ticket_words(tickets: &Id) -> Vec<u8> {
     let head = b"subspace-eternal: my tickets are signed with this\0";
@@ -292,12 +310,6 @@ pub fn speaks(m: &[u8]) -> Option<u16> {
     let mut r = R(m);
     r.u8().filter(|b| *b == OURS)?;
     r.u16()
-}
-
-fn read_mark(r: &mut R) -> Option<Option<Mark>> {
-    let has = r.flag()?;
-    let m = r.take()?;
-    Some(has.then_some(m))
 }
 
 fn head(kind: u8) -> W {
@@ -396,10 +408,25 @@ impl Say {
             Say::Email {
                 device,
                 proof,
+                sig,
                 mark,
-            } => (head(10).raw(device).raw(proof))
-                .u8(u8::from(mark.is_some()))
-                .raw(&mark.unwrap_or_default()),
+                email,
+                old,
+                step,
+            } => {
+                let w = head(10).raw(device).raw(proof).raw(sig).raw(mark);
+                let w = w.text(email).text(old).u8(u8::from(step.is_some()));
+                match step {
+                    Some(s) => s.write(w),
+                    None => w,
+                }
+            }
+            Say::Linked {
+                device,
+                proof,
+                code,
+                old,
+            } => (head(21).raw(device).raw(proof)).text(code).text(old),
             Say::Mail { id, email } => head(11).raw(id).text(email),
             Say::Code { code, step } => step.write(head(12).text(code)),
             Say::Computers { device, proof } => head(13).raw(device).raw(proof),
@@ -463,7 +490,20 @@ impl Say {
             10 => Say::Email {
                 device: r.take()?,
                 proof: r.take()?,
-                mark: read_mark(r)?,
+                sig: r.take()?,
+                mark: r.take()?,
+                email: r.text(MAX_EMAIL)?,
+                old: r.text(MAX_EMAIL)?,
+                step: match r.flag()? {
+                    true => Some(Step::read(r)?),
+                    false => None,
+                },
+            },
+            21 => Say::Linked {
+                device: r.take()?,
+                proof: r.take()?,
+                code: r.text(64)?,
+                old: r.text(64)?,
             },
             11 => Say::Mail {
                 id: r.take()?,

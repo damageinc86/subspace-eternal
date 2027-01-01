@@ -1,5 +1,5 @@
 use super::*;
-use crate::book::{Deed, WAIT};
+use crate::book::Deed;
 use crate::desk::effort_for;
 use crate::lock::{new_seed, work};
 use std::path::PathBuf;
@@ -26,7 +26,6 @@ impl Me {
         let deed = Deed::Register {
             name: name.into(),
             master: master.id(),
-            recovery: false,
         };
         Me {
             start: Step::new(&mark, pc.id(), [0; 32], deed, &[&master, &pc], None),
@@ -70,11 +69,10 @@ impl Me {
     }
 }
 
-fn secret(n: u8, coded: bool) -> Secret {
+fn secret(n: u8) -> Secret {
     Secret {
         upload: vec![n; 40],
         locked: vec![n; 60],
-        coded,
     }
 }
 
@@ -141,19 +139,16 @@ fn nobody_swaps_a_password() {
     let id = me.id();
     me.begin(&mut a, T);
     give(&a, &mut b, &id, T);
-    let s = Sealed::new(&id, &me.master, secret(1, true));
+    let s = Sealed::new(&id, &me.master, secret(1));
     assert!(a.seal(&id, s.clone(), T).unwrap());
-    // Without a pilot code in it it isn't for others.
-    let bare = Sealed::new(&id, &me.master, secret(2, false));
-    assert!(!a.seal(&id, bare, T).unwrap());
     let mut bad = s.clone();
     bad.secret.locked[3] ^= 1;
     assert!(!b.seal(&id, bad, T).unwrap());
-    let other = Sealed::new(&id, &key(), secret(3, true));
+    let other = Sealed::new(&id, &key(), secret(3));
     assert!(!b.seal(&id, other, T).unwrap());
     // Two in his own hand: the same one everywhere.
     assert!(b
-        .seal(&id, Sealed::new(&id, &me.master, secret(4, true)), T)
+        .seal(&id, Sealed::new(&id, &me.master, secret(4)), T)
         .unwrap());
     give(&a, &mut b, &id, T);
     give(&b, &mut a, &id, T);
@@ -178,7 +173,7 @@ fn all_is_there_after_a_new_start() {
     y.rename(&mut p, "Eve", T + 1);
     give(&others, &mut p, &x.id(), T + 2);
     x.renew(&mut others, T + 3);
-    p.seal(&y.id(), Sealed::new(&y.id(), &y.master, secret(1, true)), T)
+    p.seal(&y.id(), Sealed::new(&y.id(), &y.master, secret(1)), T)
         .unwrap();
     let c = give(&others, &mut p, &x.id(), T + 4);
     assert!(c.news);
@@ -234,42 +229,4 @@ fn the_end_that_gave_way_is_gone_from_the_file() {
     assert_eq!((p.named("rex"), p.named("max")), (None, Some(x.id())));
     assert_eq!(p.sums(true), q.sums(true));
     let _ = std::fs::remove_dir_all(at.parent().unwrap());
-}
-
-/// A directory that was switched off hears of a request that has counted
-/// long since.
-#[test]
-fn whoever_was_off_needs_not_wait_again() {
-    let (mut a, mut b, mut c) = (People::new(), People::new(), People::new());
-    let me = Me::new(MARK, "Dave");
-    let id = me.id();
-    for p in [&mut a, &mut b, &mut c] {
-        me.begin(p, T);
-    }
-    let new = key();
-    let deed = Deed::Ask {
-        by: crate::book::By::Device,
-        master: new.id(),
-        device: id,
-    };
-    let last = a.story(&id).unwrap().face().last;
-    let ask = Step::new(&MARK, id, last, deed, &[&me.pc, &new], None);
-    a.add(MARK, 0, &ask, T + 100).unwrap();
-    let last = a.story(&id).unwrap().face().last;
-    let count = Step::new(&MARK, id, last, Deed::Count(ask.link()), &[&me.pc], None);
-    a.add(MARK, 0, &count, T + 100 + WAIT).unwrap();
-    let p = a.parcel(&id).unwrap();
-    let now = T + 200 + WAIT;
-    // (`b` was off, `c` wasn't: somebody makes that up.)
-    let off = Word::Good {
-        from: T + 50,
-        to: now,
-    };
-    assert_eq!(b.take(&p, off, now).unwrap().took.news, 2);
-    let on = Word::Good {
-        from: now - 5,
-        to: now,
-    };
-    let t = c.take(&p, on, now).unwrap().took;
-    assert_eq!((t.news, t.waits), (1, Some(now + WAIT)));
 }

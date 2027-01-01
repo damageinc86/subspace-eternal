@@ -59,7 +59,6 @@ fn a_thousand_lines() {
         let deed = Deed::Register {
             name: format!("Pilot {i}"),
             master: master.id(),
-            recovery: false,
         };
         let s = Step::new(&mark, pc.id(), [0; 32], deed, &[&master, &pc], None);
         known.add(mark, 0, &s, now).unwrap();

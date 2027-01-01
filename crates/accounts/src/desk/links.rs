@@ -352,11 +352,6 @@ impl Call {
 }
 
 impl Desk {
-    #[cfg(test)]
-    pub(super) fn links_test_ahead(&mut self, by: i64) {
-        self.links.slow.push(([1; 32], by));
-    }
-
     pub fn connect_by(&mut self, c: Connect) {
         self.links.connect = Some(c);
     }

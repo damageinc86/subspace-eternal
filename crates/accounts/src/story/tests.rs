@@ -25,7 +25,6 @@ impl Me {
         let deed = Deed::Register {
             name: "Dave".into(),
             master: me.master.id(),
-            recovery: false,
         };
         let s = Step::new(
             &MARK,
@@ -53,94 +52,29 @@ fn renew(s: &Story, old: &Key, new: &Key, hand: Option<&Key>) -> Step {
     did(s, deed, &[old, new], hand)
 }
 
-fn ask(s: &Story, device: &Key, master: &Key) -> Step {
-    let deed = Deed::Ask {
-        by: By::Device,
-        master: master.id(),
-        device: device.id(),
+/// A new password by email: `db` says that the code was right.
+fn reset(s: &Story, db: &Key, (pc, new): (&Key, &Key), keep: Vec<Id>) -> Step {
+    let deed = Deed::Reset {
+        master: new.id(),
+        device: pc.id(),
+        keep,
     };
-    did(s, deed, &[device, master], None)
+    let mut r = did(s, deed, &[pc, new], None);
+    let p = r.vouch(&MARK, db);
+    r.signed.sigs.push(p);
+    r
+}
+
+/// With an address linked at `db`.
+fn linked(me: &Me, s: &Story, db: &Key) -> Story {
+    let v = Deed::Vouch(vec![db.id()]);
+    more(s, &did(s, v, &[&me.master], Some(&me.pc)), T)
 }
 
 fn more(s: &Story, step: &Step, now: u64) -> Story {
     let mut s = s.clone();
     s.add(step, now).unwrap();
     s
-}
-
-#[test]
-fn a_request_counts_after_seven_days_by_the_own_clock() {
-    let (me, s) = Me::new();
-    let (new, old) = (key(), s.clone());
-    let mut s = more(&s, &ask(&s, &me.pc, &new), T);
-    let o = s.face().open[0].clone();
-    let count = did(&s, Deed::Count(o.ask), &[&me.pc], None);
-    assert_eq!(s.add(&count, T + 7 * DAY - 1), Err(TOO_EARLY.into()));
-    assert_eq!(s.face().master, me.master.id());
-    s.add(&count, T + 7 * DAY).unwrap();
-    assert_eq!(s.face().master, new.id());
-    // Who hears of it all at once later waits himself.
-    let mut late = old;
-    let t = late.take(s.steps(), None, T + 8 * DAY);
-    assert_eq!((t.news, t.waits), (1, Some(T + 15 * DAY)));
-    let t = late.take(s.steps(), None, T + 15 * DAY);
-    assert_eq!((t.news, t.waits), (1, None));
-    assert_eq!(late.steps(), s.steps());
-}
-
-#[test]
-fn a_change_with_the_new_password_makes_the_request_count() {
-    let (me, s) = Me::new();
-    let (new, newer) = (key(), key());
-    let mut s = more(&s, &ask(&s, &me.pc, &new), T);
-    let r = renew(&s, &new, &newer, Some(&me.pc));
-    assert_eq!(s.add(&r, T + DAY), Err(TOO_EARLY.into()));
-    s.add(&r, T + 7 * DAY).unwrap();
-    assert_eq!(s.face().master, newer.id());
-}
-
-/// The database of one counted it, that of the other heard the "no" in time.
-/// What is right doesn't depend on when who heard it.
-#[test]
-fn a_no_that_came_late_somewhere_still_counts() {
-    let (me, s) = Me::new();
-    let asked = more(&s, &ask(&s, &me.pc, &key()), T);
-    let o = asked.face().open[0].ask;
-    let stop = did(&asked, Deed::Stop(o), &[&me.master], None);
-    let a = more(&asked, &stop, T + 6 * DAY);
-    let count = did(&asked, Deed::Count(o), &[&me.pc], None);
-    let mut b = more(&asked, &count, T + 7 * DAY);
-    let t = b.take(a.steps(), None, T + 8 * DAY);
-    assert_eq!((t.news, t.lost.len()), (1, 1));
-    assert_eq!(b.steps(), a.steps());
-    let mut a = a;
-    let c = more(&asked, &count, T + 7 * DAY);
-    let t = a.take(c.steps(), None, T + 8 * DAY);
-    assert!(t.news == 0 && t.waits.is_none(), "{t:?}");
-}
-
-/// Somebody has a password from before, and it is no use to him.
-/// Else a directory that lies about times could make his game forget his no.
-#[test]
-fn his_game_gives_up_its_end_only_for_as_much() {
-    let (me, s) = Me::new();
-    let (new, thief) = (key(), key());
-    let mine = more(&s, &renew(&s, &me.master, &new, None), T + 1);
-    let theirs = more(&s, &ask(&s, &me.pc, &thief), T);
-    let mut told = theirs.told();
-    let mut a = mine.clone();
-    assert!(!a.follow(&told, T + 8 * DAY - 1) && a == mine);
-    told.seen = Some(vec![T, T - 30 * DAY]);
-    assert!(
-        !a.follow(&told, T + 2) && a == mine,
-        "the password goes before"
-    );
-    // The other way round it may, once it is old there.
-    let mut b = theirs.clone();
-    assert!(!b.follow(&mine.told(), T + 2));
-    let mut told = mine.told();
-    told.seen = Some(vec![T - 30 * DAY; 2]);
-    assert!(b.follow(&told, T + 2));
 }
 
 #[test]
@@ -219,19 +153,6 @@ fn he_can_settle_two_ends_himself() {
 }
 
 #[test]
-fn a_stolen_computer_cant_fill_the_story() {
-    let (me, s) = Me::new();
-    let mut s = s;
-    for _ in 0..MOST_WEAK {
-        s = more(&s, &ask(&s, &me.pc, &key()), T);
-    }
-    let one = ask(&s, &me.pc, &key());
-    assert!(s.add(&one, T).is_err());
-    s.add(&renew(&s, &me.master, &key(), Some(&me.pc)), T)
-        .unwrap();
-}
-
-#[test]
 fn signatures_cant_be_taken_away_or_used_twice() {
     let (me, s) = Me::new();
     let mut r = renew(&s, &me.master, &key(), Some(&me.pc));
@@ -245,34 +166,82 @@ fn signatures_cant_be_taken_away_or_used_twice() {
     assert!(told.is_err());
 }
 
+/// A code from his email: a new password at once, whoever had the old one.
 #[test]
-fn email_needs_everybody_he_named() {
+fn a_code_by_email_counts_at_once() {
     let (me, s) = Me::new();
-    let (d1, d2, new, pc) = (key(), key(), key(), key());
-    let v = Deed::Vouch(vec![d1.id(), d2.id()]);
-    let s = more(&s, &did(&s, v, &[&me.master], Some(&me.pc)), T);
-    let deed = Deed::Ask {
-        by: By::Email,
-        master: new.id(),
-        device: pc.id(),
+    let (db, pc, new) = (key(), key(), key());
+    let r = reset(&s, &db, (&pc, &new), vec![]);
+    assert!(s.clone().add(&r, T).is_err(), "no address is linked");
+    let s = linked(&me, &s, &db);
+    let r = reset(&s, &db, (&pc, &new), vec![]);
+    let out = more(&s, &r, T + 1);
+    assert_eq!(out.face().master, new.id());
+    assert_eq!(out.face().devices, [pc.id()], "the others are off");
+    assert_eq!((s.reset_at(), out.reset_at()), (None, Some(T + 1)));
+    let both = more(&s, &reset(&s, &db, (&pc, &new), vec![me.pc.id()]), T);
+    assert_eq!(both.face().devices, [me.pc.id(), pc.id()]);
+    // On a computer of his: it stays where it is in the list.
+    let here = more(&s, &reset(&s, &db, (&me.pc, &new), vec![]), T);
+    assert_eq!(here.face().devices, [me.pc.id()]);
+    // Without the database's word, or with somebody else's, it is nothing.
+    let mut bad = r.clone();
+    bad.signed.sigs.pop();
+    assert!(s.clone().add(&bad, T).is_err());
+    let bad = reset(&s, &key(), (&pc, &new), vec![]);
+    assert!(s.clone().add(&bad, T).is_err());
+    // Nobody is put on the list beside him.
+    let bad = reset(&s, &db, (&pc, &new), vec![key().id()]);
+    assert!(s.clone().add(&bad, T).is_err());
+}
+
+/// Somebody learned the password, and has one computer on the list.
+#[test]
+fn who_knows_the_password_cant_shut_him_out() {
+    let (me, s) = Me::new();
+    let (db, thief, new) = (key(), key(), key());
+    let add = |s: &Story| {
+        let d = Deed::Device(thief.id());
+        more(s, &did(s, d, &[&me.master, &thief], None), T)
     };
-    let mut a = did(&s, deed, &[&pc, &new], None);
-    assert!(s.clone().add(&a, T).is_err());
-    let p = a.vouch(&MARK, &d1);
-    a.signed.sigs.push(p);
-    assert!(s.clone().add(&a, T).is_err());
-    let mut twice = a.clone();
-    let p = twice.vouch(&MARK, &d1);
-    twice.signed.sigs.push(p);
-    assert!(s.clone().add(&twice, T).is_err());
-    let p = a.vouch(&MARK, &d2);
-    a.signed.sigs.push(p);
-    s.clone().add(&a, T).unwrap();
-    let same = Deed::Vouch(vec![d1.id(), d1.id()]);
-    assert!(s
+    let only = |s: &Story, hand: Option<&Key>| {
+        let deed = Deed::Renew {
+            master: new.id(),
+            keep: vec![thief.id()],
+        };
+        did(s, deed, &[&me.master, &new], hand)
+    };
+    let l = add(&linked(&me, &s, &db));
+    for hand in [Some(&thief), None] {
+        let r = only(&l, hand);
+        assert_eq!(l.clone().add(&r, T), Err(NEEDS_CODE.into()));
+        let mut r = r;
+        let p = r.vouch(&MARK, &db);
+        r.signed.sigs.push(p);
+        l.clone().add(&r, T).unwrap();
+    }
+    // The address he can't unlink, or name another database for.
+    for to in [vec![], vec![key().id()]] {
+        let v = did(&l, Deed::Vouch(to), &[&me.master], Some(&thief));
+        assert!(l.clone().add(&v, T).is_err());
+    }
+    // The other way round no code is needed.
+    let r = did(
+        &l,
+        Deed::Renew {
+            master: new.id(),
+            keep: vec![me.pc.id()],
+        },
+        &[&me.master, &new],
+        Some(&me.pc),
+    );
+    l.clone().add(&r, T).unwrap();
+    // No address: then nobody could send him one.
+    let without = add(&s);
+    without
         .clone()
-        .add(&did(&s, same, &[&me.master], None), T)
-        .is_err());
+        .add(&only(&without, Some(&thief)), T)
+        .unwrap();
 }
 
 #[test]
@@ -297,8 +266,16 @@ fn another_name_costs_work() {
 #[test]
 fn written_and_read() {
     let (me, s) = Me::new();
-    let s = more(&s, &renew(&s, &me.master, &key(), Some(&me.pc)), T + 5);
-    let s = more(&s, &ask(&s, &me.pc, &key()), T + 9);
+    let new = key();
+    let s = more(&s, &renew(&s, &me.master, &new, Some(&me.pc)), T + 5);
+    let db = key();
+    let v = did(&s, Deed::Vouch(vec![db.id()]), &[&new], Some(&me.pc));
+    let s = more(&s, &v, T + 9);
+    let s = more(
+        &s,
+        &reset(&s, &db, (&key(), &key()), vec![me.pc.id()]),
+        T + 9,
+    );
     for times in [true, false] {
         let mut b = s.told();
         if !times {
@@ -315,41 +292,6 @@ fn written_and_read() {
             assert!(Told::read(&mut R(&b[..n])).is_none());
         }
     }
-}
-
-/// What a book from before holds is a story, with the same signatures.
-#[test]
-fn an_old_books_entries_are_a_story() {
-    let (mark, me) = (key().id(), Me::new().0);
-    let new = key();
-    let (id, by) = (me.pc.id(), By::Device);
-    let begin = Deed::Register {
-        name: "Dave".into(),
-        master: me.master.id(),
-        recovery: true,
-    };
-    let ask = Deed::Ask {
-        by,
-        master: new.id(),
-        device: id,
-    };
-    // (In the book the request went through by the clock.)
-    let deeds: [(Deed, Vec<&Key>); 3] = [
-        (begin, vec![&me.master, &me.pc]),
-        (ask, vec![&me.pc, &new]),
-        (Deed::Recovery(false), vec![&new]),
-    ];
-    let (mut steps, mut last) = (Vec::new(), [0; 32]);
-    for (deed, keys) in deeds {
-        let s = Signed::new(&mark, id, last, deed, &keys);
-        last = s.link();
-        steps.push(Step::old(s));
-    }
-    let told = [T, T + 8 * DAY, T + 16 * DAY];
-    let (s, t) = Story::new(mark, 0, &steps, Some(&told), T + 20 * DAY).unwrap();
-    assert_eq!((t.news, t.why, t.waits), (3, None, None));
-    assert_eq!(s.face().master, new.id());
-    assert_eq!(s.face().last, last);
 }
 
 struct Dice(u64);
@@ -371,6 +313,7 @@ fn everybody_comes_to_the_same_end() {
     for round in 0..150u64 {
         let mut d = Dice(0x9e37_79b9_7f4a_7c15 ^ (round + 1).wrapping_mul(0x5851_f42d));
         let (me, s) = Me::new();
+        let db = key();
         let mut keys: HashMap<Id, Key> = HashMap::new();
         let (first, pc) = (me.master.id(), me.pc.id());
         keys.insert(first, me.master);
@@ -393,19 +336,21 @@ fn everybody_comes_to_the_same_end() {
             let (m, h) = (&keys[&f.master], &keys[&hand]);
             let h = (d.to(4) > 0).then_some(h);
             let new = key();
-            let step = match d.to(6) {
+            let step = match d.to(5) {
                 0 | 1 => renew(&s, m, &new, h),
                 2 => did(&s, Deed::Device(new.id()), &[m, &new], h),
-                3 => ask(&s, &keys[&hand], &new),
-                4 if f.words.is_none() => did(&s, Deed::Words(new.id()), &[m, &new], h),
-                4 => continue,
-                _ => match f.open.first() {
-                    Some(o) => did(&s, Deed::Stop(o.ask), &[m], h),
-                    None => did(&s, Deed::Recovery(d.to(2) == 0), &[m], h),
-                },
+                3 if f.vouch.is_empty() => did(&s, Deed::Vouch(vec![db.id()]), &[m], h),
+                3 => {
+                    let pc = key();
+                    let r = reset(&s, &db, (&pc, &new), vec![hand]);
+                    keys.insert(pc.id(), pc);
+                    r
+                }
+                _ if f.vouch.is_empty() => did(&s, Deed::Vouch(vec![]), &[m], h),
+                _ => continue,
             };
             let ok = at[i].add(&step, now).is_ok();
-            assert!(ok || at[i].face().weak >= MOST_WEAK || f.devices.len() >= MOST_DEVICES);
+            assert!(ok || f.devices.len() >= MOST_DEVICES);
             keys.insert(new.id(), new);
         }
         parted += usize::from(at.iter().any(|a| a.steps() != at[0].steps()));

@@ -372,12 +372,11 @@ impl Known {
     ) -> Option<Known> {
         let mut r = R(told);
         let t = Told::read(&mut r).filter(|_| r.0.is_empty())?;
-        // (How long a request in it waited already is the directory's word.)
         let (s, took) = t.story(now).ok()?;
         if s.id() != *id || took.why.is_some() {
             return None;
         }
-        let f = s.view(now);
+        let f = s.face().clone();
         let stamp = stamp(&s.face().last, &keys);
         let keys = (keys.into_iter())
             .filter(|k| f.devices.contains(&k.device) && k.is_real(&s.mark, id))

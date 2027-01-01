@@ -1,8 +1,5 @@
 use super::*;
-use crate::book::WAIT;
-use crate::lock::make_words;
-use crate::pilot::Stopped;
-use crate::pilot::{self, make, recover, recover_by_words, unix, Account, Found, Talk, LATER};
+use crate::pilot::{self, enter, make, recover, unix, Account, Found, Talk, LATER, NEEDS_CODE};
 use net::memory::Net;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -120,16 +117,24 @@ impl World {
     }
 
     fn dave(&self) -> Account {
-        let who = ("Dave", PASSWORD, "Dave@mail.com");
+        let who = ("Dave", PASSWORD, "");
         make(&self.pc("home"), &mut self.talk(), who, "Living room", None).unwrap()
+    }
+
+    /// With his address linked.
+    fn dave_with_mail(&self) -> Account {
+        let who = ("Dave", PASSWORD, "Dave@mail.com");
+        let mut d = make(&self.pc("home"), &mut self.talk(), who, "Home", None).unwrap();
+        assert_eq!(d.unsent, None);
+        d.linked(&mut self.talk(), (&self.code(1), "")).unwrap();
+        d
     }
 
     /// The code in the newest letter.
     fn code(&self, letters: usize) -> String {
         for _ in 0..5000 {
             let l = self.letters.lock().unwrap();
-            if l.len() >= letters {
-                let t = &l.last().unwrap().1;
+            if let Some(t) = l.get(letters - 1).map(|l| &l.1) {
                 let at = t.find("code is: ").unwrap() + 9;
                 return t[at..at + 9].into();
             }
@@ -148,11 +153,11 @@ impl World {
     }
 
     fn mail(&self, name: &str, to: &str) {
-        assert_eq!(pilot::mail(&mut [self.talk()], name, to), Ok(1));
+        pilot::mail(&mut self.talk(), name, to).unwrap();
     }
 
     fn recover(&self, pc: &str, who: (&str, &str, &str), label: &str) -> Result<Account, String> {
-        recover(&self.pc(pc), &mut [self.talk()], who, label)
+        recover(&self.pc(pc), &mut self.talk(), who, false, label)
     }
 }
 
@@ -166,7 +171,7 @@ impl Drop for World {
 }
 
 fn is(c: &People, a: &Account) -> bool {
-    c.whose(&a.key.id(), unix()) == Some((a.id, true))
+    c.whose(&a.key.id()) == Some((a.id, true))
 }
 
 #[test]
@@ -189,9 +194,9 @@ fn a_pilot_is_made_and_enters_from_another_computer() {
     let e = make(&w.pc("x"), &mut w.talk(), ("Eve", "eve", ""), "", None);
     assert!(e.err().unwrap().contains("10 letters"));
     let e = enter(&w.pc("x"), &mut w.talk(), ("Dave", "seven red tigerz"), "");
-    assert_eq!(e.err().unwrap(), "Name, password and pilot code don't fit.");
+    assert_eq!(e.err().unwrap(), "Name and password don't fit.");
     let e = enter(&w.pc("x"), &mut w.talk(), ("Nobody", PASSWORD), "");
-    assert_eq!(e.err().unwrap(), "Name, password and pilot code don't fit.");
+    assert_eq!(e.err().unwrap(), "Name and password don't fit.");
     assert!(
         Account::all(&w.pc("x")).is_empty(),
         "nothing is left behind"
@@ -212,19 +217,19 @@ fn a_pilot_is_made_and_enters_from_another_computer() {
     assert!(l.computers(&mut w.talk()).is_ok());
     // Off the list; the password is still the same.
     let gone = l.key.id();
-    d.remove(&mut w.talk(), PASSWORD, &gone).unwrap();
+    d.remove(&mut w.talk(), PASSWORD, &gone, "").unwrap();
     assert!(l.computers(&mut w.talk()).is_err());
     let z = w.zone();
-    assert!(is(&z, &d) && z.whose(&gone, unix()) == Some((d.id, false)));
+    assert!(is(&z, &d) && z.whose(&gone) == Some((d.id, false)));
     let mut l = Account::all(&w.pc("laptop")).pop().unwrap();
-    assert!(l.is_in(unix()), "it hasn't heard yet");
-    assert!(l.refresh(&mut w.talk()).unwrap() && !l.is_in(unix()));
+    assert!(l.is_in(), "it hasn't heard yet");
+    assert!(l.refresh(&mut w.talk()).unwrap() && !l.is_in());
     assert!(enter(&w.pc("laptop"), &mut w.talk(), ("Dave", PASSWORD), "").is_ok());
     // Another password: the old one is over.
     d.change(&mut w.talk(), PASSWORD, "eight blue whales")
         .unwrap();
     let e = enter(&w.pc("pc3"), &mut w.talk(), ("Dave", PASSWORD), "");
-    assert_eq!(e.err().unwrap(), "Name, password and pilot code don't fit.");
+    assert_eq!(e.err().unwrap(), "Name and password don't fit.");
     assert!(enter(
         &w.pc("pc3"),
         &mut w.talk(),
@@ -248,6 +253,21 @@ fn pilot_here() -> &'static str {
     "This pilot is on this computer already."
 }
 
+/// A whole folder.
+pub(super) fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let to = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_all(&e.path(), &to)?;
+        } else {
+            std::fs::copy(e.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
 fn walk(d: &Path) -> Vec<PathBuf> {
     let all = std::fs::read_dir(d).unwrap().flatten().map(|e| e.path());
     all.flat_map(|p| if p.is_dir() { walk(&p) } else { vec![p] })
@@ -255,88 +275,126 @@ fn walk(d: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn a_code_by_email_gives_the_pilot_back_in_a_week() {
+fn a_code_by_email_gives_the_pilot_back_at_once() {
     let w = World::new("mail");
-    let mut d = w.dave();
+    let mut d = w.dave_with_mail();
     w.mail("Dave", "other@mail.com");
     w.mail("Nobody", "dave@mail.com");
     w.mail("dave", " DAVE@mail.com");
-    let code = w.code(1);
-    assert_eq!(w.letters.lock().unwrap().len(), 1, "only to his address");
-    assert_eq!(w.letters.lock().unwrap()[0].0, "dave@mail.com");
+    let code = w.code(2);
+    assert_eq!(w.letters.lock().unwrap().len(), 2, "only to his address");
+    assert_eq!(w.letters.lock().unwrap()[1].0, "dave@mail.com");
     let new = "nine green parrots";
     let e = w.recover("new", ("Dave", "0000 0000", new), "");
     assert!(e.err().unwrap().contains("isn't right"));
+    assert!(Account::all(&w.pc("new")).is_empty());
     let r = w.recover("new", ("Dave", &code, new), "New PC").unwrap();
+    assert!(r.is_in());
     let e = w.recover("new2", ("Dave", &code, new), "");
     assert!(e.is_err(), "a code is good once");
-    assert!(!r.is_in(unix()) && d.is_in(unix()));
-    // His own computer warns him.
-    assert!(d.refresh(&mut w.talk()).unwrap());
-    assert_eq!(d.open_requests(unix()).len(), 1);
-    // The old password still works meanwhile, the new one doesn't yet.
-    assert!(enter(&w.pc("a"), &mut w.talk(), ("Dave", new), "").is_err());
-    w.pass(WAIT);
-    assert!(r.is_in(unix()));
+    // The old computer is off the list, and hears why.
+    assert!(d.refresh(&mut w.talk()).unwrap() && !d.is_in());
+    assert!(d.pilot().unwrap().state.reset.is_some());
     assert!(is(&w.zone(), &r) && !is(&w.zone(), &d));
     assert!(enter(&w.pc("a"), &mut w.talk(), ("Dave", new), "").is_ok());
     assert!(enter(&w.pc("b"), &mut w.talk(), ("Dave", PASSWORD), "").is_err());
 }
 
+/// Forgotten, but the computer is still his: it stays, and so may the others.
 #[test]
-fn his_password_stops_a_thief_even_without_the_database() {
-    let mut w = World::new("stop");
-    let mut d = w.dave();
-    let mut thief = Account::all(&w.pc("home")).pop().unwrap();
-    thief.ask_here(&mut w.talk(), "all mine now haha").unwrap();
+fn a_forgotten_password_on_his_own_computer() {
+    let w = World::new("own");
+    let mut d = w.dave_with_mail();
+    let mut lap = enter(&w.pc("lap"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
+    w.mail("Dave", "dave@mail.com");
+    let (code, new) = (w.code(2), "nine green parrots");
+    let who = ("Dave", &code[..], new);
+    let r = recover(&w.pc("home"), &mut w.talk(), who, true, "").unwrap();
+    assert_eq!(r.key.id(), d.key.id());
+    assert_eq!(Account::all(&w.pc("home")).len(), 1);
+    lap.refresh(&mut w.talk()).unwrap();
+    assert!(lap.is_in());
     d.refresh(&mut w.talk()).unwrap();
-    let ask = d.open_requests(unix())[0].ask;
-    let mut z = w.zone();
-    w.halt();
-    assert!(d
-        .stop(Err("away".into()), "all mine now haha", ask)
-        .is_err());
-    let away = || Err("away".to_owned());
-    assert_eq!(d.stop(away(), PASSWORD, ask), Ok(Stopped::NotThereYet));
-    assert!(d.must_tell());
-    assert!(d.open_requests(unix()).is_empty());
-    let p = pilot::Pass::decode(&d.pass().encode()).unwrap();
-    assert_eq!(p, d.pass());
-    assert_eq!(z.view(&d.id, unix()).unwrap().open.len(), 1);
-    let p = Parcel::only(p.told.unwrap());
-    assert!(z.take(&p, Word::None, unix()).unwrap().news);
-    assert!(z.view(&d.id, unix()).unwrap().open.is_empty());
-    // The database hears of it as soon as it is back: gone for good.
-    w.start();
-    assert!(d.refresh(&mut w.talk()).unwrap() && !d.must_tell());
-    w.pass(2 * WAIT);
-    assert!(enter(&w.pc("a"), &mut w.talk(), ("Dave", PASSWORD), "").is_ok());
-    let e = enter(&w.pc("b"), &mut w.talk(), ("Dave", "all mine now haha"), "");
-    assert!(e.is_err());
+    d.change(&mut w.talk(), new, PASSWORD).unwrap();
 }
 
+/// An address counts once its code came back.
 #[test]
-fn words_bring_it_back_from_who_knows_the_password() {
-    let w = World::new("words");
-    let mut d = w.dave();
-    let words = make_words().unwrap();
-    d.words(&mut w.talk(), PASSWORD, &words).unwrap();
-    let get = |w: &World, words: &str| {
-        let who = ("Dave", words, "nine green parrots");
-        recover_by_words(&w.pc("new"), &mut w.talk(), who, "")
-    };
-    assert!(get(&w, &words).is_err(), "not before a week is over");
-    w.pass(WAIT);
+fn a_slip_in_the_address_shows() {
+    let w = World::new("slip");
+    let who = ("Dave", PASSWORD, "dvae@mail.com");
+    let mut d = make(&w.pc("home"), &mut w.talk(), who, "", None).unwrap();
+    w.code(1);
+    assert!(!d.pilot().unwrap().state.recovery, "not yet");
+    let e = d.linked(&mut w.talk(), ("1234 5678", ""));
+    assert!(e.unwrap_err().contains("isn't right"));
+    let mut t = w.talk();
+    d.link(&mut t, PASSWORD, ("dave@mail.com", "")).unwrap();
+    d.linked(&mut t, (&w.code(2), "")).unwrap();
+    assert!(d.pilot().unwrap().state.recovery);
+    w.mail("Dave", "dave@mail.com");
+    w.code(3);
+}
+
+/// Somebody learned the password: he gets in, but his codes stay with the owner, who
+/// throws him out.
+#[test]
+fn the_password_alone_takes_nobodys_pilot() {
+    let w = World::new("thief");
+    let d = w.dave_with_mail();
     let mut thief = enter(&w.pc("evil"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
-    thief
-        .change(&mut w.talk(), PASSWORD, "all mine now haha")
-        .unwrap();
-    thief
-        .remove(&mut w.talk(), "all mine now haha", &d.key.id())
-        .unwrap();
-    assert!(get(&w, &make_words().unwrap()).is_err());
-    let back = get(&w, &words).unwrap();
+    let mut t = w.talk();
+    let e = thief.link(&mut t, PASSWORD, ("evil@mail.com", ""));
+    assert!(e.unwrap_err().contains("address you had before"));
+    // (He doesn't know it; and if he did, the code isn't his.)
+    let to = ("evil@mail.com", "dave@mail.com");
+    thief.link(&mut t, PASSWORD, to).unwrap();
+    let new = w.code(2);
+    w.code(3);
+    assert!(thief.linked(&mut t, (&new, "0000 0000")).is_err());
+    let out = thief.remove(&mut t, PASSWORD, &d.key.id(), "");
+    assert_eq!(out, Err(NEEDS_CODE.into()));
+    // A stolen computer alone can't change the address either.
+    let e = thief.link(&mut t, "some other words", to);
+    assert_eq!(e.unwrap_err(), "That password isn't right.");
+    thief.change(&mut t, PASSWORD, "all mine now haha").unwrap();
+    w.mail("Dave", "dave@mail.com");
+    let who = ("Dave", &w.code(4)[..], "nine green parrots");
+    let back = recover(&w.pc("home"), &mut w.talk(), who, false, "").unwrap();
     assert!(is(&w.zone(), &back) && !is(&w.zone(), &thief));
+}
+
+/// The owner himself: with both codes, or on the computer he has longest.
+#[test]
+fn another_address() {
+    let w = World::new("address");
+    let mut d = w.dave_with_mail();
+    let mut lap = enter(&w.pc("lap"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
+    let mut t = w.talk();
+    let to = ("new@mail.com", "dave@mail.com");
+    lap.link(&mut t, PASSWORD, to).unwrap();
+    until(|| (w.letters.lock().unwrap().len() == 3).then_some(()));
+    let all = w.letters.lock().unwrap().clone();
+    assert_eq!(
+        (&all[1].0[..], &all[2].0[..]),
+        ("new@mail.com", "dave@mail.com")
+    );
+    lap.linked(&mut t, (&w.code(2), &w.code(3))).unwrap();
+    w.mail("Dave", "dave@mail.com");
+    w.mail("Dave", "new@mail.com");
+    w.code(4);
+    assert_eq!(w.letters.lock().unwrap()[3].0, "new@mail.com");
+    d.link(&mut w.talk(), PASSWORD, ("third@mail.com", ""))
+        .unwrap();
+    d.linked(&mut w.talk(), (&w.code(5), "")).unwrap();
+    // With a code an older computer goes, too.
+    w.mail("Dave", "third@mail.com");
+    let code = w.code(6);
+    lap.refresh(&mut w.talk()).unwrap();
+    assert!(lap.needs_code(&d.key.id()) && !d.needs_code(&lap.key.id()));
+    let mut t = w.talk();
+    lap.remove(&mut t, PASSWORD, &d.key.id(), &code).unwrap();
+    assert!(is(&w.zone(), &lap) && !is(&w.zone(), &d));
 }
 
 #[test]
@@ -453,16 +511,16 @@ fn a_damaged_file_keeps_what_is_good() {
 #[test]
 fn strangers_dont_use_up_a_code() {
     let w = World::new("burn");
-    let d = w.dave();
+    let d = w.dave_with_mail();
     w.mail("Dave", "dave@mail.com");
-    let code = w.code(1);
+    let code = w.code(2);
     let k = Key::from_seed(&random().unwrap());
     let mut l = w.net.connect();
     for _ in 0..20 {
-        let deed = Deed::Ask {
-            by: By::Email,
+        let deed = Deed::Reset {
             master: k.id(),
             device: k.id(),
+            keep: vec![],
         };
         let say = Say::Code {
             code: "0".into(),
@@ -482,10 +540,9 @@ fn a_long_history_is_no_trouble() {
     // (His word alone; no new password each time, or it would take minutes.)
     let m = Key::from_seed(&open_master(&d));
     let mut l = w.net.connect();
-    for i in 0..150u8 {
-        let to = if i % 2 == 0 { vec![[i; 32]] } else { vec![] };
-        let last = d.face(unix()).unwrap().last;
-        let step = Step::new(&d.book, d.id, last, Deed::Vouch(to), &[&m], None);
+    for _ in 0..150 {
+        let last = d.face().unwrap().last;
+        let step = Step::new(&d.book, d.id, last, Deed::Vouch(vec![]), &[&m], None);
         let say = Say::Do {
             id: d.id,
             steps: vec![step],
@@ -508,7 +565,7 @@ fn a_long_history_is_no_trouble() {
 }
 
 fn open_master(a: &Account) -> [u8; 32] {
-    let s = crate::lock::stretch_with(&a.book, &a.name, PASSWORD, a.code()).unwrap();
+    let s = crate::lock::stretch(&a.book, &a.name, PASSWORD).unwrap();
     *a.open_with(&s).unwrap()
 }
 
@@ -518,13 +575,8 @@ fn making_a_pilot_twice_is_once() {
     let w = World::new("twice");
     w.dave();
     let who = ("Dave", PASSWORD, "");
-    let home2 = w.pc("home2").join("pilots");
-    std::fs::create_dir_all(&home2).unwrap();
-    // (As it was when the answer got lost: only his code is on the disk.)
-    let at = home2.join(format!("{}.code", hex(&net::cert::sha256(b"dave")[..8])));
-    veil::write(&at, Lock::default(), b"TEST-C0DE").unwrap();
     let again = make(&w.pc("home2"), &mut w.talk(), who, "", None).unwrap();
-    assert!(again.is_in(unix()) && again.code() == "TEST-C0DE" && !at.exists());
+    assert!(again.is_in());
     let e = make(
         &w.pc("x"),
         &mut w.talk(),
@@ -533,73 +585,6 @@ fn making_a_pilot_twice_is_once() {
         None,
     );
     assert_eq!(e.err().unwrap(), NAME_TAKEN);
-}
-
-/// The database hides a request from him; a zone tells.
-#[test]
-fn a_zone_tells_what_the_database_hides() {
-    let w = World::new("hides");
-    let mut d = w.dave();
-    let mut thief = Account::all(&w.pc("home")).pop().unwrap();
-    thief.ask_here(&mut w.talk(), "all mine now haha").unwrap();
-    let mut z = w.zone();
-    assert!(d.open_requests(unix()).is_empty(), "nobody told him");
-    let asks = z.story(&d.id).unwrap().told().write(W(vec![])).0;
-    assert!(d.hear(&asks).unwrap() && !d.hear(&asks).unwrap());
-    let ask = d.open_requests(unix())[0].ask;
-    d.stop(Err("away".into()), PASSWORD, ask).unwrap();
-    assert!(d.open_requests(unix()).is_empty());
-    let p = Parcel::only(d.pass().told.unwrap());
-    assert!(z.take(&p, Word::None, unix()).unwrap().news);
-    // Kept, also by another part of the game with an older copy.
-    thief.save().unwrap();
-    let a = Account::all(&w.pc("home")).pop().unwrap();
-    assert!(a.open_requests(unix()).is_empty());
-}
-
-/// His own new password reached the laptop late: there he enters again at
-/// once. And a stop that comes too late says so.
-#[test]
-fn a_computer_that_was_away_isnt_stuck() {
-    let w = World::new("late");
-    let mut d = w.dave();
-    let mut l = enter(&w.pc("lap"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
-    let new = "eight blue whales";
-    d.ask_here(&mut w.talk(), new).unwrap();
-    w.pass(WAIT);
-    l.refresh(&mut w.talk()).unwrap();
-    assert!(!l.is_listed(unix()));
-    copy_all(&w.pc("lap"), &w.pc("lap2")).unwrap();
-    let l = enter(&w.pc("lap"), &mut w.talk(), ("Dave", new), "").unwrap();
-    assert!(l.is_in(unix()) && is(&w.zone(), &l));
-    assert_eq!(Account::all(&w.pc("lap")).len(), 1);
-    // Whoever asked says that it counts; a week later nothing stops it.
-    let mut old = Account::all(&w.pc("lap2")).pop().unwrap();
-    let ask = old.story().face().open[0].ask;
-    d.refresh(&mut w.talk()).unwrap();
-    w.pass(WAIT + 5);
-    let r = old.stop(Ok(w.talk()), PASSWORD, ask);
-    assert_eq!(r, Ok(Stopped::TooLate));
-}
-
-/// Without the code the password is worth nothing, also with all the
-/// database's files. A new password keeps the code.
-#[test]
-fn the_pilot_code_is_needed_on_a_new_computer() {
-    let w = World::new("code");
-    let mut d = w.dave();
-    assert_eq!(d.code(), "TEST-C0DE");
-    for code in ["", "K7QF-29XM", "junk"] {
-        let who = ("Dave", PASSWORD, code);
-        let e = crate::pilot::enter(&w.pc("x"), &mut w.talk(), who, "");
-        let e = e.err().unwrap();
-        assert!(e.contains("code"), "{e}");
-    }
-    let new = "eight blue tigers";
-    d.change(&mut w.talk(), PASSWORD, new).unwrap();
-    assert_eq!(d.code(), "TEST-C0DE");
-    let l = enter(&w.pc("l"), &mut w.talk(), ("Dave", new), "").unwrap();
-    assert_eq!(l.code(), "TEST-C0DE");
 }
 
 /// A copy of an older build has everybody's: they go, once, and all else stays.
@@ -633,12 +618,7 @@ fn a_directory_that_was_replaced_has_no_say() {
     let mut dave = old.dave();
     pilot::bring(&old.pc("home"), &mut dave, &mut old.talk()).unwrap();
     let who = ("Zoe", PASSWORD, "");
-    let mut zoe = make(&old.pc("zoe"), &mut old.talk(), who, "", None).unwrap();
-    let words = crate::lock::make_words().unwrap();
-    zoe.words(&mut old.talk(), PASSWORD, &words).unwrap();
-    // (They count after a week.)
-    old.pass(WAIT + 5);
-    zoe.refresh(&mut old.talk()).unwrap();
+    let zoe = make(&old.pc("zoe"), &mut old.talk(), who, "", None).unwrap();
     // A zone's copy has no more than who they are; nor does anybody get more
     // who asks the directory.
     let copy = old.pc("zone/people.bin");
@@ -652,17 +632,11 @@ fn a_directory_that_was_replaced_has_no_say() {
     assert!(enter(&new.pc("l"), &mut new.talk(), ("Dave", PASSWORD), "").is_err());
     pilot::bring(&old.pc("home"), &mut dave, &mut new.talk()).unwrap();
     let d = enter(&new.pc("l"), &mut new.talk(), ("Dave", PASSWORD), "").unwrap();
-    assert!(d.is_in(unix()) && d.name == "Dave" && d.id == dave.id);
-    // Of Zoe a zone tells. Her words are enough (after a week, as anywhere they
-    // are new), her password isn't.
-    pilot::keep_copy(&copy, &mut new.talk()).unwrap();
-    new.pass(WAIT + 5);
+    assert!(d.is_in() && d.name == "Dave" && d.id == dave.id);
+    // Of Zoe a zone tells: her password can't be proven here.
     pilot::keep_copy(&copy, &mut new.talk()).unwrap();
     let e = enter(&new.pc("z"), &mut new.talk(), ("Zoe", PASSWORD), "");
-    assert!(e.err().unwrap().contains("12 words"));
-    let who = ("Zoe", &words[..], "eight blue whales");
-    let z = recover_by_words(&new.pc("z"), &mut new.talk(), who, "").unwrap();
-    assert!(z.is_in(unix()) && z.id == zoe.id);
+    assert!(e.err().unwrap().contains("knows this pilot only"));
     // Another new one, where she begins anew instead.
     let new = World::new("anew");
     pilot::keep_copy(&copy, &mut new.talk()).unwrap();
@@ -696,96 +670,6 @@ fn a_directory_that_was_replaced_has_no_say() {
     assert_eq!(z.shown(&e.id).as_deref(), Some("Zoe"));
     z.home = Some(old.talk().mark);
     assert_eq!(z.shown(&e.id).as_deref(), Some("Zoe~2"));
-}
-
-/// A pilot from before there were codes gets one with his next password, and
-/// his other computer can say so.
-#[test]
-fn an_old_pilot_gets_his_code_on_one_of_two_computers() {
-    let mut w = World::new("nocode");
-    let mut pc = w.dave();
-    let secret = pc.drop_code(&mut w.talk(), PASSWORD);
-    // (As the build before left it.)
-    let mut d = w.halt();
-    d.private(&pc.id).unwrap().secrets.push(secret);
-    d.save(&pc.id).unwrap();
-    drop(d);
-    w.start();
-    let who = ("Dave", PASSWORD, "");
-    // On this one something went wrong before: a code nobody has is left.
-    let there = w.pc("lap").join("pilots");
-    std::fs::create_dir_all(&there).unwrap();
-    let left = there.join(format!("{}.code", hex(&net::cert::sha256(b"dave")[..8])));
-    veil::write(&left, Lock::default(), b"K7QF-29XM").unwrap();
-    let mut lap = crate::pilot::enter(&w.pc("lap"), &mut w.talk(), who, "").unwrap();
-    assert!(lap.code().is_empty() && !lap.code_is_unknown());
-    // The same password, but nobody opens his lock with that alone any more.
-    pc.get_code(&mut w.talk(), PASSWORD).unwrap();
-    assert_eq!(pc.code(), "TEST-C0DE");
-    let e = crate::pilot::enter(&w.pc("thief"), &mut w.talk(), who, "").err();
-    assert!(e.unwrap().contains("pilot code"));
-    pc.get_code(&mut w.talk(), PASSWORD).unwrap();
-    let (b, c) = ("eight blue tigers", "nine pink tigers");
-    pc.change(&mut w.talk(), PASSWORD, b).unwrap();
-    assert_eq!(pc.code(), "TEST-C0DE");
-    let e = lap.change(&mut w.talk(), b, c).unwrap_err();
-    assert!(e.contains("pilot code"), "{e}");
-    assert!(lap.code_is_unknown());
-    lap.type_code("test c0de").unwrap();
-    lap.change(&mut w.talk(), b, c).unwrap();
-    assert_eq!(lap.code(), "TEST-C0DE");
-}
-
-/// With the code every pilot has in these tests.
-pub(super) fn enter(
-    dir: &Path,
-    t: &mut Talk,
-    (name, password): (&str, &str),
-    label: &str,
-) -> Result<Account, String> {
-    crate::pilot::enter(dir, t, (name, password, "test-code"), label)
-}
-
-/// Folders the build before made: `SSE_OLD` (a directory's `pilots`) and
-/// `SSE_GAME` (a game's folder of online play).
-#[test]
-#[ignore = "needs such folders"]
-fn folders_from_before() {
-    let w = std::env::temp_dir().join(format!("sse-before-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&w);
-    copy_all(
-        Path::new(&std::env::var("SSE_OLD").unwrap()),
-        &w.join("pilots"),
-    )
-    .unwrap();
-    let d = Desk::open(&w.join("pilots"), Box::new(|_, _, _| Ok(())), unix()).unwrap();
-    println!("{:?}", d.log);
-    for id in d.people.ids() {
-        let s = d.people.story(id).unwrap();
-        println!(
-            "{:?} {} steps, {:?}",
-            d.people.shown(id),
-            s.steps().len(),
-            s.face().open
-        );
-    }
-    assert!(!d.people.is_empty() && w.join("pilots-before/book.bin").is_file());
-    let n = d.people.len();
-    drop(d);
-    let d = Desk::open(&w.join("pilots"), Box::new(|_, _, _| Ok(())), unix()).unwrap();
-    assert_eq!((d.people.len(), d.lodges.len()), (n, 1));
-    for a in Account::all(Path::new(&std::env::var("SSE_GAME").unwrap())) {
-        let his = d.people.story(&a.id).map(|s| s.face().last);
-        println!(
-            "{} code {}, there {}",
-            a.name,
-            !a.code().is_empty(),
-            his.is_some()
-        );
-        assert!(a.is_in(unix()));
-        assert!(his.is_none_or(|l| l == a.story().face().last));
-    }
-    let _ = std::fs::remove_dir_all(&w);
 }
 
 mod tickets {

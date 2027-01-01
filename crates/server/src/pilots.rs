@@ -346,13 +346,13 @@ impl Roll {
         }
         let p = &i.people;
         let has = |id: &Id| {
-            let f = p.view(id, now);
+            let f = p.view(id);
             f.is_some_and(|f| f.devices.contains(key))
         };
         let his = his.filter(|id| p.story(id).is_some());
         let who = match his {
             Some(id) => Some((id, has(&id))),
-            None => p.whose(key, now),
+            None => p.whose(key),
         };
         let name = |id: &Id| p.shown(id).unwrap_or_default();
         match who {

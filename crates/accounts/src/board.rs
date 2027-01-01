@@ -52,8 +52,8 @@ pub struct Books<'a> {
 
 impl Books<'_> {
     /// A name for people, and his computers.
-    fn pilot(&self, id: &Id, now: u64) -> Option<(String, Vec<Id>)> {
-        let f = self.people.view(id, now)?;
+    fn pilot(&self, id: &Id) -> Option<(String, Vec<Id>)> {
+        let f = self.people.view(id)?;
         Some((self.people.shown(id)?, f.devices))
     }
 
@@ -759,7 +759,7 @@ impl Board {
                 },
             ) => {
                 let not = "This computer isn't on that pilot's list.";
-                let his = b.people.whose(&key.device, now).filter(|w| w.1);
+                let his = b.people.whose(&key.device).filter(|w| w.1);
                 let id = his.ok_or(not)?.0;
                 let mark = b.people.story(&id).ok_or(not)?.mark;
                 if !proven_computer(&key.device, connection, &proof)
@@ -769,7 +769,7 @@ impl Board {
                 {
                     return Err(not.into());
                 }
-                let (name, devices) = b.pilot(&id, now).ok_or(not)?;
+                let (name, devices) = b.pilot(&id).ok_or(not)?;
                 self.enter(l, id, name, &devices, (key, *there), been, b, now)
             }
             (None, Up::Zone { cert, sig, name }) => {
@@ -1026,7 +1026,7 @@ impl Board {
                 } else {
                     b.people.named(name.trim())
                 };
-                let d = id.and_then(|id| self.pilot(&name, &id, b, now));
+                let d = id.and_then(|id| self.pilot(&name, &id, b));
                 self.out.push((l, d.unwrap_or(Down::NoPilot(name))));
             }
             Up::Letter { id, to, copies } => {
@@ -1178,7 +1178,7 @@ impl Board {
                 };
                 let d = match s {
                     Some(s) => {
-                        let stamped = |id: &Id| Some((*id, self.stamp(id, b, now)?));
+                        let stamped = |id: &Id| Some((*id, self.stamp(id, b)?));
                         let on = |m: &&Id| self.games.contains_key(*m) || self.far.contains_key(*m);
                         let online = s.members.keys().filter(on).filter_map(stamped);
                         Down::Mates {
@@ -1200,7 +1200,7 @@ impl Board {
                     return Ok(());
                 }
                 for id in all {
-                    if let Some(d) = self.pilot("", &id, b, now) {
+                    if let Some(d) = self.pilot("", &id, b) {
                         self.out.push((l, d));
                     }
                 }
@@ -1253,8 +1253,8 @@ impl Board {
         Ok(())
     }
 
-    fn pilot(&mut self, asked: &str, id: &Id, b: &Books, now: u64) -> Option<Down> {
-        let (_, devices) = b.pilot(id, now)?;
+    fn pilot(&mut self, asked: &str, id: &Id, b: &Books) -> Option<Down> {
+        let (_, devices) = b.pilot(id)?;
         let told = b.people.story(id)?.told().write(W(Vec::new())).0;
         let mut keys = b.people.boxes(id).to_vec();
         keys.retain(|k| devices.contains(&k.device));
@@ -1276,8 +1276,8 @@ impl Board {
         b: &Books,
         now: u64,
     ) -> Result<Fate, String> {
-        let (his_name, his_all) = b.pilot(&to, now).ok_or("There is no such pilot.")?;
-        let (_, my_all) = b.pilot(&me, now).ok_or(FIRST)?;
+        let (his_name, his_all) = b.pilot(&to).ok_or("There is no such pilot.")?;
+        let (_, my_all) = b.pilot(&me).ok_or(FIRST)?;
         let has = |id: &Id, devices: &[Id]| -> Vec<Id> {
             let all = b.people.boxes(id).iter().map(|k| k.device);
             all.filter(|d| devices.contains(d)).collect()
@@ -1401,7 +1401,7 @@ impl Board {
                 };
             }
         }
-        let known = known.and_then(|id| Some((id, b.pilot(&id, now)?.0)));
+        let known = known.and_then(|id| Some((id, b.pilot(&id)?.0)));
         let Some((id, name)) = known else {
             return format!("There is no pilot called {who}.");
         };
@@ -1427,7 +1427,7 @@ impl Board {
         } else {
             b.people.named(who)
         };
-        let known = id.and_then(|id| Some((id, b.pilot(&id, now)?.0)));
+        let known = id.and_then(|id| Some((id, b.pilot(&id)?.0)));
         let Some((id, name)) = known else {
             return Ok(vec![format!("There is no pilot called {who}.")]);
         };
@@ -1603,7 +1603,7 @@ impl Board {
                 tags,
             } => {
                 let (device, time) = (there.device, there.time);
-                let his = b.pilot(&pilot, now).is_some_and(|p| p.1.contains(&device));
+                let his = b.pilot(&pilot).is_some_and(|p| p.1.contains(&device));
                 // (He went on since, and a directory says he is still there?)
                 let newer = |a: &Away| a.by != by && now < a.until && a.time > time;
                 let gone = (self.far.get(&pilot).and_then(|f| f.get(&device))).is_some_and(newer)
@@ -1752,7 +1752,7 @@ impl Board {
                 all,
                 sig,
             } => {
-                if self.says(b, now, (&pilot, &device), &got_words(&pilot, &all), &sig) {
+                if self.says(b, (&pilot, &device), &got_words(&pilot, &all), &sig) {
                     if let Err(e) = self.got(pilot, device, &all) {
                         self.log.push(format!("ERROR {e}"));
                     }
@@ -1766,7 +1766,7 @@ impl Board {
                 sig,
             } => {
                 let w = read_words(&pilot, &with, until);
-                if self.says(b, now, (&pilot, &device), &w, &sig) {
+                if self.says(b, (&pilot, &device), &w, &sig) {
                     self.send_all(&pilot, None, &Down::Read { with, until });
                 }
             }
@@ -1774,15 +1774,8 @@ impl Board {
     }
 
     /// Whether a computer of this pilot said that itself.
-    fn says(
-        &self,
-        b: &Books,
-        now: u64,
-        (pilot, device): (&Id, &Id),
-        words: &[u8],
-        sig: &Proof,
-    ) -> bool {
-        let his = b.pilot(pilot, now).is_some_and(|p| p.1.contains(device));
+    fn says(&self, b: &Books, (pilot, device): (&Id, &Id), words: &[u8], sig: &Proof) -> bool {
+        let his = b.pilot(pilot).is_some_and(|p| p.1.contains(device));
         his && signed_words(device, words, sig)
     }
 
@@ -1804,8 +1797,8 @@ impl Board {
     }
 
     /// So a game knows whether it has the newest of him.
-    fn stamp(&self, id: &Id, b: &Books, now: u64) -> Option<[u8; 8]> {
-        let (_, devices) = b.pilot(id, now)?;
+    fn stamp(&self, id: &Id, b: &Books) -> Option<[u8; 8]> {
+        let (_, devices) = b.pilot(id)?;
         let last = b.people.story(id)?.face().last;
         let mut keys = b.people.boxes(id).to_vec();
         keys.retain(|k| devices.contains(&k.device));
