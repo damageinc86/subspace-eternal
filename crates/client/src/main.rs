@@ -29,13 +29,13 @@ mod hangar;
 mod help;
 mod hud_graphics;
 mod join;
-mod kill_notes;
 mod lan;
 mod lighting;
 mod message_words;
 mod mode_builder;
 mod mode_details;
 mod mode_editor;
+mod notes;
 mod options;
 mod radar;
 mod raptor_sheet;
@@ -640,7 +640,7 @@ async fn main() {
     let mut sound_pack = sound_pack::Picker::default();
     let mut wasp = wasp::Screen::default();
     let mut script = dev_script::Script::load();
-    let mut kill_notes = kill_notes::KillNotes::default();
+    let mut notes = notes::Notes::default();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
     // Seconds not yet counted by the hangar's 100 Hz clock.
@@ -1171,7 +1171,11 @@ async fn main() {
         if std::mem::take(&mut settings.banner_requested) || banner_shortcut {
             match banner.request(screen.can_set_banner(game.spectating())) {
                 Ok(()) => menu.open = None,
-                Err(message) => chat.add(chat::Kind::Notice, "", message),
+                Err(message) => chat.place(
+                    commands::Place::Middle,
+                    message.into(),
+                    ui::TextColour::Yellow,
+                ),
             }
             actions = controls::Actions::default();
         }
@@ -2637,11 +2641,6 @@ async fn main() {
                 chat.add(chat::Kind::Team, name, &text);
             }
         }
-        kill_notes.see(&game, get_time());
-        // ?kill: kill messages in the chat.
-        if session.kill_messages {
-            kill_messages(&game, &mut chat);
-        }
         // What the game mode says: messages (with their sounds) and the
         // countdown before a round.
         // The arena's extended graphics: textures again whenever its plan
@@ -2768,6 +2767,7 @@ async fn main() {
             );
         }
         freeze_log.stage("combat_effects", game.tick);
+        notes.see(&game, session.kills, &mut chat, get_time());
         effects.on_events(&mut game, &mut sounds, &mut chat);
         effects.exhaust(&game, input, ticks);
         // Engine sounds (zubspace's rules). The low-energy alarm is off: the
@@ -2981,8 +2981,8 @@ async fn main() {
         records.draw(&menu.font, game.lan);
         let (rights, bots) = lan.bots_here(&game);
         bots_window.draw(&menu.font, &rights, &bots);
-        // Who killed whom.
-        kill_notes.draw(&menu.font, (view::ui_w(), view::ui_h()), get_time());
+        // Who killed whom, and other short messages.
+        notes.draw(&menu.font, (view::ui_w(), view::ui_h()), get_time());
         // Dead: the red countdown to coming back, in the middle.
         if let Some(t) = game.respawn_countdown() {
             menu.font.draw(
@@ -4111,16 +4111,6 @@ fn bots_hear(
             }
             bots::brain::Reply::Private { .. } => {}
             bots::brain::Reply::Public(text) => chat.add(chat::Kind::Public, &name, &text),
-        }
-    }
-}
-
-/// `?kill`: a line in the chat for each kill this frame, in Continuum's words.
-fn kill_messages(game: &Game, chat: &mut chat::Chat) {
-    for e in &game.events {
-        if let sim::world::Event::Killed { player, killer } = *e {
-            let line = kill_notes::line(game, player, killer);
-            chat.add(chat::Kind::Arena, "", &line);
         }
     }
 }

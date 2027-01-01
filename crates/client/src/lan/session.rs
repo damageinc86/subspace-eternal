@@ -531,7 +531,8 @@ impl Session {
                     if already { "was here," } else { "entered," }
                 ));
                 if !already && !bot {
-                    chat.add(Kind::Arena, "", &format!("{name} entered arena"));
+                    let text = format!("{name} entered arena");
+                    chat.place(chat.enter, text, crate::ui::TextColour::Green);
                 }
             }
             ToClient::Left { id } => {
@@ -542,7 +543,7 @@ impl Session {
                 // Bots come and go quietly, as when playing alone.
                 if !o.bot {
                     let text = format!("{} left arena", game.player_name(here));
-                    chat.add(Kind::Arena, "", &text);
+                    chat.place(chat.leave, text, crate::ui::TextColour::Green);
                 }
                 game.world.outside(|w| w.remove_player(here));
                 game.names.retain(|(i, _)| *i != here);

@@ -942,9 +942,7 @@ impl Game {
         self.mode_out.extend(out);
         match answer {
             ShipAnswer::Free => return false,
-            ShipAnswer::Refused(text) => {
-                self.mode_out.push(modes::Out::Private { player: me, text })
-            }
+            ShipAnswer::Refused(text) => self.tell_me(&text),
             ShipAnswer::Done => {}
         }
         true

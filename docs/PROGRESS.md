@@ -2574,3 +2574,5 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   behind a tunnel or a VPN.
 - Owner: "Directories..." beside Online Zones is called "Add Zone..." now and opens the same window (directories, or a zone's address).
 - Owner: kill messages in the middle of the screen as SubSpace/Continuum, ours in yellow (`kill_notes.rs`; "Kill messages over the game" in DESIGN).
+- Owner said yes: short game notices are over the game like the kill messages, not in the chat. `?kill`, `?enter` and `?leave` really choose the place now (before, `?enter` and
+  `?leave` only said so). Noticed and asked: Continuum says "AntiWarp engaged by: NAME" when a warp is stopped; ours says nothing.

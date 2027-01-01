@@ -393,6 +393,8 @@ that it still happens before fixing it.
   as one already. Joining them in the window means joining results signed by different arenas; ask him whether he misses it.
 - **L66. A Team versus map's normal start positions** (after a death) may lie outside its walls with a settings file that isn't the map's.
   The Game mode builder says so and offers "After a death: start spot". Changing the settings file by itself was not asked for.
+- **L68. "AntiWarp engaged by: NAME"** over the game when somebody's antiwarp stops our warp or portal (Continuum's string 0x4ae584, nullspace); ours stays silent.
+  Asked on 2026-12-31.
 - **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled

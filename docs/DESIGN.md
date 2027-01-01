@@ -1994,7 +1994,7 @@ they don't need adding one by one later.
   online server and say so (squads, ?password, ?find, ?zone, ?chat,
   ?message, ?login…); 5 are zone-admin (?get ?set ?setlevel ?getsettings
   ?recycle); 5 are this game's test commands (?bot ?explode ?shutdown
-  ?prize ?players). `?kill` now toggles kill messages as in Continuum; the
+  ?prize ?players). `?kill` says where kill messages go, as in Continuum; the
   old test command that blew up your ship is `?explode`. Unknown words
   answer "Unknown command".
 - F2 roster (owner, 2026-12-02, revised the same evening): Continuum's
@@ -2259,10 +2259,12 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
   after our explosion, the seconds until we come back ("%.1f") in the
   font's deep red in the middle of the screen (`Game::respawn_countdown`).
 
-- **Kill messages over the game** (owner, 2026-12-31): "Name(bounty) killed by: Name", or "Name(bounty:flags) killed by: Name" for who carried flags (Continuum's own two
-  formats, `Continuum40-analysis/strings.txt` 0x4accd0 and 0x4acce8). Every kill in the arena in green, in yellow if we killed or were killed. Seven lines from 20 % of the
-  screen's width and 60 % of its height, five seconds each, a free line first, else the oldest's (nullspace `NotificationSystem`). Not proven from Continuum's own code: the
-  place, the time and that others' kills show; nullspace has green for them but leaves them out today. `?kill` writes the same words into the chat as well. (`client/src/kill_notes.rs`)
+- **Short messages over the game** (owner, 2026-12-31: "YES" to replicating it; `client/src/notes.rs`): kills ("Name(bounty) killed by: Name", with flags "Name(bounty:flags)
+  killed by: Name": Continuum's own two formats, `Continuum40-analysis/strings.txt` 0x4accd0 and 0x4acce8), in yellow if we killed or were killed, else green; why a key did nothing
+  ("Not enough energy to attach.", mines, warp, ship, spectator, frequency), in yellow; what a green was ("Repel! MAX"), in green. No longer in the chat.
+  Seven lines from 20 % of the screen's width and 60 % of its height, five seconds each, a free line first, else the oldest's (nullspace `NotificationSystem`).
+  Not proven from Continuum's own code: the place, the time and that others' kills show.
+- `?kill`, `?enter` and `?leave` go round "in chat area, center, or neither" (Continuum's help). Kills begin in the middle, arrivals and departures in the chat.
 
 ## Spectator lines, basing ship link (owner, 2026-12-03; v0.0.36)
 

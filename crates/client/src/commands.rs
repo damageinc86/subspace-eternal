@@ -36,7 +36,7 @@ pub const ALL: &[(&str, Kind, &str)] = &[
         Offline,
         "?ignore NAME: hide (or show again) a player's messages",
     ),
-    ("?kill", Offline, "kill messages in the chat on/off"),
+    ("?kill", Offline, "kill messages: middle, chat or nowhere"),
     ("?status", Offline, "your ship's status"),
     (
         "?flags",
@@ -267,8 +267,9 @@ pub fn freq_wanted(line: &str) -> Option<u32> {
 /// on, and only with full energy (`Continuum40.exe` messages). ASSS
 /// `freqman.c`: 0 up to `Team:MaxFrequency` - 1 (default 10000, so
 /// 0-9999), and a public team (below `Team:PrivFreqStart`, default 100)
-/// no fuller than `Team:MaxPerTeam`. Returns the message to show.
-pub fn change_freq(game: &mut Game, freq: u32) -> String {
+/// no fuller than `Team:MaxPerTeam`. Returns the message to show; `Err`: why not
+/// (over the game, as Continuum's other refusals).
+pub fn change_freq(game: &mut Game, freq: u32) -> Result<String, String> {
     let cfg = &game.cfg;
     let max = cfg
         .number("Team", "MaxFrequency")
@@ -279,19 +280,19 @@ pub fn change_freq(game: &mut Game, freq: u32) -> String {
         .filter(|f| (0..=9999).contains(f))
         .unwrap_or(100) as u32;
     if !game.may_change_team() {
-        return "You can't change frequencies while a match is on.".into();
+        return Err("You can't change frequencies while a match is on.".into());
     }
     let p = game.player();
     if freq >= max {
-        return "That frequency is not used in this arena.".into();
+        return Err("That frequency is not used in this arena.".into());
     }
     let freq16 = freq as u16;
     if p.frequency == freq16 {
-        return "You are already on that frequency.".into();
+        return Err("You are already on that frequency.".into());
     }
     let playing = p.in_game && !p.spectating;
     if playing && p.ship.energy < p.ship.max_energy {
-        return "Not enough energy to change frequencies.".into();
+        return Err("Not enough energy to change frequencies.".into());
     }
     let per_team = game.world.arena.flags.max_per_team;
     if freq < private_start && per_team > 0 {
@@ -303,12 +304,12 @@ pub fn change_freq(game: &mut Game, freq: u32) -> String {
             .filter(|o| !game.world.yielding.contains(&o.id))
             .count();
         if on >= per_team as usize {
-            return format!("Frequency {freq} is full.");
+            return Err(format!("Frequency {freq} is full."));
         }
     }
     let me = game.me;
     game.world.change_frequency(me, freq16);
-    format!("You are now on frequency {freq}.")
+    Ok(format!("You are now on frequency {freq}."))
 }
 
 /// The kind of a command line, if it is one of ours.
@@ -349,10 +350,8 @@ impl Place {
 /// Choices made with commands this session.
 #[derive(Clone, Debug)]
 pub struct Session {
-    pub kill_messages: bool,
+    pub kills: Place,
     pub away: Option<String>,
-    pub enter: Place,
-    pub leave: Place,
     pub no_pub_chat: bool,
     pub obscene: bool,
     /// Enemies with this bounty or more stand out on the radar.
@@ -363,10 +362,8 @@ pub struct Session {
 impl Default for Session {
     fn default() -> Self {
         Session {
-            kill_messages: false,
+            kills: Place::Middle,
             away: None,
-            enter: Place::default(),
-            leave: Place::default(),
             no_pub_chat: false,
             obscene: false,
             // As nullspace.
@@ -458,8 +455,10 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
         _ => {}
     }
     if let Some(f) = freq_wanted(line) {
-        let message = change_freq(game, f);
-        say(chat, &message);
+        match change_freq(game, f) {
+            Ok(text) => say(chat, &text),
+            Err(why) => chat.place(Place::Middle, why, crate::ui::TextColour::Yellow),
+        }
         return Effect::None;
     }
     match w.as_str() {
@@ -518,9 +517,8 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             }
         },
         "?kill" => {
-            s.kill_messages = !s.kill_messages;
-            let on = if s.kill_messages { "on" } else { "off" };
-            say(chat, &format!("Kill messages {on}."));
+            s.kills = s.kills.next();
+            say(chat, &format!("Kill messages {}.", s.kills.name()));
         }
         "?status" => {
             let p = game.player();
@@ -585,12 +583,12 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             return Effect::MusicVolume(n);
         }
         "?enter" => {
-            s.enter = s.enter.next();
-            say(chat, &format!("Arrival messages {}.", s.enter.name()));
+            chat.enter = chat.enter.next();
+            say(chat, &format!("Arrival messages {}.", chat.enter.name()));
         }
         "?leave" => {
-            s.leave = s.leave.next();
-            say(chat, &format!("Departure messages {}.", s.leave.name()));
+            chat.leave = chat.leave.next();
+            say(chat, &format!("Departure messages {}.", chat.leave.name()));
         }
         "?nopubchat" => {
             s.no_pub_chat = !s.no_pub_chat;
@@ -719,22 +717,54 @@ mod tests {
         g.run_tick(sim::ship::Input::NONE);
         g.player_mut().ship.energy = g.ship().max_energy;
         run("=1234", &mut g, &mut c, &mut s, false);
-        assert_eq!(last(&c), "You are already on that frequency.");
+        assert_eq!(
+            c.middle.last().unwrap().0,
+            "You are already on that frequency."
+        );
         run("=10000", &mut g, &mut c, &mut s, false);
-        assert_eq!(last(&c), "That frequency is not used in this arena.");
+        assert_eq!(
+            c.middle.last().unwrap().0,
+            "That frequency is not used in this arena."
+        );
         // svs.conf: MaxFrequency=9999, so 0-9998.
         run("=9999", &mut g, &mut c, &mut s, false);
-        assert_eq!(last(&c), "That frequency is not used in this arena.");
+        assert_eq!(
+            c.middle.last().unwrap().0,
+            "That frequency is not used in this arena."
+        );
         g.player_mut().ship.energy = 1;
         run("=9998", &mut g, &mut c, &mut s, false);
-        assert_eq!(last(&c), "Not enough energy to change frequencies.");
+        assert_eq!(
+            c.middle.last().unwrap().0,
+            "Not enough energy to change frequencies."
+        );
         // Team:MaxFrequency from the arena's settings.
         g.player_mut().ship.energy = g.ship().max_energy;
         g.cfg.set("Team", "MaxFrequency", "50");
         run("=60", &mut g, &mut c, &mut s, false);
-        assert_eq!(last(&c), "That frequency is not used in this arena.");
+        assert_eq!(
+            c.middle.last().unwrap().0,
+            "That frequency is not used in this arena."
+        );
         run("=49", &mut g, &mut c, &mut s, false);
         assert_eq!(g.player().frequency, 49);
+    }
+
+    /// "In chat area, center, or neither" (Continuum's help).
+    #[test]
+    fn who_comes_goes_and_dies_is_told_where_one_likes() {
+        let (mut g, mut c, _) = setup();
+        let mut s = Session::default();
+        assert_eq!(
+            (s.kills, c.enter, c.leave),
+            (Place::Middle, Place::Chat, Place::Chat)
+        );
+        run("?kill", &mut g, &mut c, &mut s, false);
+        assert_eq!(last(&c), "Kill messages nowhere.");
+        run("?kill", &mut g, &mut c, &mut s, false);
+        assert_eq!(last(&c), "Kill messages in the chat.");
+        run("?enter", &mut g, &mut c, &mut s, false);
+        assert_eq!((c.enter, c.leave), (Place::Middle, Place::Chat));
     }
 
     #[test]
