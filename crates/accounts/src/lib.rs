@@ -22,3 +22,4 @@ pub mod squads;
 pub mod story;
 pub mod swap;
 pub mod talk;
+pub mod ticket;
