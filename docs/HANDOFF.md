@@ -1,3 +1,6 @@
+> **2026-12-31:** the project under way is the **pilot database** (branch `oath-networking`): step 1 of 7 is built. Read "One pilot database, and tickets" in `docs/DESIGN.md`, the design in
+> `docs/superpowers/specs/2026-12-31-pilot-database-and-tickets-design.md`, and the end of `docs/PROGRESS.md`. Each step gets a plan of its own and a test build; he approves before the next.
+
 # Hand-off: more game modes
 
 Written 2026-12-29, after the owner squash-merged internet multiplayer (**#31**,

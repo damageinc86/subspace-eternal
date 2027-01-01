@@ -3174,6 +3174,23 @@ Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In s
 - Test networks only: throw away, who leads, the waiting times, and playing dead ([Power cut], [Gone for good], [Catastrophe...]). These can be
   pressed at any directory of the line; the order goes to the one that leads (`cluster::Order`).
 
+### One pilot database, and tickets (owner, 2026-12-31; branch `oath-networking`)
+
+Design: `docs/superpowers/specs/2026-12-31-pilot-database-and-tickets-design.md`, approved by the owner. It takes the place of "Directories as equals" and "One network of
+directories", step by step. Being decentralized had become too complicated, and players lost their codes: some trust in one place is needed, but whoever runs it gets as little
+power as can be managed.
+
+- **Seven steps:** 1 the database as a program of its own, and tickets (**built**, this branch); 2 recovery by email at once, no codes, no 12 words, no 7 days; 3 the locked safety copy; 4 the directory
+  as a small program, the network of directories taken out; 5 chats that stay until 30 quiet days, `auto-backup`; 6 records without a limit, [Back up my statistics...]; 7 noticing banned players.
+- **Pilot Database** (`crates/pilothost`, port 7701; on a Linux server `--new-database`) is the same `Desk` as before in the `directory` crate with `zones = no`. No directory can link to it. Its window and its log
+  name nobody, and nothing in it changes a pilot.
+- **Tickets** (`accounts::ticket`): a JWT signed with Ed25519, for one pilot, computer and zone, 5 minutes, used once. `jsonwebtoken` runs on `ring`; what the header says chooses nothing.
+- **The door** (`server::gate`): the first database a zone meets is remembered; another one only if the owner clicks [Take the new one]. Times are the database's. Once in, the same connection goes to other
+  arenas without a ticket. While the database is away, who entered with a ticket in the last 30 days on that computer gets in.
+- **Directories with pilots of their own** give no tickets and work as before, until step 4.
+- Decided on the way: email address optional, with his red warning; no address and a forgotten password means the pilot is lost. Names of unused pilots becoming free again: put off. Zone files stay scrambled;
+  a live statistics website is a later project.
+
 ### Progress bars (owner, 2026-12-27)
 
 What takes longer than a few seconds shows the bar of the Base Duel map scan: making a pilot or taking a new name, a

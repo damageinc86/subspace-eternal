@@ -2582,3 +2582,13 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   No new network version, but each pilot's own game decides whether he may warp, so everybody should take this build.
 - Owner: differences noticed in the reference folders are saved for now, not asked one by one (C7 to C9 in the leftovers); he wants sweeps through those folders in the future.
 - Next: the squash-merge into `main` is his.
+
+## 2026-12-31 — The pilot database, step 1 (branch `oath-networking`)
+
+- The owner's new direction after a long talk: one pilot database with as little power as possible, directories that only list, OAuth-like tickets at a zone's door. Design and plan: `docs/superpowers`, 2026-12-31.
+- Built: the ticket (`accounts::ticket`), the database gives them (`desk/tickets.rs`), a service with pilots only (`directory`, `zones = no`), the door (`server::gate`), the game fetches one after the zone's files
+  (`client/src/lan/ticket.rs`), the window Pilot Database (`pilothost`), a download for Linux servers.
+- **Network version 25**, directory messages 12: everybody needs this build, servers too.
+- Measured: a ticket has about 750 bytes; signing 500 takes 23 ms, checking 500 takes 19 ms.
+- Found while building: a message's list holds 2000 entries, so the door's file counts for itself; two of our test programs took minutes for the work of a new name without `light_work`.
+- Next: the owner's test (`docs/PILOT-DATABASE-TEST-GUIDE.md`), then step 2 (recovery by email at once; codes, words and the 7 days go).

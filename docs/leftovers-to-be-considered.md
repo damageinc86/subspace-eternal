@@ -237,6 +237,11 @@ that it still happens before fixing it.
 
 ## L. Later ideas and planned work
 
+- **L70. Names of unused pilots become free again** (2026-12-31). Talked through with the pilot database's design and put off by the owner ("too complicated and cumbersome right now"). The idea: free after about
+  2 years without a login; only the name changes hands, never record, squad or chats.
+- **L71. Statistics on a website, live** (owner, 2026-12-31). A zone sends its numbers to a web address its owner enters; the page reads its own copy. A project of its own, after the pilot database's steps.
+- **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
+
 - **L1.** Online play: designed and approved 2026-12-25
   (`docs/superpowers/specs/2026-12-25-internet-play-design.md`), built in eight steps.
 - **L53. Ration the route searches of the SVS bots?** (2026-12-30.) Done for the King bots only. The SVS bots still ask for a long way on
