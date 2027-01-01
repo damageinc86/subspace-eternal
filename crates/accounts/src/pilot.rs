@@ -9,14 +9,15 @@ use crate::login::{keep, Proving, Setting};
 use crate::people::{Parcel, People, Sealed, Word};
 use crate::results;
 use crate::say::{
-    prove_computer, proven_directory, Computer, Mark, Named, Say, Secret, Tell, PAGE,
+    prove_computer, proven_directory, ticket_words, Computer, Mark, Named, Say, Secret, Tell, PAGE,
 };
 use crate::squads::SquadDeed;
 use crate::story::{Face, Step, Story, Told};
 use crate::swap::{self, Kind, Mate};
+use net::cert::Fingerprint;
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
-use net::player::{Id, Key};
+use net::player::{signed_words, Id, Key, NOBODY};
 use net::veil::{self, Lock};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -62,6 +63,10 @@ pub struct Talk {
     pub mail: bool,
     /// Other directories it knows.
     pub known: Vec<String>,
+    /// The key that checks its tickets; `None`: it gives none.
+    pub tickets: Option<Id>,
+    /// Its clock when it answered.
+    pub now: u64,
 }
 
 /// What answers at a directory.
@@ -101,13 +106,22 @@ impl Talk {
                 marks,
                 mail,
                 known,
+                now,
+                tickets,
+                tickets_sig,
                 ..
             } => {
                 let c = link.connection().ok_or(ODD)?;
                 if !proven_directory(&key, &c, &proof) {
                     return Err(ODD.into());
                 }
+                let gives = tickets != NOBODY;
+                if gives && !signed_words(&key, &ticket_words(&tickets), &tickets_sig) {
+                    return Err(ODD.into());
+                }
                 Ok(Found::Here(Talk {
+                    tickets: gives.then_some(tickets),
+                    now,
                     link,
                     key,
                     mark,
@@ -122,6 +136,10 @@ impl Talk {
             }
             _ => Err(ODD.into()),
         }
+    }
+
+    pub fn connection(&self) -> Option<[u8; 32]> {
+        self.link.connection()
     }
 
     pub(crate) fn ask(&mut self, s: &Say) -> Result<Tell, String> {
@@ -913,6 +931,26 @@ impl Account {
         };
         match t.ask(&s)? {
             Tell::Computers(all) => Ok(all),
+            _ => Err(ODD.into()),
+        }
+    }
+
+    /// For the door of this zone ([`crate::ticket`]). What is new about him
+    /// comes first: the zone must know his story as far as the ticket does.
+    pub fn ticket(&mut self, t: &mut Talk, zone: &Fingerprint) -> Result<Vec<u8>, String> {
+        self.refresh(t)?;
+        self.ask_ticket(t, zone)
+    }
+
+    pub(crate) fn ask_ticket(&self, t: &mut Talk, zone: &Fingerprint) -> Result<Vec<u8>, String> {
+        let c = t.link.connection().ok_or(ODD)?;
+        let s = Say::Ticket {
+            device: self.key.id(),
+            proof: prove_computer(&self.key, &c),
+            zone: *zone,
+        };
+        match t.ask(&s)? {
+            Tell::Ticket(b) => Ok(b),
             _ => Err(ODD.into()),
         }
     }

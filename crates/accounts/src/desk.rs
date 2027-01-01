@@ -31,6 +31,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub mod cluster;
 mod links;
+mod tickets;
 pub mod watch;
 pub use cluster::Order;
 pub use links::{but, Connect, Linked, Shown as LinkShown};
@@ -342,6 +343,7 @@ pub struct Desk {
     links: links::Links,
     watch: watch::Watch,
     cluster: cluster::Cluster,
+    tickets: tickets::Tickets,
     /// Pilots with something new, and the visitor it came from.
     news: Vec<(Id, u64)>,
     /// Answers for visitors, once all were served.
@@ -477,6 +479,7 @@ impl Desk {
             links,
             cluster: cluster::Cluster::open(dir, &people, now)?,
             watch: watch::Watch::open(dir),
+            tickets: tickets::Tickets::default(),
             dir: dir.to_owned(),
             key,
             mark,
@@ -1048,15 +1051,21 @@ impl Desk {
     fn answer(&mut self, v: &mut Visitor, say: Say, now: u64) -> Result<Option<Tell>, String> {
         let c = v.link.connection().unwrap_or_default();
         Ok(Some(match say {
-            Say::Which => Tell::Here {
-                key: self.key.id(),
-                proof: prove_directory(&self.key, &c),
-                mark: self.mark,
-                marks: self.lodges.keys().copied().collect(),
-                mail: self.mails,
-                pilots: self.people.len() as u32,
-                known: self.links.known(self.is_home(v.at)),
-            },
+            Say::Which => {
+                let (tickets, tickets_sig) = self.tickets_key();
+                Tell::Here {
+                    now,
+                    tickets,
+                    tickets_sig,
+                    key: self.key.id(),
+                    proof: prove_directory(&self.key, &c),
+                    mark: self.mark,
+                    marks: self.lodges.keys().copied().collect(),
+                    mail: self.mails,
+                    pilots: self.people.len() as u32,
+                    known: self.links.known(self.is_home(v.at)),
+                }
+            }
             Say::Story(id, from) => {
                 // (Also one without the work: he is to see to that.)
                 // What his password is proven with nobody gets who can't prove
@@ -1242,6 +1251,14 @@ impl Desk {
             }
             // (Seen to before.)
             Say::Line(_) | Say::Swap(_) | Say::Join(_) => return Err(JUNK.into()),
+            Say::Ticket {
+                device,
+                proof,
+                zone,
+            } => {
+                let id = self.his_own(&device, &proof, &c, now)?;
+                self.ticket(id, device, zone, now)?
+            }
             Say::Computers { device, proof } => {
                 let id = self.his_own(&device, &proof, &c, now)?;
                 let f = self.people.view(&id, now).ok_or(JUNK)?;

@@ -17,6 +17,8 @@ pub struct World {
     thread: Option<std::thread::JoinHandle<Desk>>,
     dir: PathBuf,
     letters: Letters,
+    /// It is a pilot database, which gives tickets.
+    tickets: bool,
 }
 
 const PASSWORD: &str = "seven red tigers";
@@ -34,6 +36,15 @@ pub fn until<T>(mut f: impl FnMut() -> Option<T>) -> T {
 
 impl World {
     pub fn new(name: &str) -> World {
+        World::with(name, false)
+    }
+
+    /// With tickets.
+    pub fn database(name: &str) -> World {
+        World::with(name, true)
+    }
+
+    fn with(name: &str, tickets: bool) -> World {
         let dir = std::env::temp_dir().join(format!("sse-desk-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         LATER.with(|l| l.set(0));
@@ -44,6 +55,7 @@ impl World {
             thread: None,
             dir,
             letters: Letters::default(),
+            tickets,
         };
         w.start();
         w
@@ -53,6 +65,7 @@ impl World {
         let (net, clock, stop) = (self.net.clone(), self.clock.clone(), self.stop.clone());
         let (dir, letters) = (self.dir.join("db"), self.letters.clone());
         self.stop.store(false, Relaxed);
+        let tickets = self.tickets;
         self.thread = Some(std::thread::spawn(move || {
             let post = move |to: &str, _: &str, text: &str| {
                 letters.lock().unwrap().push((to.into(), text.into()));
@@ -60,6 +73,9 @@ impl World {
             };
             let mut d = Desk::open(&dir, Box::new(post), unix()).unwrap();
             d.mails = true;
+            if tickets {
+                d.give_tickets().unwrap();
+            }
             use net::link::Acceptor;
             let mut a = net.acceptor();
             let mut new: Vec<Box<dyn Link>> = Vec::new();
@@ -770,4 +786,121 @@ fn folders_from_before() {
         assert!(his.is_none_or(|l| l == a.story().face().last));
     }
     let _ = std::fs::remove_dir_all(&w);
+}
+
+mod tickets {
+    use super::*;
+    use crate::ticket::{Bad, Ticket, LASTS};
+
+    const ZONE: [u8; 32] = [3; 32];
+
+    #[test]
+    fn a_pilot_gets_a_ticket_for_one_zone() {
+        let w = World::database("ticket");
+        let mut dave = w.dave();
+        let mut t = w.talk();
+        let key = t.tickets.expect("it gives tickets");
+        let b = dave.ticket(&mut t, &ZONE).unwrap();
+        let me = dave.key.id();
+        let got = Ticket::check(&b, &key, &ZONE, &me, t.now).unwrap();
+        assert_eq!((got.database, got.pilot), (t.key, dave.id));
+        assert_eq!((&got.name[..], &got.squad[..]), ("Dave", ""));
+        assert_eq!(
+            got.last,
+            dave.pass()
+                .told
+                .unwrap()
+                .story(t.now)
+                .unwrap()
+                .0
+                .face()
+                .last
+        );
+        assert_eq!(got.until - got.from, LASTS);
+        let other = Ticket::check(&b, &key, &[4; 32], &me, t.now);
+        assert_eq!(other, Err(Bad::OtherZone));
+        // Each is another one.
+        let again = dave.ticket(&mut t, &ZONE).unwrap();
+        let again = Ticket::check(&again, &key, &ZONE, &me, t.now).unwrap();
+        assert_ne!(again.number, got.number);
+    }
+
+    #[test]
+    fn a_ticket_says_the_squad() {
+        let w = World::database("ticket-squad");
+        let mut dave = w.dave();
+        let mut t = w.talk();
+        let s = dave.ticket(&mut t, &ZONE);
+        assert!(s.is_ok());
+        let key = t.tickets.unwrap();
+        drop(t);
+        let to = crate::squads::command(&mut dave, &mut w.talk(), "?squadcreate=The Aces:tiger");
+        to.unwrap();
+        let mut t = w.talk();
+        let b = dave.ticket(&mut t, &ZONE).unwrap();
+        let got = Ticket::check(&b, &key, &ZONE, &dave.key.id(), t.now).unwrap();
+        assert_eq!(got.squad, "The Aces");
+    }
+
+    #[test]
+    fn no_ticket_for_another_computer() {
+        let w = World::database("ticket-other");
+        let dave = w.dave();
+        let mut t = w.talk();
+        let c = t.connection().unwrap();
+        let stranger = Key::from_seed(&[9; 32]);
+        let ask = |device: &Id, proof| Say::Ticket {
+            device: *device,
+            proof,
+            zone: ZONE,
+        };
+        let no = "This computer isn't on that pilot's list.";
+        // Somebody's own key, which no pilot has.
+        let s = ask(&stranger.id(), crate::say::prove_computer(&stranger, &c));
+        assert_eq!(t.ask(&s).map(|_| ()), Err(no.to_owned()));
+        // Dave's, in a stranger's hand; and Dave's, from another connection.
+        let s = ask(&dave.key.id(), crate::say::prove_computer(&stranger, &c));
+        assert_eq!(t.ask(&s).map(|_| ()), Err(no.to_owned()));
+        let s = ask(
+            &dave.key.id(),
+            crate::say::prove_computer(&dave.key, &[1; 32]),
+        );
+        assert_eq!(t.ask(&s).map(|_| ()), Err(no.to_owned()));
+        let s = ask(&dave.key.id(), crate::say::prove_computer(&dave.key, &c));
+        assert!(t.ask(&s).is_ok());
+    }
+
+    #[test]
+    fn tickets_outlive_a_restart() {
+        let mut w = World::database("ticket-restart");
+        let key = w.talk().tickets;
+        assert!(key.is_some());
+        w.halt();
+        w.start();
+        assert_eq!(w.talk().tickets, key);
+    }
+
+    #[test]
+    fn not_too_many() {
+        let w = World::database("ticket-many");
+        let dave = w.dave();
+        let mut t = w.talk();
+        for _ in 0..30 {
+            dave.ask_ticket(&mut t, &ZONE).unwrap();
+        }
+        let no = "Too many tries. Wait a while and try again.";
+        assert_eq!(dave.ask_ticket(&mut t, &ZONE), Err(no.to_owned()));
+        w.pass(60);
+        assert!(dave.ask_ticket(&mut w.talk(), &ZONE).is_ok());
+    }
+
+    #[test]
+    fn a_directory_gives_none() {
+        let w = World::new("ticket-none");
+        let mut dave = w.dave();
+        let mut t = w.talk();
+        assert_eq!(t.tickets, None);
+        let no = "This directory gives no tickets.";
+        assert_eq!(dave.ticket(&mut t, &ZONE), Err(no.to_owned()));
+    }
 }
