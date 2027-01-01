@@ -40,7 +40,7 @@ fn dev(app: &mut App) {
 
 fn main() {
     // (Before the window: it may be what doesn't work.)
-    let _log = zones::freeze_log::Log::plain("directory-database");
+    let _log = zones::freeze_log::Log::plain("directory");
     look::panel::open(window_conf(), run());
 }
 

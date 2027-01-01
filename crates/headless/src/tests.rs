@@ -710,6 +710,61 @@ fn a_database_is_made_and_runs() {
     d.pull_the_plug().unwrap();
 }
 
+/// The folder of a directory, made at home, copied into the folder of a PFRS by
+/// mistake (owner, 2027-01-01): the PFRS stays what it is, and it is said.
+#[test]
+fn a_directory_copied_over_a_pfrs_changes_nothing() {
+    let base = testzone::folder("headless-wrong-folder");
+    let (vps, home) = (base.join("vps"), base.join("home"));
+    std::fs::create_dir_all(&vps).unwrap();
+    run::new_database(&vps, "Our pilots").unwrap();
+    let dir = vps.join("data/directory");
+    let mut s = directory::Settings::open(&dir);
+    s.port = 29461;
+    s.save(&dir).unwrap();
+    let says = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !last(&vps).contains(what) {
+            assert!(Instant::now() < end, "{what}: {}", last(&vps));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let pfrs = Machine::start(&vps);
+    says("The PFRS \"Our pilots\" runs on port 29461.");
+
+    let list = directory::Settings {
+        name: "My list".into(),
+        port: 29462,
+        ..Default::default()
+    };
+    drop(directory::start(&home, &list).unwrap());
+    list.save(&home).unwrap();
+    let program = base.join("program");
+    std::fs::write(&program, b"program").unwrap();
+    for mine in [false, true] {
+        let mut m = Made::new(Kind::Directory, "directory", "My list", None).unwrap();
+        m.replace = mine;
+        let servers = base.join("servers");
+        let made = away::make(&servers, System::Linux, &program, &m, &home, 29462).unwrap();
+        assert!(made.ends_with("subspace-eternal-directory"));
+        upload(&made, &vps);
+        // While the PFRS runs: the reason is said, not only that it can't.
+        let e = run::run(&vps, &AtomicBool::new(false)).unwrap_err();
+        assert!(e.contains("a folder of its own"), "{e}");
+        assert!(!e.contains("zone"), "{e}");
+    }
+    pfrs.pull_the_plug().unwrap();
+    let pfrs = Machine::start(&vps);
+    says("The PFRS \"Our pilots\" runs on port 29461.");
+    says("a folder of its own");
+    pfrs.pull_the_plug().unwrap();
+    // Said once: after that the folder is in order again.
+    let pfrs = Machine::start(&vps);
+    says("Recovery emails: off");
+    assert!(!last(&vps).contains("its own"), "{}", last(&vps));
+    pfrs.pull_the_plug().unwrap();
+}
+
 /// The download for a new directory: made where it runs, with nothing from home.
 #[test]
 fn a_directory_begins_on_the_server() {

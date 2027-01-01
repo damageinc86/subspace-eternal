@@ -99,7 +99,7 @@ fn wait_for(port: u16) -> Result<(), String> {
         std::thread::sleep(LOOK);
     }
     Err(format!(
-        "Port {port} is used by something else on this computer, perhaps another zone. Give this one \
+        "Port {port} is used by something else on this computer, perhaps another server of the game. Give this one \
          another port at home, make its folder again and copy it over this one."
     ))
 }
@@ -397,17 +397,22 @@ fn how(s: &directory::Shown, pilots: &directory::Pilots) -> String {
 
 fn run_directory(root: &Path, m: &Made, quit: &AtomicBool) -> Result<String, String> {
     let (dir, warning) = take_in(root, m)?;
-    if let Some(w) = warning {
-        event(format_args!("ERROR {w}"));
+    let warning = warning.map(|w| format!("\n{w}")).unwrap_or_default();
+    if !warning.is_empty() {
+        event(format_args!("ERROR {}", warning.trim()));
     }
     let settings = directory::Settings::open(&dir);
-    wait_for(settings.port)?;
-    let d = directory::start(&dir, &settings)?;
+    let d = wait_for(settings.port)
+        .and_then(|()| directory::start(&dir, &settings))
+        .map_err(|e| match warning.trim() {
+            "" => e,
+            w => format!("{w}\n{e}"),
+        })?;
     if d.port() != settings.port {
         event(format_args!("ERROR port {} is in use", settings.port));
     }
     let first = format!(
-        "The {} \"{}\" runs on port {}.",
+        "The {} \"{}\" runs on port {}.{warning}",
         if settings.zones { "directory" } else { "PFRS" },
         settings.name,
         d.port()

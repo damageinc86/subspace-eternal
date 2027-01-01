@@ -17,6 +17,17 @@ says() {
     return 1
 }
 
+# Ends what ran this folder under another name (another download was copied
+# over it): two can't run in one folder.
+others() {
+    for f in /etc/systemd/system/subspace-eternal-*.service; do
+        if [ "$f" != "/etc/systemd/system/$name.service" ] && grep -qxF "ExecStart=\"$path/$program\"" "$f" 2>/dev/null; then
+            systemctl disable --now "$(basename "$f")" >/dev/null 2>&1
+            rm -f "$f"
+        fi
+    done
+}
+
 if ! ./"$program" --version; then
     echo "This computer can't run the server. It needs Linux on an ordinary 64-bit processor (x86-64)."
     exit 1
@@ -87,6 +98,7 @@ InaccessiblePaths=-/root/.ssh -/root/.bash_history -/etc/shadow -/etc/gshadow -/
 [Install]
 WantedBy=multi-user.target
 END
+    others
     systemctl daemon-reload
     systemctl enable "$name" >/dev/null 2>&1
     systemctl stop "$name" 2>/dev/null
@@ -116,7 +128,7 @@ case "$here" in
 esac
 if [ $can = yes ] && command -v crontab >/dev/null 2>&1; then
     line="@reboot sh '$here/start.sh' # $name"
-    { crontab -l 2>/dev/null | grep -v "# $name\$"; echo "$line"; } | crontab - &&
+    { crontab -l 2>/dev/null | grep -v "# $name\$" | grep -vF "@reboot sh '$here/start.sh' #"; echo "$line"; } | crontab - &&
         echo "It starts by itself with this computer."
 else
     echo "It can't start by itself with this computer: run start.sh again after a restart."

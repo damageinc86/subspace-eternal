@@ -3,7 +3,7 @@
 For the owner: about fifteen minutes. Part A needs one computer; a second one is better.
 
 **What is new:**
-- A third program, **Directory Host** (`subspace-eternal-directory-database.exe`), lies beside the
+- A third program, **Directory Host** (`subspace-eternal-directory.exe`), lies beside the
   game and Zone Host. It is the list of zones.
 - **Zone Host** can put your zone into directories.
 - **The game** has **Online Zones**: in the hangar's **Zones** list, below your own zones.

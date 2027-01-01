@@ -2623,3 +2623,6 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 - The pilot window shows the PFRS by the name its owner gave it, and no addresses; directories go by their names.
 - No login window at the start and no pop-up about a PFRS that doesn't answer. The plate is 100 pixels further right.
 - The PFRS tells its name (accounts protocol 15): all programs have to be of the same build.
+- The owner copied the folder of a directory over that of his PFRS on a Linux server: "This zone is already running on this computer." Now a PFRS stays a PFRS (and a directory a directory) whatever is
+  copied over it, and the reason is said once; `start.sh` and `stop.sh` end whatever else ran the same folder. Test: `a_directory_copied_over_a_pfrs_changes_nothing`.
+- The program `subspace-eternal-directory-database` is `subspace-eternal-directory` now (owner); so is the folder it makes for a Linux server. Its window still says "Directory Database Host": asked.

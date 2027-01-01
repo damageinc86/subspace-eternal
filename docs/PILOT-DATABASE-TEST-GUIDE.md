@@ -20,7 +20,7 @@ For the owner: about thirty minutes. Parts A to E need only your PC. Part F need
 ## Part B: start the three programs (on your PC)
 
 4. Start **subspace-eternal-pfrs**. Click **[Start the PFRS]**. If Windows asks, press **Allow access**. The pilots of test 10 are still there.
-5. Start **subspace-eternal-directory-database**.
+5. Start **subspace-eternal-directory**.
    - If it shows one question: click **[Use a PFRS, at this address...]**, type `127.0.0.1:7701`, press Enter.
    - If you ran a directory on this PC before: **[Advanced...]**, page **Pilots**, **[Turn off]**, **[Yes]**, then **[Use a PFRS, at this address...]**.
 6. Click **[Start the directory]**.

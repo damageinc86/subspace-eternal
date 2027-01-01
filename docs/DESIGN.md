@@ -3093,6 +3093,7 @@ original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its o
 
 ### A directory for a Linux server, by itself (owner, 2026-12-28)
 
+Each server has a folder of its own: what is copied over the folder of another kind (a directory over a PFRS) isn't used, and that is said (2027-01-01).
 A download of one `.tar.gz` (CI artifact `subspace-eternal-linux-directory-server`): the server program, `start.sh`, `stop.sh`, `START HERE.txt`. No
 Directory Database Host is needed: `sh start.sh` asks once for a name and for another directory's address (or none), makes the directory with a key
 of its own there, and starts it (systemd, else cron). `status.txt` says how many zones, games and pilots there are, and how it is with the other
