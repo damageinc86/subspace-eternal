@@ -245,6 +245,8 @@ that it still happens before fixing it.
   system's memory, not waiting for the disk).
 - **L74. How big can one fight be?** (2027-01-01) Owner: as efficient as the original, which ran zones with hundreds of players on modems. An arena takes 128 now, a zone 60 by default. Worth a project: smaller position messages
   (27 bytes now, the original's 16 to 22), several in one packet, a test with 500.
+- **L75. A test that trips now and then** (2027-01-01): `accidents_convict_nobody` (the old network of directories) failed once on GitHub's Windows computer, and 12 of 12 times not here under load. It goes with
+  that network in step 4.
 - **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
 
 - **L1.** Online play: designed and approved 2026-12-25
