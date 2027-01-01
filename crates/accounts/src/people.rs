@@ -989,14 +989,10 @@ impl People {
                 let was = s.steps().len();
                 let took = match word {
                     Word::Sure => s.replace(&t.steps, t.seen.as_deref(), now),
-                    _ if self.firm => {
-                        // (He links an address with a code, and only so.)
-                        let links = |s: &Step| matches!(s.signed.deed, Deed::Vouch(_));
-                        if !home && t.steps.iter().skip(was).any(links) {
-                            return Err(crate::story::NEEDS_CODE.into());
-                        }
-                        s.extend(&t.steps, now)
-                    }
+                    // (What he does he does here, logged in: a story somebody hands over
+                    // changes nothing about a pilot who is here already.)
+                    _ if self.firm && !home => Took::default(),
+                    _ if self.firm => s.extend(&t.steps, now),
                     _ => s.take(&t.steps, seen.as_deref(), now),
                 };
                 if took.news > 0 || !took.lost.is_empty() {

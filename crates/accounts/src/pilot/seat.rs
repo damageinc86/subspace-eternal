@@ -166,6 +166,15 @@ impl Account {
         self.seat = Some(sit(&self.file, s));
     }
 
+    /// His hand isn't one of his any more.
+    pub(super) fn leave_seat(&mut self) {
+        let same = |s: &Arc<Seat>| self.seat.as_ref().is_some_and(|m| m.hand == s.hand);
+        if of(&self.file).as_ref().is_some_and(same) {
+            leave(&self.file);
+        }
+        self.seat = None;
+    }
+
     /// The database knows pilots by their password: no computer has a key of its own.
     pub fn is_by_password(&self) -> bool {
         self.by_password
@@ -289,13 +298,15 @@ impl Account {
             let _ = std::fs::remove_file(&at);
             return Ok(false);
         };
-        // (The newest first: then none is shown twice, whichever answer got lost.)
+        // (The newest first: then none is shown twice, whichever answer got lost. One that
+        // is refused never got there before, and can come next.)
+        let mut new = true;
         for secret in s.secrets.clone().into_iter().rev() {
-            let next = random()?;
-            s.secrets.push(next);
-            let n = s.secrets.len().saturating_sub(8);
-            s.secrets.drain(..n);
-            s.write(&at)?;
+            if std::mem::take(&mut new) {
+                s.secrets.push(random()?);
+                s.write(&at)?;
+            }
+            let next = *s.secrets.last().ok_or(ODD)?;
             let say = Say::Resume {
                 pilot: self.id,
                 number: s.number,
@@ -317,7 +328,12 @@ impl Account {
                     return Ok(true);
                 }
                 Ok(_) => return Err(ODD.into()),
-                Err(e) if e == LOGGED_OUT => {}
+                Err(e) if e == LOGGED_OUT => {
+                    if s.secrets.len() > 1 && s.secrets[s.secrets.len() - 2] == secret {
+                        s.secrets.pop();
+                        s.write(&at)?;
+                    }
+                }
                 Err(e) => {
                     if e == crate::desk::sessions::COPIED {
                         let _ = std::fs::remove_file(&at);
@@ -333,15 +349,29 @@ impl Account {
     /// Here, or everywhere: then every saved login is over, too.
     pub fn log_out(&mut self, t: &mut Talk, everywhere: bool) -> Result<(), String> {
         if !everywhere {
-            self.stay(t, false)?;
+            let at = self.file.with_extension(SAVED);
+            let saved = Saved::read(&at);
+            let shown = self.show(t);
+            self.log_out_here();
+            shown?;
+            if let Some(s) = saved {
+                t.done(&Say::Forget(s.number))?;
+            }
+            t.done(&Say::LogOut { everywhere })?;
+        } else {
+            self.show(t)?;
+            t.done(&Say::LogOut { everywhere })?;
+            self.log_out_here();
         }
-        self.show(t)?;
-        t.done(&Say::LogOut { everywhere })?;
         t.shown = None;
+        Ok(())
+    }
+
+    /// Nothing here is logged in any more, whether or not the database hears of it.
+    pub fn log_out_here(&mut self) {
         let _ = std::fs::remove_file(self.file.with_extension(SAVED));
         leave(&self.file);
         self.seat = None;
-        Ok(())
     }
 
     /// Another password: another hand. Everybody else is logged out.
@@ -357,18 +387,15 @@ impl Account {
         let who = (&self.book.clone(), &self.root()[..], &self.id.clone());
         let (k, seed, sealed) = t.new_secret(who, new)?;
         let mut seat = Seat::new(&seed);
-        let (hand, old_hand) = (seat.key(), self.key.id());
+        let hand = seat.key();
         let mut s = self.story.clone().ok_or(ODD)?;
         let mut steps = Vec::new();
-        let mut keep = s.face().devices.clone();
-        keep.retain(|d| *d != old_hand);
-        keep.push(hand.id());
         let both: [(Deed, [&Key; 2]); 2] = [
             (Deed::Device(hand.id()), [&m, &hand]),
             (
                 Deed::Renew {
                     master: k.id(),
-                    keep,
+                    keep: vec![hand.id()],
                 },
                 [&m, &k],
             ),
@@ -380,7 +407,13 @@ impl Account {
             steps.push(step);
         }
         let was = self.seat.clone().ok_or(LOGGED_OUT)?;
-        self.act(t, steps, Some(sealed), "")?;
+        if let Err(e) = self.act(t, steps, Some(sealed), "") {
+            // (Perhaps it was done, and only the answer got lost.)
+            self.sure = true;
+            if self.refresh(t).is_err() || self.master_now() != Some(k.id()) {
+                return Err(e);
+            }
+        }
         seat.token = was.token.clone();
         self.take_seat(seat);
         if was.saved.is_some() || self.stays() {
@@ -410,15 +443,34 @@ impl Account {
     }
 
     /// The password was right: in, with the hand that goes with it.
-    fn sit_down(&mut self, t: &mut Talk, master: &Seed) -> Result<(), String> {
+    fn sit_down(&mut self, t: &mut Talk, master: &Seed, sealed: Sealed) -> Result<(), String> {
         let (seat, m) = (Seat::new(master), Key::from_seed(master));
         self.key = seat.key();
-        // (A pilot of an earlier build, whose computers had keys.)
-        let him = self.face().ok_or(ODD)?;
-        if !him.devices.contains(&self.key.id()) {
-            let deed = Deed::Device(self.key.id());
-            let s = Step::new(&self.book, self.id, him.last, deed, &[&m, &self.key], None);
-            self.act(t, vec![s], None, "")?;
+        let hand = self.key.id();
+        let mut s = self.story.clone().ok_or(ODD)?;
+        // (A pilot of an earlier build, whose computers had keys: they go. There may be as
+        // many as he can have, so first.)
+        if s.face().devices != [hand] {
+            let mut steps = Vec::new();
+            let was = s.face().devices.clone();
+            let keep: Vec<Id> = was.iter().copied().filter(|d| *d == hand).collect();
+            if was != keep {
+                let (master, last) = (m.id(), s.face().last);
+                let deed = Deed::Renew { master, keep };
+                let mut one = Step::new(&self.book, self.id, last, deed, &[&m, &m], None);
+                if !s.face().vouch.is_empty() {
+                    one.signed.sigs.push(t.vouched("", &one)?);
+                }
+                s.add(&one, unix())?;
+                steps.push(one);
+            }
+            if !s.face().devices.contains(&hand) {
+                let (deed, last) = (Deed::Device(hand), s.face().last);
+                let two = Step::new(&self.book, self.id, last, deed, &[&m, &self.key], None);
+                s.add(&two, unix())?;
+                steps.push(two);
+            }
+            self.act(t, steps, Some(sealed), "")?;
         }
         self.log_in(t, seat)
     }
@@ -435,6 +487,20 @@ impl Account {
 
 #[cfg(test)]
 impl Account {
+    pub(crate) fn test_seat(&self) -> (Seed, Seed, [u8; 32]) {
+        let s = self.seat.as_ref().unwrap();
+        (s.hand.clone(), s.letters.clone(), *s.token)
+    }
+
+    pub(crate) fn test_seat_back(&mut self, (hand, letters, token): (Seed, Seed, [u8; 32])) {
+        self.take_seat(Seat {
+            hand,
+            letters,
+            token: Zeroizing::new(token),
+            saved: None,
+        });
+    }
+
     /// What was in memory is gone.
     pub fn test_close(&self) {
         leave(&self.file);
@@ -486,8 +552,13 @@ fn at_hand(dir: &Path, t: &mut Talk, who: &Named) -> Result<Account, String> {
 }
 
 /// He is in: his files are in their place.
-fn settle(a: &mut Account) -> Result<(), String> {
+fn settle(a: &mut Account, dir: &Path) -> Result<(), String> {
     a.by_password_now()?;
+    // (A guest here would pass for him.)
+    let number = dir.join("player.key");
+    if Key::read(&number).is_some_and(|k| k.id() == a.id) {
+        let _ = std::fs::remove_file(&number);
+    }
     if a.is_new() {
         let s = of(&a.file);
         leave(&a.file);
@@ -509,19 +580,19 @@ pub(super) fn enter(
     for who in &all {
         match t.log_in(who, password) {
             Ok(l) => {
-                found = Ok((who, l.1));
+                found = Ok((who, l));
                 break;
             }
             Err(e) => found = Err(e),
         }
     }
-    let (who, seed) = found?;
+    let (who, (sealed, seed)) = found?;
     let mut a = at_hand(dir, t, who)?;
     if a.master_now() != Some(Key::from_seed(&seed).id()) {
         return Err(ODD.into());
     }
-    a.sit_down(t, &seed)?;
-    settle(&mut a)?;
+    a.sit_down(t, &seed, sealed)?;
+    settle(&mut a, dir)?;
     Ok(a)
 }
 
@@ -573,7 +644,7 @@ pub(super) fn make(
     }
     let (mut a, m) = made?;
     debug_assert_eq!(a.book, mark);
-    settle(&mut a)?;
+    settle(&mut a, dir)?;
     // (He has his pilot, whatever becomes of that: he can link it later.)
     let sent = to.map(|e| a.link_with(t, &m, (e, "")));
     a.unsent = sent.and_then(Result::err);
@@ -609,6 +680,12 @@ fn make_with(
         let next = Step::new(&mark, id, s.face().last, deed, &[&m, &hand], None);
         s.add(&next, now)?;
         steps.push(next);
+        // (His number is no key to anything.)
+        let (master, keep) = (m.id(), vec![hand.id()]);
+        let deed = Deed::Renew { master, keep };
+        let last = Step::new(&mark, id, s.face().last, deed, &[&m, &m], None);
+        s.add(&last, now)?;
+        steps.push(last);
     }
     t.done(&Say::Register {
         mark,
@@ -652,6 +729,6 @@ pub(super) fn recover(
     a.reset_here = Some(s.link());
     a.act(t, vec![s], Some(sealed), "")?;
     a.log_in(t, seat)?;
-    settle(&mut a)?;
+    settle(&mut a, dir)?;
     Ok(a)
 }

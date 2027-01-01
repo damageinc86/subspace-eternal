@@ -2605,3 +2605,16 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   `codes_are_for_one_address`, `a_stranger_spoils_no_code`, `a_story_counts_only_with_a_ticket`).
 - Not tested: a real mail server, the real internet.
 - Next: his test, then step 3 (the locked safety copy).
+
+## 2027-01-01 — Names, logging in by password, PFRS (branch `oath-networking`)
+
+Done:
+- The first start asks for a name; the plate at the top left of the hangar; a LAN name of its own.
+- The pilot database is the Pilot Flight Reporting System (PFRS), `subspace-eternal-pfrs`. Its folder is still `pilot-database`, so nothing is lost.
+- No computer keys: log in with the password, "Stay logged in" if wanted, [Log out everywhere]. Pilots of the build before log in once with their password.
+- PFRS away: `^Name`, never locked out.
+- An independent review found no way in without the password, and nine important faults (old keys that could still sign squad steps, logins that outlived a password change, lost answers, two pilots on one
+  computer, two games of one pilot, and others). All are fixed, each with a test where one was possible.
+- Test guide: `docs/PILOT-DATABASE-TEST-GUIDE.md` (Internet test 11).
+
+Next: step 3, the backup of the PFRS. Then 4 (directory as a small program), 5 (chats), 6 (records), 7 (banned players); the 500-player project when the owner says so (L74).

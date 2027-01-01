@@ -59,6 +59,8 @@ struct Inner {
     gate: Gate,
     /// The line to the database stands.
     there: bool,
+    /// Guests who are in, by their connection, while it lasts.
+    admitted: HashMap<[u8; 32], Weak<()>>,
 }
 
 pub struct Roll {
@@ -208,6 +210,7 @@ impl Roll {
                 now: state,
                 gate,
                 there: false,
+                admitted: HashMap::new(),
             }),
             off: (last, now),
             guests: AtomicBool::new(guests),
@@ -422,13 +425,24 @@ impl Roll {
                     .into(),
             ),
             // (While the database is away nobody can show his account: the owner's word waits.)
-            None if !self.guests.load(Relaxed) && i.there => Err(
-                "This zone is only for pilots with an account. In the hangar click your name at the top left to make one."
-                    .into(),
-            ),
+            // (Who is in already stays, in whichever arena.)
+            None if !self.guests.load(Relaxed)
+                && i.there
+                && !i.admitted.contains_key(&connection) =>
+            {
+                Err(
+                    "This zone is only for pilots with an account. In the hangar click your name at \
+                     the top left to make one."
+                        .into(),
+                )
+            }
             None => {
                 let mut n = format!("^{}", if typed.is_empty() { "Player" } else { &typed });
                 n.truncate(crate::name::LONGEST);
+                if connection != [0; 32] {
+                    i.admitted.retain(|_, l| l.strong_count() > 0);
+                    i.admitted.insert(connection, life);
+                }
                 Ok(Taken::Guest(n))
             }
         }
@@ -1300,12 +1314,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let roll = Roll::open(&dir, false).0;
         roll.follow([1; 32]).unwrap();
-        let zoe = |l| roll.take(&[5; 32], "Zoe", None, ([l; 32], std::sync::Weak::new()));
+        let life = std::sync::Arc::new(());
+        let zoe = |l| {
+            roll.take(
+                &[5; 32],
+                "Zoe",
+                None,
+                ([l; 32], std::sync::Arc::downgrade(&life)),
+            )
+        };
         assert!(!roll.inner().there);
         assert_eq!(zoe(1), Ok(Taken::Guest("^Zoe".into())));
         assert!(roll.about().guests);
         roll.inner().there = true;
         assert!(zoe(2).unwrap_err().contains("only for pilots"));
+        assert!(zoe(1).is_ok(), "to another arena");
         assert!(!roll.about().guests);
     }
 }

@@ -509,3 +509,7 @@ notes but were already settled when this list was made; don't ask again:
 - Bricks follow ASSS's BrickMode, and settings missing from a file are
   shown in the editor: approved and built.
 - Old "<mode> - <map>" game modes: the owner knows he can delete them.
+
+- **L76. `^` scores of somebody who has a pilot** (2027-01-01): what he plays as `^Name` while the PFRS is away doesn't count for his pilot. Scores from before he made his pilot do.
+- **L77. Directories with pilots of their own** (2027-01-01): the game makes no pilots there any more; the page for it in Directory Database Host goes with step 4. Until then such a directory's zones have `^` players only.
+- **L78. A PFRS set back to an older copy** (2027-01-01): passwords changed since then are the old ones again. Belongs to step 3.

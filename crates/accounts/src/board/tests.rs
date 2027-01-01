@@ -67,6 +67,7 @@ fn a_thousand_lines() {
     let b = Books {
         people: &known,
         key: [1; 32],
+        seat: None,
     };
     let c = [5; 32];
     let mut board = Board::open(&dir);

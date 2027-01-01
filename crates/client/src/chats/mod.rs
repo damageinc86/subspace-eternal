@@ -1055,8 +1055,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let set = directory::Settings {
             port: 47420,
-            pilots: directory::Pilots::Here,
-            ..Default::default()
+            ..directory::Settings::database()
         };
         let d = directory::start(&base.join("dir"), &set).unwrap();
         let at = format!("127.0.0.1:{}", d.port());
@@ -1233,77 +1232,6 @@ mod tests {
         until(&mut [&mut a, &mut b2], |s| s[1].heard("later"));
         a.chats.close();
         b2.chats.close();
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// Two directories with the same pilots that aren't linked: the squad is
-    /// told to one, and the other, which the zone asks, knows it too.
-    #[test]
-    fn a_squad_reaches_directories_that_are_not_linked() {
-        accounts::lock::light_work();
-        let base = std::env::temp_dir().join(format!("sse-unlinked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let start = |dir: &str, port| {
-            let set = directory::Settings {
-                port,
-                pilots: directory::Pilots::Here,
-                ..Default::default()
-            };
-            directory::start(&base.join(dir), &set).unwrap()
-        };
-        let book = |at: &str| {
-            let to = net::quic::Target::read(at, 1).unwrap();
-            let link = net::quic::connect_to(to, None, net::quic::Reach::Anywhere).unwrap();
-            match accounts::pilot::Talk::begin(Box::new(link)).unwrap() {
-                accounts::pilot::Found::Here(t) => t.mark,
-                _ => panic!(),
-            }
-        };
-        let one = start("one", 47424);
-        let at = format!("127.0.0.1:{}", one.port());
-        let mut a = Seat::new(&base, &at, book(&at), "Dave");
-        drop(one);
-        // The other one got a copy of the pilots, once.
-        for f in ["people.bin", "lodges.bin"] {
-            std::fs::create_dir_all(base.join("two/pilots")).unwrap();
-            let from = base.join("one/pilots").join(f);
-            std::fs::copy(from, base.join("two/pilots").join(f)).unwrap();
-        }
-        let (_one, two) = (start("one", 47424), start("two", 47425));
-        let other = format!("127.0.0.1:{}", two.port());
-        a.flown.directories.push(other.clone());
-        until(&mut [&mut a], |s| s[0].chats.is_up());
-        a.chats.press(Hit::Go(View::List));
-        a.chats.command("?squadcreate=The Aces:tiger");
-        until(&mut [&mut a], |s| s[0].shows("1 online"));
-        let began = Instant::now();
-        let squad = || {
-            let mut t = pilots::talk(
-                &base.join("x"),
-                std::slice::from_ref(&other),
-                &a.flown.who.0,
-            )
-            .unwrap();
-            let mut me = pilots::open(&a.flown.folder, a.flown.who).unwrap();
-            accounts::squads::command(&mut me, &mut t, "?squad").unwrap()
-        };
-        while squad() != "Squad: The Aces" {
-            assert!(began.elapsed().as_secs() < 20, "it never heard of it");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        a.chats.close();
-        // Both are gone, and a new one is there that knows nobody: his game
-        // brings him along, and his squad.
-        drop((_one, two));
-        let _three = start("three", 47426);
-        let new = ["127.0.0.1:47426".to_owned()];
-        let (folder, his) = (&a.flown.folder, &a.flown.who.0);
-        assert!(pilots::talk(folder, &new, his).is_err());
-        pilots::news(folder, &new);
-        let mut t = pilots::talk(folder, &new, his).unwrap();
-        let mut me = pilots::open(folder, a.flown.who).unwrap();
-        let s = accounts::squads::command(&mut me, &mut t, "?squad").unwrap();
-        assert_eq!(s, "Squad: The Aces");
         let _ = std::fs::remove_dir_all(&base);
     }
 

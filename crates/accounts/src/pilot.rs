@@ -534,6 +534,27 @@ impl Pass {
     }
 }
 
+/// The story in this file. Its signatures are looked at once for each thing it says: the game
+/// opens the same file again and again, also while it draws.
+fn known_story(file: &Path, b: &[u8], now: u64) -> Option<Story> {
+    type Known = Vec<(PathBuf, Hash, Story)>;
+    static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
+    let is = net::cert::sha256(b);
+    let all = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = all().iter().find(|k| k.0 == file && k.1 == is) {
+        return Some(k.2.clone());
+    }
+    let mut r = R(b);
+    let s = Told::read(&mut r)?.story(now).ok()?.0;
+    let mut all = all();
+    all.retain(|k| k.0 != file);
+    if all.len() >= 32 {
+        all.remove(0);
+    }
+    all.push((file.to_owned(), is, s.clone()));
+    Some(s)
+}
+
 impl Account {
     fn new(dir: &Path, book: Id, id: Id, name: &str, key: Key) -> Account {
         Account {
@@ -674,7 +695,7 @@ impl Account {
             a.reset_here = Some(r.take()?).filter(|h| *h != [0; 32]);
         }
         if !r.0.is_empty() {
-            a.story = Some(Told::read(&mut r)?.story(now).ok()?.0);
+            a.story = Some(known_story(file, r.0, now)?);
         }
         Some(a)
     }
@@ -890,6 +911,10 @@ impl Account {
         if is != was {
             self.save()?;
         }
+        // (Another password, set elsewhere.)
+        if self.by_password && self.seat.is_some() && t.tickets.is_some() && !self.is_in() {
+            self.leave_seat();
+        }
         Ok(is != was)
     }
 
@@ -911,6 +936,9 @@ impl Account {
     pub fn ticket(&mut self, t: &mut Talk, zone: &Fingerprint) -> Result<Vec<u8>, String> {
         self.show(t)?;
         self.refresh(t)?;
+        if t.tickets.is_some() && self.seat.is_none() {
+            return Err(LOGGED_OUT.into());
+        }
         self.ask_ticket(t, zone)
     }
 

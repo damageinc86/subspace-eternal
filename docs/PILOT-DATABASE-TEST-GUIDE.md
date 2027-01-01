@@ -1,57 +1,69 @@
-# Internet test 10: the pilot database, and a forgotten password
+# Internet test 11: your name, logging in, and the PFRS
 
-For the owner: about thirty minutes. Parts A to D need only your PC. Part E needs your friend.
+For the owner: about thirty minutes. Parts A to E need only your PC. Part F needs your friend. It takes the place of test 10; what test 10 tried about emails is in it.
 
-**What is new since test 9**
-- No pilot codes, no 12 words, no 7 days. A forgotten password is replaced with a code by email, **at once**.
-- The server passes everything on faster, and nobody's joining holds up a fight.
+**What is new since test 10**
+- The game asks for your **name** at the first start, and shows it at the top left of the hangar. Click it for everything about your pilot.
+- The pilot database is called **Pilot Flight Reporting System (PFRS)** now. Its program is `subspace-eternal-pfrs`.
+- **No secret key on a computer any more.** You log in with your password. A box **Stay logged in on this computer** is off until you tick it.
+- If the PFRS is away, everybody can still play, as `^Name`.
+- Your **LAN name** is a name of its own.
 
-**Everybody needs this build**: game, Zone Host, Directory Database Host, Pilot Database, and servers. **Pilots are made anew**: older ones don't show any more.
+**Everybody needs this build**: game, Zone Host, Directory Database Host, PFRS, and servers. **Pilots you made with test 10 stay**: log in once with name and password.
 
-## Part A: start the three programs (on your PC)
+## Part A: the name
 
-1. Unzip the download into a new folder.
-2. Start **subspace-eternal-pilot-database**. Click **[Start the pilot database]**. If Windows asks, press **Allow access**.
-3. Start **subspace-eternal-directory-database**.
-   - If it shows one question: click **[Use a pilot database, at this address...]**, type `127.0.0.1:7701`, press Enter.
-   - If you ran a directory on this PC before: **[Advanced...]**, page **Pilots**, **[Turn off]**, **[Yes]**, then **[Use a pilot database, at this address...]**.
-4. Click **[Start the directory]**.
-5. Start **Zone Host** and your zone. On the page **Zone** its directory must be `127.0.0.1`.
-   - If it says in red **"This is another pilot database than before"**, click **[Take the new one]**. (That happens only after the database was made anew.)
+1. Unzip the download into a new folder. Start **subspace-eternal**. On a computer that never had the game, it asks **What is your name?** (Yours remembers the name from before.)
+2. Look at the top left of the hangar: `Pilot: Dave`, and below it `name on this computer only`. Or, if you have a pilot from test 10, `not logged in: you are ^Dave`.
+3. Open **Local VS.** The last line is **Your LAN name: Dave (change)**. Change it. The name at the top left must stay as it was.
 
-## Part B: the account that sends the emails
+## Part B: start the three programs (on your PC)
 
-Use a Gmail account made only for this, not your own.
+4. Start **subspace-eternal-pfrs**. Click **[Start the PFRS]**. If Windows asks, press **Allow access**. The pilots of test 10 are still there.
+5. Start **subspace-eternal-directory-database**.
+   - If it shows one question: click **[Use a PFRS, at this address...]**, type `127.0.0.1:7701`, press Enter.
+   - If you ran a directory on this PC before: **[Advanced...]**, page **Pilots**, **[Turn off]**, **[Yes]**, then **[Use a PFRS, at this address...]**.
+6. Click **[Start the directory]**.
+7. Start **Zone Host** and your zone. On the page **Zone** its directory must be `127.0.0.1`. If it says in red **"This is another PFRS than before"**, click **[Take the new one]**.
+8. For emails: in the PFRS, page **Emails**, a Gmail account made only for this: **[Gmail]**, **[Change]**, **[How do I get this?]**, and **[Send me a test email]** must say "working".
 
-6. In Pilot Database open the page **Emails**. Click **[Gmail]**, then **[Change]** beside the address, and type it.
-7. Click **[How do I get this?]** beside the password and do what it says: Google gives you a special password of 16 letters. Put it in with **[Change]**.
-8. Click **[Send me a test email]**. It must say "working", and the email must be in that mailbox.
+## Part C: log in
 
-## Part C: a pilot with an email address
-
-9. In the game: **Zones**, your zone below **Online Zones**. Then **[Your pilot...]**, **[Make a pilot...]**. Leave the email line empty for a moment: the red warning stands there. Now type your address, a name and a
-   password, and click **[Make this pilot]**.
-10. An email with a code comes within about a minute (look into spam, too). Type the code, click **[Link this address]**. The page must say **Email address: linked**.
+9. Within half a minute the game asks for your password by itself, if it knows a pilot of yours. Log in. Without one: click your name, **[Make a pilot...]**, type a password and your email address, **[Make this pilot]**, and then
+   the code from the email.
+10. Close that window. At the top left it must say **confirmed in the PFRS**, in green.
 11. Join your zone. You are in under your name.
+12. Close the game and start it again. It must ask for the password again.
+13. Log in with **Stay logged in on this computer** ticked. Close the game, start it: after a few seconds you must be confirmed without typing anything.
 
-## Part D: the password is forgotten
+## Part D: log out, and a forgotten password
 
-12. **[Your pilot...]**, open your pilot, **[I forgot it...]**. Type your address, **[Send me a code]**.
-13. Type the code and a new password twice, **[Take the new password]**. You must have your pilot back at once.
-14. On a second computer: **[Your pilot...]**, **[Name and password...]**. The old password must fail, the new one must work.
-15. On that second computer do 12 and 13 again, and leave "Other computers: signed out". On the first computer the pilot is then "not on this computer any more", and after a while the game asks whether that was you.
+14. Click your name, open your pilot, **[Log out everywhere...]**, and confirm. The top left says **not logged in**. Close and start the game: it asks for the password, though you had ticked the box.
+15. In the login window click **[A code by email...]**, and get a new password with the code. The old password must fail from then on.
 
-## Part E: with your friend
+## Part E: the PFRS is away
 
-Best is the database **on his server**, beside the directory.
+16. Log in, and go into your zone. Now shut down the PFRS. You must stay in the zone under your name, and `?go 1` and back must work.
+17. Leave the zone, and join it again. You must get in, as `^` and your name, and a line in the chat says why.
+18. In Zone Host, page **Zone**, beside **Players without an account**: **[Change]**, so that they can't come in. Join again: with the PFRS away you must still get in.
+19. Start the PFRS again. Wait half a minute, and join: your real name is back. Set Zone Host's switch back.
 
-16. **Linux:** unpack `subspace-eternal-database-linux.tar.gz` as its `START HERE.txt` says, and let port **7701, UDP** through. The account for emails goes into `mail.txt`, as described there. **Windows:** start Pilot Database
+## Part F: with your friend
+
+Best is the PFRS **on his server**, beside the directory.
+
+20. **Linux:** unpack `subspace-eternal-database-linux.tar.gz` over the older one as its `START HERE.txt` says, and let port **7701, UDP** through. The account for emails goes into `mail.txt`, as described there. **Windows:** start the PFRS
     there, and open that port in the same way as 7700.
-17. He updates the directory to this build and points it to the database, with the server's **public** address (not 127.0.0.1):
+21. He updates the directory to this build and points it to the PFRS, with the server's **public** address (not 127.0.0.1):
     - Linux, in the directory's folder: `echo "pilot database HIS.ADDRESS:7701" > data/directory/directories.txt`
-    - Windows: Directory Database Host, as in step 3.
-18. Take his directory in Zone Host and in the game. Both of you make a pilot and meet in your zone.
-19. Fight. Watch for any jerk, above all at the moment when somebody joins or leaves. Send each other a private message, and try `?find`.
+    - Windows: Directory Database Host, as in step 5.
+22. Take his directory in Zone Host and in the game. Both of you make a pilot and meet in your zone.
+23. Fight. Watch for any jerk, above all at the moment when somebody joins or leaves. Send each other a private message, and try `?find`.
+
+## Good to know
+
+- **Copy the PFRS's folder now and then, while it is stopped.** Until the backup (step 3) is built, the pilots are only on that one disk: the games don't keep anything any more from which a lost PFRS could be made again.
+- A private message comes to the computers where the pilot is online at that moment. One that is off then doesn't get a copy later, until chats are kept by the PFRS (step 5).
 
 ## If something is wrong
 

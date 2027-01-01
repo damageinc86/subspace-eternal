@@ -2,6 +2,7 @@
 //! letters that wait, channels, time played. No sockets here
 //! ([`crate::desk`] has them).
 
+use crate::book::Hash;
 use crate::far::{self, Body, Tag};
 use crate::people::People;
 use crate::say::{proven_computer, PAGE};
@@ -48,6 +49,8 @@ pub struct Books<'a> {
     pub people: &'a People,
     /// This directory.
     pub key: Id,
+    /// The login of whoever speaks.
+    pub seat: Option<Hash>,
 }
 
 impl Books<'_> {
@@ -177,6 +180,8 @@ struct Game {
     pilot: Id,
     name: String,
     device: Id,
+    /// Which of his logins: two games may have the same hand.
+    seat: Option<Hash>,
     there: There,
     at: Option<Fingerprint>,
     /// As his game says them ([`far::tag`]).
@@ -221,7 +226,7 @@ const OLD: u64 = 2 * DAY;
 const MOST_FAR: usize = 50_000;
 
 enum Line {
-    Game(Game),
+    Game(Box<Game>),
     Zone(Zone),
 }
 
@@ -829,7 +834,7 @@ impl Board {
         let old = self
             .lines_of(&id)
             .into_iter()
-            .find(|x| matches!(self.lines.get(x), Some(Line::Game(g)) if g.device == device));
+            .find(|x| matches!(self.lines.get(x), Some(Line::Game(g)) if g.device == device && g.seat == b.seat));
         if let Some(old) = old {
             self.gone(old, now);
         }
@@ -866,16 +871,17 @@ impl Board {
         self.out.extend(mail.into_iter().map(|d| (l, d)));
         self.lines.insert(
             l,
-            Line::Game(Game {
+            Line::Game(Box::new(Game {
                 pilot: id,
                 name,
                 device,
+                seat: b.seat,
                 there,
                 at: None,
                 channels: Vec::new(),
                 squad: None,
                 watching: Vec::new(),
-            }),
+            })),
         );
         self.games.entry(id).or_default().push(l);
         self.moved.insert(id);

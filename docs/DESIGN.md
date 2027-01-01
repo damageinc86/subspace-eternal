@@ -3186,7 +3186,7 @@ power as can be managed.
   name nobody, and nothing in it changes a pilot.
 - **Tickets** (`accounts::ticket`): a JWT signed with Ed25519, for one pilot, computer and zone, 5 minutes, used once. `jsonwebtoken` runs on `ring`; what the header says chooses nothing.
 - **The door** (`server::gate`): the first database a zone meets is remembered; another one only if the owner clicks [Take the new one]. Times are the database's. Once in, the same connection goes to other
-  arenas without a ticket. While the database is away, who entered with a ticket in the last 30 days on that computer gets in.
+  arenas without a ticket. (While the database is away: see below, "No key on a computer".)
 - **Several directories:** the zone says which database it means (its key), and the game asks all the player's directories at once, and the address where that database was last. One that is off, or has
   pilots of its own, keeps nobody out. A zone that asks for tickets never stops asking because of a directory without them.
 - **Clocks:** the zone counts on from what the database said, not by its own clock, and asks again every minute.
@@ -3198,6 +3198,16 @@ power as can be managed.
 - **Nothing holds up an arena** (owner, 2027-01-01: "absolutely cannot have any slight hitches"): who comes in is looked at by a thread of its own (`door::receive`), bans and the door's file are written
   beside the game, the records are shown and saved from a copy, and what a game sends goes on to the others within about 1 ms instead of at the next tick, as in the original's servers. Measured with
   `cargo test --release -p server a_big_fight -- --ignored --nocapture` (`MANY=120`). Anything new in a room's tick: no disk, no signatures, nothing that grows with all pilots ever known.
+- **Called Pilot Flight Reporting System, PFRS** (owner, 2027-01-01; program `subspace-eternal-pfrs`). "Pilot database" in older parts of this document and in comments means it.
+- **No key on a computer** (owner, 2027-01-01: one that "can be copied to another computer ... seems like a recipe for disaster"; design: `docs/superpowers/specs/2027-01-01-login-and-names-design.md`). The
+  password opens the master key, from that comes the pilot's *hand*, which signs for him, in memory only (`accounts::pilot::seat`). Beside it the PFRS gives a token (`accounts::desk::sessions`): a hand
+  without one gets nothing there, and a story handed over by anybody changes nothing about a pilot who is known. So the PFRS's owner still can't sign for anybody.
+- **Stay logged in**, a box, off by default: a secret that is replaced with every use. Shown twice, it is over, with everybody who came in by it.
+- **Another password, or [Log out everywhere],** ends all other logins. Nobody is thrown out of a zone for it (owner).
+- **While the PFRS is away** nobody can be confirmed: they come in as `^Name`, also where the owner lets nobody in without an account (owner: "nobody with a real name can still go in" otherwise). Who is in
+  stays. The memory of 30 days is gone, and so is the list of computers.
+- **Names:** the first start asks for one; the plate at the top left of the hangar shows it and how it stands. LAN games have a name of their own, and keys and scores of their own as before.
+- **The games keep nothing any more from which a lost PFRS could be made again:** its backup (step 3) matters more than before.
 - **Directories with pilots of their own** give no tickets and work as before, until step 4.
 - Decided on the way: email address optional, with his red warning; no address and a forgotten password means the pilot is lost. Names of unused pilots becoming free again: put off. Zone files stay scrambled;
   a live statistics website is a later project.

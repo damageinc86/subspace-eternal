@@ -2,7 +2,7 @@
 //! copy). Without a session a pilot's hand ([`crate::pilot`]) gets nothing here.
 //! Only what tokens and secrets hash to is kept.
 
-use super::{Desk, Visitor, DAY, JUNK, MINUTE, SLOWLY};
+use super::{hex, Desk, Visitor, DAY, JUNK, MINUTE, SLOWLY};
 use crate::book::Hash;
 use crate::say::Tell;
 use net::cert::sha256;
@@ -152,7 +152,22 @@ impl Desk {
 
     /// He may change this pilot: he is logged in, or proved the password just now.
     pub(super) fn may_change(&mut self, v: &Visitor, id: &Id, now: u64) -> bool {
-        v.proved == Some(*id) || self.logged_in(v, now).is_ok_and(|x| x == *id)
+        self.has_proved(v) == Some(*id) || self.logged_in(v, now).is_ok_and(|x| x == *id)
+    }
+
+    /// (Not with a password that was changed meanwhile.)
+    fn has_proved(&self, v: &Visitor) -> Option<Id> {
+        let (id, master) = v.proved?;
+        let now = self.people.view(&id)?.master;
+        (now == master).then_some(id)
+    }
+
+    /// Each of these is written to the disk, while everybody waits.
+    fn not_too_often(&mut self, id: &Id, now: u64) -> Result<(), String> {
+        match self.tally.over(format!("login|{}", hex(id)), 3600, 60, now) {
+            true => Err(SLOWLY.into()),
+            false => Ok(()),
+        }
     }
 
     fn begins(&mut self, v: &mut Visitor, id: Id, token: [u8; 32]) -> Result<(), String> {
@@ -162,7 +177,9 @@ impl Desk {
     }
 
     pub(super) fn open_session(&mut self, v: &mut Visitor, now: u64) -> Result<Tell, String> {
-        let id = v.proved.take().ok_or(JUNK)?;
+        let id = self.has_proved(v).ok_or(JUNK)?;
+        v.proved = None;
+        self.not_too_often(&id, now)?;
         let token = self.private(&id)?.sessions.open(None, now)?;
         self.begins(v, id, token)?;
         Ok(Tell::Session(token))
@@ -194,6 +211,7 @@ impl Desk {
         now: u64,
     ) -> Result<Tell, String> {
         let id = self.logged_in(v, now)?;
+        self.not_too_often(&id, now)?;
         let (r, share) = (random()?, random()?);
         let number: [u8; 16] = std::array::from_fn(|i| r[i]);
         let s = &mut self.private(&id)?.sessions;
@@ -259,6 +277,7 @@ impl Desk {
         now: u64,
     ) -> Result<Tell, String> {
         let id = self.logged_in(v, now)?;
+        self.not_too_often(&id, now)?;
         let s = &mut self.private(&id)?.sessions;
         s.logins.retain(|l| l.number != *number);
         // (This game goes on.)
@@ -299,7 +318,7 @@ impl Desk {
             return false;
         }
         v.looked = now;
-        let over = v.session.is_some_and(|s| !self.lives(&s, now));
+        let over = v.me.is_some_and(|s| !self.lives(&s, now));
         if over {
             self.closed(v, LOGGED_OUT);
             v.link.close(LOGGED_OUT);

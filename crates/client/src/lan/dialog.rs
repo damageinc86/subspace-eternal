@@ -67,6 +67,8 @@ pub enum Dialog {
     /// He has a pilot, but isn't logged in. `guests`: the zone lets him in all the same,
     /// with ^ before his name.
     LoggedOut {
+        /// Something went wrong with his login.
+        why: String,
         name: String,
         guests: bool,
         book: net::player::Id,
@@ -211,14 +213,19 @@ impl Dialog {
                 format!("{zone} is only for pilots with an account. Making one takes a minute.")
             }
             Dialog::LoggedOut {
-                name, guests: true, ..
+                why,
+                name,
+                guests: true,
+                ..
             } => format!(
-                "Log in with your password to play as {name}. Without it you play as ^{name}, and \
-                 what you do doesn't count for your pilot."
+                "{why}{}Log in with your password to play as {name}. Without it you play as ^{name}, and \
+                 what you do doesn't count for your pilot.",
+                if why.is_empty() { "" } else { "\n\n" }
             ),
-            Dialog::LoggedOut { name, .. } => format!(
-                "Log in with your password to play as {name}. This zone is only for pilots with an \
-                 account."
+            Dialog::LoggedOut { why, name, .. } => format!(
+                "{why}{}Log in with your password to play as {name}. This zone is only for pilots with an \
+                 account.",
+                if why.is_empty() { "" } else { "\n\n" }
             ),
             Dialog::Name { .. } => "This is the name other players see. You need no password and \
                                     no internet for it. Online it has ^ in front of it until you \

@@ -181,11 +181,14 @@ struct Visitor {
     heard: u64,
     count: (u64, u32),
     /// Is proving the password of this pilot.
-    asked: Option<(Id, Asked)>,
-    /// He just proved it, registered, or had the code.
-    proved: Option<Id>,
+    /// (Under which master key.)
+    asked: Option<(Id, Id, Asked)>,
+    /// He just proved it, registered, or had the code: good while that master key is.
+    proved: Option<(Id, Id)>,
     /// Whom he is logged in as, and what his token hashes to.
     session: Option<(Id, crate::book::Hash)>,
+    /// Whose line it is, by which login.
+    me: Option<(Id, crate::book::Hash)>,
     /// In which second it was last looked whether that is so still.
     looked: u64,
 }
@@ -543,7 +546,7 @@ impl Desk {
     fn private(&mut self, id: &Id) -> Result<&mut Private, String> {
         if !self.private.contains_key(id) {
             // (Only the lately used ones stay in memory.)
-            if self.private.len() > 2000 {
+            if self.private.len() > 20_000 {
                 self.private.clear();
             }
             let p = match veil::read(&self.file(id), Lock::default()) {
@@ -617,6 +620,7 @@ impl Desk {
             asked: None,
             proved: None,
             session: None,
+            me: None,
             looked: 0,
         }
     }
@@ -741,6 +745,7 @@ impl Desk {
             let books = Books {
                 people: &self.people,
                 key: self.key.id(),
+                seat: None,
             };
             self.board.see_to_squads(&books);
         }
@@ -1057,10 +1062,15 @@ impl Desk {
         let books = Books {
             people: &self.people,
             key: self.key.id(),
+            seat: v.session.map(|s| s.1),
         };
+        let begins = matches!(up, Some(Up::Me { .. }));
         let done = up.ok_or_else(|| JUNK.to_owned());
         let done = done.and_then(|up| self.board.hear(v.number, up, &connection, &books, now));
         v.line |= done.is_ok();
+        if begins && done.is_ok() {
+            v.me = v.session;
+        }
         for (id, k) in std::mem::take(&mut self.board.boxes) {
             match self.people.beside(&id, vec![k], Vec::new(), now) {
                 Ok(true) => self.news.push((id, 0)),
@@ -1180,7 +1190,7 @@ impl Desk {
             }
             Say::Login { id, request } => self.login(v, id, &request, now)?,
             Say::LoginEnd(last) => {
-                let (id, asked) = v.asked.take().ok_or(JUNK)?;
+                let (id, master, asked) = v.asked.take().ok_or(JUNK)?;
                 if !asked.is_right(&last) {
                     return Err("Name and password don't fit.".into());
                 }
@@ -1189,7 +1199,7 @@ impl Desk {
                     self.right.clear();
                 }
                 self.right.insert((id, v.from));
-                v.proved = Some(id);
+                v.proved = Some((id, master));
                 Tell::In(self.sealed(&id)?.ok_or(JUNK)?)
             }
             Say::Do {
@@ -1249,7 +1259,7 @@ impl Desk {
                     self.save(&id)?;
                 }
                 if code {
-                    v.proved = Some(id);
+                    v.proved = self.people.view(&id).map(|f| (id, f.master));
                 }
                 Tell::Done
             }
@@ -1291,6 +1301,14 @@ impl Desk {
                     || step.signed.after != f.last
                 {
                     return Err("Something changed meanwhile. Try again.".into());
+                }
+                // (Who proved the password may take computers off: none of them counts for
+                // anything here.)
+                if matches!(step.signed.deed, Deed::Renew { .. })
+                    && self.tickets.given()
+                    && self.may_change(v, &id, now)
+                {
+                    return Ok(Some(Tell::Vouched(step.vouch(&mark, &self.key))));
                 }
                 // (It is used up once the step is here: an answer may get lost.)
                 self.code_fits(v.from, (id, What::Change, [0; 32]), &code, now)?;
@@ -1425,7 +1443,7 @@ impl Desk {
         )?;
         let l = &self.lodges.get(&mark).ok_or(ELSEWHERE)?.lodge;
         let (asked, answer) = l.ask(&root, Some(&kept.secret.upload), b).ok_or(JUNK)?;
-        v.asked = Some((id, asked));
+        v.asked = Some((id, kept.master, asked));
         Ok(Tell::Login(answer))
     }
 
@@ -1538,8 +1556,9 @@ impl Desk {
                 _ => self.is_named(n, now).unwrap_or_else(Tell::No),
             };
             // (Renaming changes nothing about who is logged in.)
+            let master = id.and_then(|id| self.people.view(&id)).map(|f| f.master);
             if let (Tell::Done, Some(v)) = (&t, self.visitors.iter_mut().find(|v| v.number == to)) {
-                v.proved = id;
+                v.proved = id.zip(master);
             }
             self.tell(to, &t);
         }

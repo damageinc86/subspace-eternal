@@ -1,5 +1,5 @@
-A PILOT DATABASE FOR A LINUX SERVER
-(Subspace Eternal)
+THE PILOT FLIGHT REPORTING SYSTEM (PFRS) FOR A LINUX SERVER
+(Subspace Eternal; before, it was called Pilot Database)
 
 It knows the pilots of all zones: names, passwords (locked, nobody can read them)
 and squads. There is one for a whole community; directories point to it.
@@ -18,7 +18,7 @@ TO START IT
       cd subspace-eternal-database
       sh start.sh
 
-4. It asks, only this once, what it is called. Press Enter for "Pilot database".
+4. It asks, only this once, what it is called. Press Enter for "PFRS".
 5. It runs now, and by itself whenever the server starts.
 
 IF IT CAN'T BE REACHED
@@ -26,7 +26,7 @@ Many providers have a firewall of their own. On the provider's website let
 port 7701, kind UDP, through. (Players' games connect to it, too.)
 
 TO POINT A DIRECTORY TO IT
-In Directory Database Host: [Use a pilot database, at this address...], and type
+In Directory Database Host: [Use a PFRS, at this address...], and type
 the server's address with :7701 behind it. For a directory on a Linux server, in
 its folder:
       echo "pilot database 203.0.113.7:7701" > data/directory/directories.txt
@@ -59,11 +59,14 @@ new one is right: Zone Host, page Zone, [Take the new one].
 TO STOP IT
       sh stop.sh
 
+COPY THE FOLDER "data" OFTEN
+If the disk dies, all pilots are gone: no game can bring them back.
+
 A NEWER VERSION
 Stop it, unpack the newer file over this folder the same way, and start it. The
 pilots stay: they are in the folder "data". Don't delete that one.
 
 KEEP THE FOLDER "data" TO YOURSELF
-Whoever has it can pretend to be your pilot database.
+Whoever has it can pretend to be your PFRS.
 
 If something is wrong, the newest file in the folder "logs" says why.

@@ -957,6 +957,7 @@ impl Desk {
                 let b = Books {
                     people: &self.people,
                     key: me,
+                    seat: None,
                 };
                 self.board.hear_far(f.origin, body, &b, now);
             }

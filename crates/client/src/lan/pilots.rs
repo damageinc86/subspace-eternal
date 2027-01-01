@@ -452,30 +452,26 @@ pub fn news(dir: &Path, directories: &[String]) -> News {
     }
 }
 
-/// The account to enter a zone with that uses this book.
-pub fn account(dir: &Path, book: &Id) -> Option<Account> {
-    let mut all: Vec<Account> = Account::all(dir)
-        .into_iter()
-        .filter(|a| a.is_in() || a.stays())
-        .collect();
-    let last = last(dir, book);
-    if last == NONE {
-        return None;
-    }
-    // (A zone takes pilots of any group: they prove themselves.)
-    let i = all.iter().position(|a| last == hex(&a.id));
-    let i = i.or_else(|| all.iter().position(|a| a.book == *book));
-    (!all.is_empty()).then(|| all.swap_remove(i.unwrap_or(0)))
+/// The pilot to enter a zone with: whom he flies, if he is logged in, or will be at once
+/// with a saved login.
+pub fn account(dir: &Path) -> Option<Account> {
+    flies(dir).filter(ready)
+}
+
+fn ready(a: &Account) -> bool {
+    a.is_in() || a.stays()
 }
 
 /// The pilot he flies, whether or not he is logged in.
 pub fn flies(dir: &Path) -> Option<Account> {
     let mut all = Account::all(dir);
-    let last = last(dir, &[0; 32]);
+    let last = last(dir);
     if last == NONE {
         return None;
     }
     let i = all.iter().position(|a| last == hex(&a.id));
+    // (None was chosen yet.)
+    let i = i.or_else(|| all.iter().position(ready));
     (!all.is_empty()).then(|| all.swap_remove(i.unwrap_or(0)))
 }
 
@@ -518,17 +514,15 @@ fn last_file(dir: &Path) -> PathBuf {
     dir.join("pilots").join("last.txt")
 }
 
-/// Whom he flew last. (Before, one for each group.)
-fn last(dir: &Path, book: &Id) -> String {
-    let old = dir
-        .join("pilots")
-        .join(format!("last-{}.txt", hex(&book[..8])));
-    let t = std::fs::read_to_string(last_file(dir)).or_else(|_| std::fs::read_to_string(old));
+/// Whom he flew last.
+fn last(dir: &Path) -> String {
+    let t = std::fs::read_to_string(last_file(dir));
     t.unwrap_or_default().trim().to_owned()
 }
 
-pub fn without(dir: &Path, book: &Id) -> bool {
-    last(dir, book) == NONE
+/// He said that he plays without a pilot.
+pub fn without(dir: &Path) -> bool {
+    last(dir) == NONE
 }
 
 fn hex(b: &[u8]) -> String {
@@ -784,7 +778,13 @@ impl Window {
         let (dir, all) = (self.dir.clone(), self.directories.clone());
         self.job(move || {
             let mut a = open(&dir, w)?;
-            a.log_out(&mut talk(&dir, &all, &w.0)?, everywhere)?;
+            let told = talk(&dir, &all, &w.0).and_then(|mut t| a.log_out(&mut t, everywhere));
+            if !everywhere {
+                // (Whether or not the PFRS heard of it.)
+                a.log_out_here();
+            } else {
+                told?;
+            }
             let t = match everywhere {
                 true => "You are logged out everywhere.",
                 false => "You are logged out.",
@@ -803,7 +803,7 @@ impl Window {
         };
         let a = self.accounts.remove(a);
         let name = a.name.clone();
-        if last(&self.dir, &w.0) == hex(&w.1) {
+        if last(&self.dir) == hex(&w.1) {
             let _ = std::fs::remove_file(last_file(&self.dir));
         }
         let gone = a.forget();

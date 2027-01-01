@@ -1842,9 +1842,11 @@ impl Lan {
         }
     }
 
-    fn as_guest_now(&self) -> String {
+    /// `why`: what is wrong with the PFRS.
+    fn as_guest_now(&self, why: &str) -> String {
         format!(
-            "The PFRS can't be reached, so nobody can confirm who you are: you play as ^{} for now.",
+            "The PFRS couldn't confirm who you are ({}), so you play as ^{} for now.",
+            why.trim_end_matches('.'),
             self.guest_name()
         )
     }
@@ -2038,6 +2040,11 @@ impl Lan {
                             if let Some((name, book, ..)) = who {
                                 self.account = None;
                                 self.dialog = Some(Dialog::LoggedOut {
+                                    why: if why == accounts::pilot::COPIED {
+                                        why
+                                    } else {
+                                        String::new()
+                                    },
                                     name,
                                     guests: j.guests,
                                     book,
@@ -2047,7 +2054,7 @@ impl Lan {
                                 return Err(String::new());
                             }
                             // (Never stuck: owner, 2027-01-01.)
-                            self.said.push(self.as_guest_now());
+                            self.said.push(self.as_guest_now(&why));
                             self.without_pilot();
                             j.without = Some(why);
                             None
@@ -2124,8 +2131,8 @@ impl Lan {
                 if let Some(book) = pilots.filter(|_| self.online) {
                     let dir = self.dir.join(ONLINE);
                     self.look_who();
-                    self.account = pilots::account(&dir, &book);
-                    let without = pilots::without(&dir, &book);
+                    self.account = pilots::account(&dir);
+                    let without = pilots::without(&dir);
                     let asked = without || self.without.contains(&book);
                     // (Nobody can log in now: no use asking.)
                     let away = self.standing.as_ref().is_some_and(|s| !s.answers);
@@ -2134,6 +2141,7 @@ impl Lan {
                         let (zone, then) = (server::name::clean(&zone_name), j.again.clone());
                         self.dialog = Some(match &self.who {
                             Some((name, book, ..)) => Dialog::LoggedOut {
+                                why: String::new(),
                                 name: name.clone(),
                                 guests,
                                 book: *book,
@@ -2152,7 +2160,7 @@ impl Lan {
                     }
                     if self.account.is_none() {
                         if away && self.who.is_some() {
-                            self.said.push(self.as_guest_now());
+                            self.said.push(self.as_guest_now("it can't be reached"));
                         }
                         self.without_pilot();
                     }
@@ -3440,7 +3448,7 @@ mod tests {
             });
             assert_eq!((&w.name[..], w.pilot), (name, false));
             let said = g.take_said().concat();
-            assert!(said.contains("PFRS can't be reached"), "{said}");
+            assert!(said.contains("PFRS couldn't confirm"), "{said}");
             g.leave();
         }
         assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
@@ -3503,6 +3511,40 @@ mod tests {
             };
             assert_eq!(who, Who::Guest(name.into()));
         }
+    }
+
+    /// Two pilots on one computer: the one he chose isn't logged in. Nobody flies as the
+    /// other one by mistake.
+    #[test]
+    fn whom_he_chose_he_is() {
+        accounts::lock::light_work();
+        let _alone = alone();
+        let h = lan("chosenhost");
+        let set = directory::Settings {
+            port: 47650,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", db.port());
+        let dir = h.dir.join(ONLINE);
+        let mut t = pilots::any(&dir, std::slice::from_ref(&at)).unwrap();
+        let mut made = ["Ann", "Bob"].map(|n| {
+            let who = (n, "seven red tigers", "");
+            accounts::pilot::make(&dir, &mut t, who, "", None).unwrap()
+        });
+        let name = |a: Option<accounts::pilot::Account>| a.map(|a| a.name);
+        let w = |id| pilots::Hit::Fly((made[0].book, id));
+        let (ann, bob) = (w(made[0].id), w(made[1].id));
+        let mut w = pilots::Window::new(&dir, vec![at.clone()], "", pilots::View::All);
+        w.press(ann);
+        assert_eq!(name(pilots::account(&dir)), Some("Ann".into()));
+        w.press(bob);
+        assert_eq!(name(pilots::account(&dir)), Some("Bob".into()));
+        let mut t = pilots::any(&dir, std::slice::from_ref(&at)).unwrap();
+        made[1].log_out(&mut t, false).unwrap();
+        assert_eq!(name(pilots::account(&dir)), None);
+        assert_eq!(name(pilots::flies(&dir)), Some("Bob".into()));
+        drop(db);
     }
 
     /// What the plate says while the PFRS comes and goes; and the next start of a game
@@ -3852,7 +3894,7 @@ mod tests {
         drop(w);
         g.answered(Answer::No, ship);
         assert_eq!(g.pilots, ["Ann"]);
-        let a = pilots::account(&online, &known).unwrap();
+        let a = pilots::account(&online).unwrap();
         assert_eq!(a.id, before, "his scores so far are his pilot's");
         // (And this computer's number is another one now.)
         assert_ne!(a.id, Key::load_or_make(&online).unwrap().id());

@@ -36,6 +36,7 @@ another computer". Approved the same day, parts 1 and 2; the backup database fol
 - Pilots of earlier builds: name and password as before, once.
 
 ## Known, for later
-- Letters come to one computer, not to each (one hand for all). Chats kept by the PFRS are step 5.
+- A letter comes to every computer where the pilot is online just then, and to no other. Chats kept by the
+  PFRS are step 5.
 - Directories with pilots of their own (no tickets) keep the old way inside until step 4 takes them
   out; the game no longer makes or enters pilots there.
