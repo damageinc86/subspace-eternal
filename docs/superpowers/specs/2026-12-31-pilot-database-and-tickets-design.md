@@ -86,7 +86,7 @@ No pilot codes and no 12 words any more. [owner: no codes]
 | New computer, password known | name and password |
 | Password forgotten, computer still there | you can go on playing on it; for a new password, a code by email |
 | Password and computer gone | a code by email, then a new password |
-| Computer stolen | remove it from your list, with your password or a code by email |
+| Computer stolen | remove it from your list, with your password; if it is longer on the list than yours, with a code by email too |
 | Somebody knows your password | a code by email, then a new password |
 | Password forgotten, **no email address linked** | nothing helps. On a computer that is still logged in you can play on, but with the last one **the pilot is lost** [owner] |
 
