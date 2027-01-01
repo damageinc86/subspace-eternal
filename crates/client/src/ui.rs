@@ -44,6 +44,14 @@ const LABEL: Color = rgb(95, 219, 81);
 const PLATE_X: f32 = 12.0;
 const PLATE_NAME: f32 = 70.0;
 const PLATE_LEAST: f32 = 200.0;
+/// Where it is, from the left (owner, 2027-01-01: 200 pixels further right than at first).
+const PLATE_LEFT: f32 = 210.0;
+
+/// A plate this wide, in a window that wide.
+fn plate_at(wide: f32, window: f32) -> Rect {
+    let x = PLATE_LEFT.min(window - wide - 10.0).max(10.0);
+    Rect::new(x, 10.0, wide, 46.0)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -1145,12 +1153,12 @@ impl MenuBar {
         }
     }
 
-    /// The pilot's name at the top left of the hangar (owner, 2027-01-01). It is as wide as
+    /// The pilot's name at the top of the hangar (owner, 2027-01-01). It is as wide as
     /// what it says.
     pub fn plate_rect(&self, p: &crate::lan::Plate) -> Rect {
         let wide = |t: &str, size| measure_text(t, Some(&self.label_font), size, 1.0).width;
         let w = (PLATE_NAME + wide(&p.name, 15)).max(PLATE_X + wide(&p.word, 12));
-        Rect::new(10.0, 10.0, (w + PLATE_X).ceil().max(PLATE_LEAST), 46.0)
+        plate_at((w + PLATE_X).ceil().max(PLATE_LEAST), view::ui_w())
     }
 
     pub fn draw_plate(&self, p: &crate::lan::Plate) {
@@ -1471,6 +1479,13 @@ pub fn ticks() -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plate_stays_in_the_window() {
+        assert_eq!(plate_at(222.0, 1280.0).x, 210.0);
+        assert_eq!(plate_at(222.0, 400.0).right(), 390.0);
+        assert_eq!(plate_at(222.0, 200.0).x, 10.0);
+    }
 
     #[test]
     fn hover_is_inside_the_rect_only() {

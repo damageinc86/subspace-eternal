@@ -229,7 +229,7 @@ impl Dialog {
             ),
             Dialog::Name { .. } => "This is the name other players see. You need no password and \
                                     no internet for it. Online it has ^ in front of it until you \
-                                    make it a real pilot: click your name at the top left."
+                                    make it a real pilot: click \"Pilot:\" at the top left."
                 .to_owned(),
             Dialog::LanName { .. } => "For LAN games only. Your name online stays as it is, and \
                                        your scores here have nothing to do with those online."

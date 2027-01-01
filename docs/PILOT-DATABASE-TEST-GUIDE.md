@@ -3,7 +3,7 @@
 For the owner: about thirty minutes. Parts A to E need only your PC. Part F needs your friend. It takes the place of test 10; what test 10 tried about emails is in it.
 
 **What is new since test 10**
-- The game asks for your **name** at the first start, and shows it at the top left of the hangar. Click it for everything about your pilot.
+- The game asks for your **name** at the first start, and shows it at the top left of the hangar, on the button **Pilot:**. Click it for everything about your pilot.
 - The pilot database is called **Pilot Flight Reporting System (PFRS)** now. Its program is `subspace-eternal-pfrs`.
 - **No secret key on a computer any more.** You log in with your password. A box **Stay logged in on this computer** is off until you tick it.
 - If the PFRS is away, everybody can still play, as `^Name`.
@@ -29,16 +29,16 @@ For the owner: about thirty minutes. Parts A to E need only your PC. Part F need
 
 ## Part C: log in
 
-9. Within half a minute the game asks for your password by itself, if it knows a pilot of yours. Log in. Without one: click your name, **[Make a pilot...]**, type a password and your email address, **[Make this pilot]**, and then
+9. Click **Pilot:** at the top left. If the game knows a pilot of yours, it asks for the password: log in. Without one: **[Make a pilot...]**, type a password and your email address, **[Make this pilot]**, and then
    the code from the email.
 10. Close that window. At the top left it must say **confirmed in the PFRS**, in green.
 11. Join your zone. You are in under your name.
-12. Close the game and start it again. It must ask for the password again.
+12. Close the game and start it again. No window opens by itself; the button must say **not logged in**. Click it and log in.
 13. Log in with **Stay logged in on this computer** ticked. Close the game, start it: after a few seconds you must be confirmed without typing anything.
 
 ## Part D: log out, and a forgotten password
 
-14. Click your name, open your pilot, **[Log out everywhere...]**, and confirm. The top left says **not logged in**. Close and start the game: it asks for the password, though you had ticked the box.
+14. Click your name, open your pilot, **[Log out everywhere...]**, and confirm. The button says **not logged in**. Close and start the game: you are still not logged in, though you had ticked the box.
 15. In the login window click **[A code by email...]**, and get a new password with the code. The old password must fail from then on.
 
 ## Part E: the PFRS is away

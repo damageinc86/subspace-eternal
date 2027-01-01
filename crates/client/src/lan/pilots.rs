@@ -17,6 +17,7 @@ use net::veil::{self, Lock};
 use server::pilots::{day, TELLS};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 type Line = panel::Line<Hit>;
 type Piece = panel::Piece<Hit>;
@@ -79,18 +80,18 @@ pub enum Hit {
     Fly(Which),
     Without(Id),
     Delete(Which),
-    Look,
     Close,
     Ok,
 }
 
-/// A pilot database, and the directory it is found by.
+/// A PFRS.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Db {
     /// The group its new pilots are of, and all it knows.
     pub book: Id,
     pub marks: Vec<Id>,
-    pub directory: String,
+    /// What its owner calls it. (Not its address: owner, 2027-01-01.)
+    pub name: String,
     pub mail: bool,
 }
 
@@ -122,7 +123,10 @@ pub struct Window {
     typing: Option<Field>,
     job: Option<JoinHandle<Result<Done, String>>>,
     /// Asks the directories; nothing waits for it.
-    looking: Option<JoinHandle<(Vec<Db>, Option<String>)>>,
+    looking: Option<JoinHandle<Vec<Db>>>,
+    /// When it asked them last; and they answered, or not, at least once.
+    looked: Option<Instant>,
+    knows: bool,
     note: Option<String>,
     wrong: Option<String>,
     /// "Stay logged in on this computer".
@@ -177,7 +181,12 @@ fn talk_at(directory: &str, first: Reach) -> Result<(Talk, String), String> {
     match Talk::begin(Box::new(link))? {
         Found::Here(t) => Ok((t, directory.to_owned())),
         Found::Elsewhere(a) => {
-            let link = connect_to(Target::read(&a, PORT)?, None, reach)?;
+            // (Nobody typed that address: what is wrong with it is for the log.)
+            let to = Target::read(&a, PORT).and_then(|to| connect_to(to, None, reach));
+            let link = to.map_err(|_| {
+                event("online: a directory's PFRS can't be reached");
+                "The PFRS of that directory doesn't answer.".to_owned()
+            })?;
             match Talk::begin(Box::new(link))? {
                 Found::Here(t) => Ok((t, a)),
                 Found::Elsewhere(_) => Err("That directory leads nowhere.".into()),
@@ -349,7 +358,8 @@ pub fn any(dir: &Path, directories: &[String]) -> Result<Talk, String> {
 }
 
 /// The player's directories.
-fn look_up(dir: &Path, directories: &[String]) -> (Vec<Db>, Option<String>) {
+/// `first`: what is wrong goes into the log, once.
+fn look_up(dir: &Path, directories: &[String], first: bool) -> Vec<Db> {
     let (all, why) = talks(dir, directories);
     let mut found = Vec::<Db>::new();
     for (directory, t) in all {
@@ -360,12 +370,21 @@ fn look_up(dir: &Path, directories: &[String]) -> (Vec<Db>, Option<String>) {
                 book: t.mark,
                 marks: t.marks.clone(),
                 mail: t.mail,
-                directory,
+                name: match t.name.trim() {
+                    "" => "PFRS".to_owned(),
+                    n => n.to_owned(),
+                },
             });
         }
     }
-    (found, why)
+    if let Some(why) = why.filter(|_| first && found.is_empty()) {
+        event(format_args!("online: no PFRS found: {why}"));
+    }
+    found
 }
+
+/// How often the open window asks for it.
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
 pub struct News {
     /// Somebody changed the password of this pilot by email: his group, his name, and
@@ -543,6 +562,8 @@ impl Window {
             typing: None,
             job: None,
             looking: None,
+            looked: None,
+            knows: false,
             note: None,
             wrong: None,
             stay: false,
@@ -555,8 +576,13 @@ impl Window {
             playing: None,
         };
         w.go(view);
-        w.press(Hit::Look);
+        w.look();
         w
+    }
+
+    #[cfg(test)]
+    pub fn is_warning(&self) -> bool {
+        self.wrong.is_some()
     }
 
     #[cfg(test)]
@@ -645,6 +671,11 @@ impl Window {
         (self.of(w).and_then(Account::pilot)).is_some_and(|p| p.state.recovery)
     }
 
+    /// Something he should know, before anything else.
+    pub fn warn(&mut self, why: String) {
+        self.wrong = Some(why);
+    }
+
     /// What is new about him.
     fn look_at(&mut self, w: Which) {
         let (dir, all) = (self.dir.clone(), self.directories.clone());
@@ -681,16 +712,35 @@ impl Window {
         }
     }
 
+    /// Asks the directories for their PFRS, in the background.
+    fn look(&mut self) {
+        if self.looking.is_none() {
+            self.looked = Some(Instant::now());
+            let (dir, all) = (self.dir.clone(), self.directories.clone());
+            let first = !self.knows;
+            self.looking = Some(std::thread::spawn(move || look_up(&dir, &all, first)));
+        }
+    }
+
     fn watch(&mut self) {
         if self.looking.as_ref().is_some_and(JoinHandle::is_finished) {
             let found = self.looking.take().map(JoinHandle::join);
-            if let Some(Ok((dbs, wrong))) = found {
-                // (Not over a page where he is busy.)
-                if dbs.is_empty() && self.view == View::All {
-                    self.wrong = wrong.filter(|w| w != directory_without());
+            self.knows = true;
+            if let Some(Ok(dbs)) = found {
+                // (Not away from a page where he is busy with it.)
+                let all = self.view == View::All;
+                if self.dbs != dbs && (all || !dbs.is_empty()) {
+                    self.dbs = dbs;
+                    if all {
+                        self.reload();
+                    }
                 }
-                self.dbs = dbs;
             }
+        }
+        // (The page says by itself how it is: owner, 2027-01-01. Nothing pops up, and nobody has to
+        // press anything.)
+        if (self.looked).is_none_or(|t| t.elapsed() >= LOOK_AGAIN) {
+            self.look();
         }
         if !self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             return;
@@ -717,16 +767,13 @@ impl Window {
     }
 
     pub fn press(&mut self, h: Hit) {
-        if self.job.is_some() && !matches!(h, Hit::Close | Hit::Type(_) | Hit::Look) {
+        if self.job.is_some() && !matches!(h, Hit::Close | Hit::Type(_)) {
             return;
         }
         match h {
             Hit::Go(v) => {
                 self.note = None;
                 self.go(v);
-                if v == View::All && self.dbs.is_empty() {
-                    self.press(Hit::Look);
-                }
             }
             Hit::Type(f) => self.typing = Some(f),
             Hit::MakePassword => match make_password() {
@@ -737,12 +784,6 @@ impl Window {
                 }
                 Err(e) => self.wrong = Some(e),
             },
-            Hit::Look => {
-                if self.looking.is_none() {
-                    let (dir, all) = (self.dir.clone(), self.directories.clone());
-                    self.looking = Some(std::thread::spawn(move || look_up(&dir, &all)));
-                }
-            }
             Hit::Fly((_, id)) => {
                 chosen(&self.dir, Some(&id));
                 self.reload();
@@ -822,12 +863,8 @@ impl Window {
         let Some((a, k)) = at.map(|i| (&self.accounts[i], &self.known[i])) else {
             return vec![Line::from(bad("That pilot isn't on this computer."))];
         };
-        let from = match &self.directory_of(&w.0)[..] {
-            "" => "a directory that doesn't answer now, or isn't in your list".to_owned(),
-            d => format!("the directory {d}"),
-        };
         let mut out = vec![
-            Line::from(bright(a.name.clone())).and(grey(format!("   of {from}"))),
+            Line::from(bright(a.name.clone())),
             Line::default(),
             Line::from(text(
                 "This takes the pilot off this computer, with his private chats that are kept here. \
@@ -1045,9 +1082,10 @@ impl Window {
         }
     }
 
-    fn directory_of(&self, book: &Id) -> String {
+    /// What his PFRS is called; empty: it isn't found right now.
+    fn pfrs_of(&self, book: &Id) -> String {
         let d = self.dbs.iter().find(|d| d.marks.contains(book));
-        d.map_or(String::new(), |d| d.directory.clone())
+        d.map_or(String::new(), |d| d.name.clone())
     }
 
     fn mails(&self, book: &Id) -> bool {
@@ -1089,9 +1127,9 @@ impl Window {
         );
         out.push(Line::default());
         for (a, k) in self.accounts.iter().zip(&self.known) {
-            let at = match self.directory_of(&a.book) {
+            let at = match self.pfrs_of(&a.book) {
                 // (While they are being asked nobody knows.)
-                at if at.is_empty() && self.looking.is_none() => "PFRS not found right now".into(),
+                at if at.is_empty() && self.knows => "PFRS not found right now".into(),
                 at => at,
             };
             let line = Line::from(text(format!("  {:<25}", a.name))).and(grey(format!("{at:<34}")));
@@ -1112,22 +1150,20 @@ impl Window {
             out.push(Line::from(grey(
                 "First add a directory: Zones, \"Add Zone...\" beside Online Zones, \"Add a directory...\".",
             )));
-        } else if self.dbs.is_empty() && self.looking.is_some() {
+        } else if self.dbs.is_empty() && !self.knows {
             out.push(Line::from(grey("Asking your directories...")));
         } else if self.dbs.is_empty() {
-            out.push(
-                Line::from(grey(
-                    "None of your directories leads to a Pilot Flight Reporting System (PFRS), or it \
-                     doesn't answer. You can play all the same, with ^ before your name.",
-                ))
-                .end(button("[Look again]", Hit::Look)),
-            );
+            out.push(Line::from(grey(
+                "No Pilot Flight Reporting System (PFRS) answers right now. You can play all the \
+                 same, with ^ before your name. The game goes on looking for it.",
+            )));
         }
         for d in &self.dbs {
-            out.push(head(format!(
-                "Pilot Flight Reporting System (PFRS), by way of {}",
-                d.directory
-            )));
+            let title = "Pilot Flight Reporting System (PFRS)";
+            out.push(head(match self.dbs.len() {
+                1 => title.to_owned(),
+                _ => format!("{title}: {}", d.name),
+            }));
             out.push(
                 Line::from(grey("  New here?"))
                     .end(button("[Make a pilot...]", Hit::Go(View::Make(d.book)))),
@@ -1184,9 +1220,9 @@ impl Window {
                 Hit::Go(View::Rename(w)),
             )));
         }
-        let at = self.directory_of(&a.book);
+        let at = self.pfrs_of(&a.book);
         if !at.is_empty() {
-            out.push(label("PFRS by way of:").and(text(at)));
+            out.push(label("PFRS:").and(text(at)));
         }
         if !here {
             out.push(Line::default());
@@ -1410,11 +1446,6 @@ const SEND_AGAIN: u64 = 60;
 const NO_EMAIL: &str = "If you do choose not to link an email address to this pilot account, and \
                         forget/lose your password, you will not be able to receive a password reset \
                         code.";
-
-/// What a directory without a database says.
-fn directory_without() -> &'static str {
-    "This directory has no PFRS."
-}
 
 pub fn open(dir: &Path, w: Which) -> Result<Account, String> {
     let mut all = Account::all(dir).into_iter();

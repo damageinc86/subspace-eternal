@@ -77,11 +77,14 @@ pub struct Talk {
     pub tickets: Option<Id>,
     /// Its clock when it answered.
     pub now: u64,
+    /// What its owner calls it.
+    pub name: String,
     /// Whom this connection is logged in as.
     shown: Option<Id>,
 }
 
-/// What answers at a directory.
+/// What answers at a directory. (One at a time, and not for long.)
+#[allow(clippy::large_enum_variant)]
 pub enum Found {
     Here(Talk),
     /// Its zones use the pilots of another directory.
@@ -121,6 +124,7 @@ impl Talk {
                 now,
                 tickets,
                 tickets_sig,
+                name,
                 ..
             } => {
                 let c = link.connection().ok_or(ODD)?;
@@ -140,6 +144,7 @@ impl Talk {
                     marks,
                     mail,
                     known,
+                    name,
                     shown: None,
                 }))
             }

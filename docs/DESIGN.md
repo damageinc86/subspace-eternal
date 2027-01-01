@@ -3206,7 +3206,10 @@ power as can be managed.
 - **Another password, or [Log out everywhere],** ends all other logins. Nobody is thrown out of a zone for it (owner).
 - **While the PFRS is away** nobody can be confirmed: they come in as `^Name`, also where the owner lets nobody in without an account (owner: "nobody with a real name can still go in" otherwise). Who is in
   stays. The memory of 30 days is gone, and so is the list of computers.
-- **Names:** the first start asks for one; the plate at the top left of the hangar shows it and how it stands. LAN games have a name of their own, and keys and scores of their own as before.
+- **Names:** the first start asks for one; the plate at the top of the hangar, left of its middle, shows it and how it stands. Like a profile menu: everything about the pilot is behind it, and no login window opens by itself at the start, also not for who was logged out everywhere (owner, 2027-01-01). LAN games have a name of their own, and keys and scores of their own as before.
+- **Players see no addresses but those they type** (owner, 2027-01-01: "all they should be inputting and know of, is the directory server IP address ... If they happen to have been given a zone's IP address
+  directly ..., then of course they can input that, and be shown that"). The PFRS is shown by the name its owner gave it (default "PFRS"), a directory by its name; an error about an address nobody typed doesn't say
+  that address. The pilot window looks for the PFRS by itself every 10 seconds and says on the page how it is: no pop-up, no button for it (owner).
 - **The games keep nothing any more from which a lost PFRS could be made again:** its backup (step 3) matters more than before.
 - **Directories with pilots of their own** give no tickets and work as before, until step 4.
 - Decided on the way: email address optional, with his red warning; no address and a forgotten password means the pilot is lost. Names of unused pilots becoming free again: put off. Zone files stay scrambled;

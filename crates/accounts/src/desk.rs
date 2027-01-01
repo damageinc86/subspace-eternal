@@ -380,6 +380,8 @@ pub struct Desk {
     done: Receiver<Did>,
     /// It has an account to send codes from.
     pub mails: bool,
+    /// What its owner calls it: games show this.
+    pub title: String,
     /// Everybody comes by way of a relay: homes can't be told apart.
     pub relay: bool,
     shown: Shown,
@@ -500,6 +502,7 @@ impl Desk {
             jobs,
             done,
             mails: false,
+            title: String::new(),
             relay: false,
             shown: Shown {
                 ready: Some((0, old)).filter(|r| r.1 > 0),
@@ -1101,6 +1104,7 @@ impl Desk {
                     now,
                     tickets,
                     tickets_sig,
+                    name: self.title.clone(),
                     key: self.key.id(),
                     proof: prove_directory(&self.key, &c),
                     mark: self.mark,

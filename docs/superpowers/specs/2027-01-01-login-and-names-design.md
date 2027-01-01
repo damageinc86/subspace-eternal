@@ -6,7 +6,7 @@ another computer". Approved the same day, parts 1 and 2; the backup database fol
 ## Part 1: names
 - The first start asks for a name: no internet, password or directory. It fills in both names:
   the **online name** and the **LAN name**. Afterwards changing one never changes the other.
-- **Plate** at the top left of the hangar, in the style of the bar's buttons, two lines:
+- **Plate** at the top of the hangar (moved 200 pixels right from the corner the same day), in the style of the bar's buttons, two lines:
   `Pilot: Dave` and one of: `name on this computer only` (amber), `confirmed in the PFRS` (green),
   `PFRS away: you may be ^Dave` (amber), `not logged in: you are ^Dave` (amber). A click opens the
   pilot window.

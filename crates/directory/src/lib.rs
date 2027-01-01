@@ -109,7 +109,7 @@ impl Settings {
     /// Of a new pilot database.
     pub fn database() -> Settings {
         Settings {
-            name: "Pilot Flight Reporting System".into(),
+            name: "PFRS".into(),
             port: DATABASE_PORT,
             pilots: Pilots::Here,
             begin: true,
@@ -153,6 +153,10 @@ impl Settings {
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             let v = v.trim();
             match k.trim() {
+                // (What it was called by itself, in earlier builds.)
+                "name" if ["Pilot database", "Pilot Flight Reporting System"].contains(&v) => {
+                    s.name = "PFRS".into();
+                }
                 "name" if !v.is_empty() => s.name = plain(v, MAX_NAME),
                 "port" => s.port = v.parse().ok().filter(|p| *p >= 1024).unwrap_or(s.port),
                 "relay" => s.relay = v == "yes",
@@ -632,6 +636,9 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                             let _ = s.write(&dir);
                         }
                         d.is_at(&s.address, port, &s.name);
+                        if d.title != s.name {
+                            d.title.clone_from(&s.name);
+                        }
                         if copy.swap(false, Relaxed) {
                             if let Err(e) = d.is_the_copy() {
                                 *held(&failed) = Some(e);
@@ -791,5 +798,19 @@ impl Drop for Running {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod names {
+    use super::Settings;
+
+    /// A PFRS that still has the name earlier builds gave it by themselves.
+    #[test]
+    fn the_old_names_it_got_by_itself_are_gone() {
+        let name = |t: &str| Settings::parse(&format!("name = {t}")).name;
+        assert_eq!(name("Pilot database"), "PFRS");
+        assert_eq!(name("Pilot Flight Reporting System"), "PFRS");
+        assert_eq!(name("Ace League"), "Ace League");
     }
 }

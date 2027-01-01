@@ -222,8 +222,10 @@ pub struct Lan {
     standing: Option<pilots::Standing>,
     standing_at: Option<Instant>,
     looking: Option<JoinHandle<pilots::Standing>>,
-    /// The first start asked for a name; the password was asked for.
-    asked: (bool, bool),
+    /// The first start asked for a name.
+    asked: bool,
+    /// Why he isn't logged in any more: his window says it, once he opens it.
+    copied: Option<String>,
     /// Looks for requests about them.
     news: Option<JoinHandle<pilots::News>>,
     news_at: Option<Instant>,
@@ -346,13 +348,28 @@ fn who_flies(dir: &Path) -> Option<(String, net::player::Id, bool, bool)> {
 /// How often it is looked whether the PFRS answers, in the hangar.
 const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// What the plate at the top left of the hangar says (owner, 2027-01-01).
+/// What the plate at the top of the hangar says (owner, 2027-01-01).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plate {
     pub name: String,
     pub word: String,
     /// All is well.
     pub good: bool,
+}
+
+/// What the player's directories are called in lists. Addresses are for typing in, not for
+/// reading all the time (owner, 2027-01-01): one shows only while nothing else tells the
+/// directory apart, and when it is taken off the list.
+fn directory_titles(all: &[online::Shown]) -> Vec<String> {
+    let title = |d: &online::Shown| {
+        let same = all.iter().filter(|o| o.name == d.name).count() > 1;
+        match &d.name[..] {
+            "" => d.address.clone(),
+            n if same => format!("{n} ({})", d.address),
+            n => n.to_owned(),
+        }
+    };
+    all.iter().map(title).collect()
 }
 
 /// What was typed, for a zone.
@@ -380,7 +397,8 @@ impl Lan {
             standing: None,
             standing_at: None,
             looking: None,
-            asked: (false, false),
+            asked: false,
+            copied: None,
             account: None,
             without: HashSet::new(),
             guest: false,
@@ -761,6 +779,7 @@ impl Lan {
             }));
             picks.push(Pick::Nothing);
         }
+        let titles = directory_titles(&directories);
         let first = directories.iter().find_map(|d| d.health).map(|h| h.network);
         for (i, d) in directories.into_iter().enumerate() {
             let network = d.health.map(|h| {
@@ -778,12 +797,7 @@ impl Lan {
                 Ok(false) => "asking...".into(),
                 Err(e) => e,
             };
-            let name = if d.name.is_empty() {
-                d.address
-            } else {
-                format!("{} ({})", d.name, d.address)
-            };
-            let mut row = Row::on(format!("Directory {name}: {state}"));
+            let mut row = Row::on(format!("Directory {}: {state}", titles[i]));
             row.buttons = vec!["[Remove]"];
             if d.changed {
                 row.buttons.push("[Use the new one]");
@@ -1282,14 +1296,15 @@ impl Lan {
     }
 
     /// Every frame. `hangar`: he stands in it, with no window open. The first start
-    /// asks for a name; then, once the PFRS answers, for the password, unless he stays
-    /// logged in.
+    /// asks for a name. Nothing asks for a password by itself: that is all behind the plate
+    /// (owner, 2027-01-01).
     pub fn see_to_names(&mut self, hangar: bool) {
         if self.looking.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(Ok(s)) = self.looking.take().map(JoinHandle::join) {
                 if self.standing.as_ref().map(|o| o.answers) != Some(s.answers) {
                     event(format_args!("online: the PFRS answers: {}", s.answers));
                 }
+                self.copied = s.copied.clone().or(self.copied.take());
                 self.standing = Some(s);
                 self.look_who();
             }
@@ -1306,21 +1321,8 @@ impl Lan {
         if self.dialog.is_some() {
             return;
         }
-        if self.profile.name.is_empty() {
-            if !std::mem::replace(&mut self.asked.0, true) {
-                self.dialog = Some(Dialog::name(&self.profile.suggested, Then::Nothing));
-            }
-            return;
-        }
-        if let Some(why) = self.standing.as_mut().and_then(|s| s.copied.take()) {
-            self.dialog = Some(Dialog::note("Your pilot", &why));
-            return;
-        }
-        let there = self.standing.as_ref().is_some_and(|s| s.answers);
-        if let Some((_, book, false, false)) = self.who {
-            if there && !std::mem::replace(&mut self.asked.1, true) {
-                self.open_pilots(pilots::View::Enter(book));
-            }
+        if self.profile.name.is_empty() && !std::mem::replace(&mut self.asked, true) {
+            self.dialog = Some(Dialog::name(&self.profile.suggested, Then::Nothing));
         }
     }
 
@@ -1362,7 +1364,16 @@ impl Lan {
             self.dialog = Some(Dialog::name(&self.profile.suggested, Then::Nothing));
             return;
         }
-        self.open_pilots(pilots::View::All);
+        // (Who has a pilot and isn't logged in came for that, if it can be done now.)
+        let there = self.standing.as_ref().is_some_and(|s| s.answers);
+        let view = match &self.who {
+            Some((_, book, false, false)) if there => pilots::View::Enter(*book),
+            _ => pilots::View::All,
+        };
+        self.open_pilots(view);
+        if let (Some(why), Some(Dialog::Pilot(w))) = (self.copied.take(), &self.dialog) {
+            w.0.borrow_mut().warn(why);
+        }
     }
 
     /// Every frame: did somebody change the password of one of our pilots?
@@ -1842,7 +1853,7 @@ impl Lan {
         }
     }
 
-    /// `why`: what is wrong with the PFRS.
+    /// `why`: what is wrong with the PFRS. (The owner wants both said: 2027-01-01.)
     fn as_guest_now(&self, why: &str) -> String {
         format!(
             "The PFRS couldn't confirm who you are ({}), so you play as ^{} for now.",
@@ -2160,7 +2171,7 @@ impl Lan {
                     }
                     if self.account.is_none() {
                         if away && self.who.is_some() {
-                            self.said.push(self.as_guest_now("it can't be reached"));
+                            self.said.push(self.as_guest_now("The PFRS doesn't answer"));
                         }
                         self.without_pilot();
                     }
@@ -3462,6 +3473,25 @@ mod tests {
         drop((db, d));
     }
 
+    #[test]
+    fn a_directory_goes_by_its_name() {
+        let d = |name: &str, address: &str| online::Shown {
+            address: address.into(),
+            name: name.into(),
+            zones: 1,
+            state: Ok(true),
+            changed: false,
+            health: None,
+        };
+        let titles = |all: &[online::Shown]| directory_titles(all).join(", ");
+        let (a, b) = ("192.0.2.1:7700", "192.0.2.2:7700");
+        assert_eq!(titles(&[d("Mine", a), d("Ours", b)]), "Mine, Ours");
+        // He typed it just now, and it doesn't answer.
+        assert_eq!(titles(&[d("", a)]), a);
+        let both = format!("Mine ({a}), Mine ({b})");
+        assert_eq!(titles(&[d("Mine", a), d("Mine", b)]), both);
+    }
+
     /// The first start asks for a name, for everything; then LAN and online go their own
     /// ways (owner, 2027-01-01).
     #[test]
@@ -3577,20 +3607,61 @@ mod tests {
         };
         says(&mut g, "confirmed in the PFRS");
         assert!(g.dialog.is_none() && g.plate().good);
-        // The next start: it asks for the password, once.
+        // No address anywhere: what its owner calls it (owner, 2027-01-01).
+        let mut w = pilots::Window::new(&folder, vec![at.clone()], "", pilots::View::All);
+        wait(|| {
+            settle(&mut w);
+            (!text_of(&w).contains("Asking your directories")).then_some(())
+        });
+        let all = text_of(&w);
+        assert!(
+            all.contains("Pilot Flight Reporting System (PFRS)") && !all.contains("127.0.0.1"),
+            "{all}"
+        );
+        for v in [
+            pilots::View::One((a.book, a.id)),
+            pilots::View::Delete((a.book, a.id)),
+        ] {
+            w.press(pilots::Hit::Go(v));
+            settle(&mut w);
+            assert!(!text_of(&w).contains("127.0.0.1"), "{}", text_of(&w));
+        }
+        w.press(pilots::Hit::Go(pilots::View::One((a.book, a.id))));
+        settle(&mut w);
+        assert!(text_of(&w).contains("PFRS"));
+        db.change(|s| s.name = "Ace League".into()).unwrap();
+        wait(|| {
+            let t = pilots::any(&folder, std::slice::from_ref(&at)).ok()?;
+            (t.name == "Ace League").then_some(())
+        });
+        // The next start: nothing opens by itself, and the plate says how it is. A click
+        // on it leads to the password.
         let next = |g: &mut Lan| {
             accounts::pilot::close_game(&g.dir.join(ONLINE));
-            (g.standing, g.standing_at, g.asked) = (None, None, (false, false));
+            (g.standing, g.standing_at, g.asked) = (None, None, false);
             g.look_who();
         };
         next(&mut g);
         says(&mut g, "not logged in: you are ^Ann");
+        for _ in 0..3 {
+            g.see_to_names(true);
+            assert!(g.dialog.is_none());
+        }
         wait(|| {
             g.see_to_names(true);
-            g.dialog.take()
+            g.standing.as_ref().filter(|s| s.answers).map(|_| ())
         });
-        g.see_to_names(true);
-        assert!(g.dialog.is_none());
+        g.copied = Some("used elsewhere, too".into());
+        g.plate_clicked();
+        let Some(Dialog::Pilot(w)) = g.dialog.take() else {
+            panic!()
+        };
+        settle(&mut w.0.borrow_mut());
+        let all = text_of(&w.0.borrow());
+        assert!(
+            all.contains("[Log in]") && all.contains("used elsewhere, too"),
+            "{all}"
+        );
         a = {
             let who = ("Ann", "seven red tigers");
             drop(a);
@@ -3603,11 +3674,25 @@ mod tests {
         // Gone, and back.
         drop((t, db));
         says(&mut g, "PFRS away: you may be ^Ann");
+        // The window finds that out, too, without a word in the way; and that it is back.
+        let gone = "No Pilot Flight Reporting System (PFRS) answers right now";
+        let mut w = pilots::Window::new(&folder, vec![at.clone()], "", pilots::View::All);
+        wait(|| {
+            settle(&mut w);
+            text_of(&w).contains(gone).then_some(())
+        });
+        assert!(!w.is_warning());
         next(&mut g);
         says(&mut g, "PFRS away: you may be ^Ann");
         assert!(g.dialog.is_none(), "no use asking");
         let db = directory::start(&h.base.join("db"), &set).unwrap();
         says(&mut g, "confirmed in the PFRS");
+        let began = Instant::now();
+        while text_of(&w).contains(gone) {
+            assert!(began.elapsed().as_secs() < 40, "it never looked again");
+            settle(&mut w);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         drop(db);
     }
 

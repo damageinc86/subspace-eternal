@@ -11,7 +11,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 14;
+pub const SPEAKS: u16 = 15;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;
@@ -233,6 +233,8 @@ pub enum Tell {
         /// [`ticket_words`]. (Nobody's: it gives none.)
         tickets: Id,
         tickets_sig: Proof,
+        /// What its owner calls it.
+        name: String,
     },
     /// This directory's zones use the pilots of another.
     Elsewhere(String),
@@ -607,6 +609,7 @@ impl Tell {
                 now,
                 tickets,
                 tickets_sig,
+                name,
             } => (head(1).raw(key).raw(proof).raw(mark))
                 .list(marks, |w, m| w.raw(m))
                 .u8(u8::from(*mail))
@@ -614,7 +617,8 @@ impl Tell {
                 .list(known, |w, a| w.text(a))
                 .u64(*now)
                 .raw(tickets)
-                .raw(tickets_sig),
+                .raw(tickets_sig)
+                .text(name),
             Tell::Elsewhere(a) => head(2).text(a),
             Tell::Story { data, last } => head(3).bytes(data).u8(u8::from(*last)),
             Tell::Are(all) => head(4).list(all, |w, n| {
@@ -661,6 +665,7 @@ impl Tell {
                 now: r.u64()?,
                 tickets: r.take()?,
                 tickets_sig: r.take()?,
+                name: plain(&r.text(net::directory::MAX_NAME)?, net::directory::MAX_NAME),
             },
             2 => Tell::Elsewhere(r.text(net::directory::MAX_ADDRESS)?),
             3 => Tell::Story {

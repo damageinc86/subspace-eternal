@@ -409,9 +409,7 @@ impl Roll {
                     name,
                 })
             }
-            Some((_, false)) | None if unknown.is_some() => {
-                Err(unknown.unwrap_or_default().into())
-            }
+            Some((_, false)) | None if unknown.is_some() => Err(unknown.unwrap_or_default().into()),
             Some((id, false)) => {
                 let name = name(&id);
                 Err(format!(
@@ -431,8 +429,8 @@ impl Roll {
                 && !i.admitted.contains_key(&connection) =>
             {
                 Err(
-                    "This zone is only for pilots with an account. In the hangar click your name at \
-                     the top left to make one."
+                    "This zone is only for pilots with an account. In the hangar click \
+                     \"Pilot:\" at the top to make one."
                         .into(),
                 )
             }
@@ -1097,6 +1095,7 @@ mod tests {
             if let Some(Say::Which) = Say::decode(&m) {
                 let tickets = accounts::ticket::public_of(&[7; 32]);
                 let here = Tell::Here {
+                    name: String::new(),
                     key: self.key.id(),
                     proof: accounts::say::prove_directory(&self.key, &LINE),
                     mark: [1; 32],
