@@ -1047,7 +1047,7 @@ impl Account {
         let c = t.link.connection().ok_or(ODD)?;
         let mark = mark_of(&self.id, email)?;
         let on = self.face().is_some_and(|f| !f.vouch.is_empty());
-        let step = (!on).then(|| self.sign(Deed::Vouch(vec![t.key]), &[m]));
+        let step = (!on).then(|| Box::new(self.sign(Deed::Vouch(vec![t.key]), &[m])));
         let s = Say::Email {
             device: self.key.id(),
             proof: prove_computer(&self.key, &c),

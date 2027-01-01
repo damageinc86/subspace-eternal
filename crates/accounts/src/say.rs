@@ -132,7 +132,7 @@ pub enum Say {
         email: String,
         old: String,
         /// The first address: his [`crate::book::Deed::Vouch`], for when the code came.
-        step: Option<Step>,
+        step: Option<Box<Step>>,
     },
     /// Both codes; the second one is empty if none was needed.
     Linked {
@@ -495,7 +495,7 @@ impl Say {
                 email: r.text(MAX_EMAIL)?,
                 old: r.text(MAX_EMAIL)?,
                 step: match r.flag()? {
-                    true => Some(Step::read(r)?),
+                    true => Some(Box::new(Step::read(r)?)),
                     false => None,
                 },
             },

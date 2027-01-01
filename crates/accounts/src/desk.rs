@@ -1186,6 +1186,7 @@ impl Desk {
                     return Err("That password isn't right.".into());
                 }
                 let first = him.devices.first() == Some(&device);
+                let step = step.map(|s| *s);
                 self.link(v.from, &him, first, (mark, step), (&email, &old), now)?
             }
             Say::Linked {
