@@ -1357,15 +1357,19 @@ impl Window {
                         .end(button("[Send again...]", Hit::Go(View::Email(w)))),
                 );
             }
-            View::Enter(b) => {
+            View::Enter(b) if self.mails(&b) => {
                 out.push(Line::default());
-                out.push(match self.mails(&b) {
-                    true => Line::from(grey("Password forgotten?"))
+                out.push(
+                    Line::from(grey("Password forgotten?"))
                         .end(button("[A code by email...]", Hit::Go(View::Forgot(b)))),
-                    false => Line::from(grey(
-                        "This PFRS sends no emails: a forgotten password can't be reset.",
-                    )),
-                });
+                );
+            }
+            // (While they are being asked nobody knows.)
+            View::Enter(_) if !self.dbs.is_empty() => {
+                out.push(Line::default());
+                out.push(Line::from(grey(
+                    "This PFRS sends no emails: a forgotten password can't be reset.",
+                )));
             }
             _ => {}
         }
