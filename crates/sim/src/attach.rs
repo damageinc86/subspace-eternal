@@ -52,8 +52,8 @@ pub enum AttachRefusal {
 
 impl AttachRefusal {
     /// What the player is told: Continuum's own messages (its client's
-    /// strings, `reference/Continuum40-analysis`). Antiwarp has none there:
-    /// ours.
+    /// strings, `reference/Continuum40-analysis`). Antiwarp: whose it is says
+    /// [`Event::AntiwarpEngaged`]; of the settle time nobody is told.
     pub fn message(self) -> &'static str {
         match self {
             AttachRefusal::LowEnergy => "Not enough energy to attach.",
@@ -63,7 +63,7 @@ impl AttachRefusal {
             AttachRefusal::Spectator => "Cannot attach to a spectator.",
             AttachRefusal::Unattachable => "Target ship is not attachable.",
             AttachRefusal::Full => "Too many turrets already attached.",
-            AttachRefusal::Antiwarped => "Cannot attach while antiwarped.",
+            AttachRefusal::Antiwarped => "",
         }
     }
 }
@@ -152,9 +152,13 @@ impl World {
                     carrier: target,
                 });
             }
-            Err(reason) => self
-                .events
-                .push(Event::AttachRefused { player: id, reason }),
+            Err(reason) => {
+                if reason == AttachRefusal::Antiwarped {
+                    self.stopped_by_antiwarp(i);
+                }
+                self.events
+                    .push(Event::AttachRefused { player: id, reason });
+            }
         }
     }
 

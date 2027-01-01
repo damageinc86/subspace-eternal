@@ -2576,3 +2576,5 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Owner: kill messages in the middle of the screen as SubSpace/Continuum, ours in yellow (`kill_notes.rs`; "Kill messages over the game" in DESIGN).
 - Owner said yes: short game notices are over the game like the kill messages, not in the chat. `?kill`, `?enter` and `?leave` really choose the place now (before, `?enter` and
   `?leave` only said so). Noticed and asked: Continuum says "AntiWarp engaged by: NAME" when a warp is stopped; ours says nothing.
+- Owner said yes: "AntiWarp engaged by: NAME" is there, for warp, portal and attaching (`Event::AntiwarpEngaged`; test `who_is_stopped_by_antiwarp_is_told_by_whom`). No new network
+  version. Noticed and asked: how far an antiwarp reaches (L69).

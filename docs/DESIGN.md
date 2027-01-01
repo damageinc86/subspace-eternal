@@ -2251,8 +2251,8 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
   its new frequency's group a moment later stays chosen.
 - **F7 tells why it didn't attach** with Continuum's messages ("Bounty not
   high enough to attach.", "Not enough energy to attach.", "Cannot attach
-  to a spectator." ...; `AttachRefusal::message`). Antiwarp has no
-  Continuum message: ours, "Cannot attach while antiwarped." (Owner asked
+  to a spectator." ...; `AttachRefusal::message`). Antiwarp: "AntiWarp
+  engaged by: Name", see "Short messages over the game". (Owner asked
   whether SVS lets you attach to any teammate: yes, `TurretLimit=5` on
   every ship, with `AttachBounty=12` and full energy.)
 - **Red respawn countdown** (owner; nullspace `PlayerManager::Render`):
@@ -2264,6 +2264,9 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
   ("Not enough energy to attach.", mines, warp, ship, spectator, frequency), in yellow; what a green was ("Repel! MAX"), in green. No longer in the chat.
   Seven lines from 20 % of the screen's width and 60 % of its height, five seconds each, a free line first, else the oldest's (nullspace `NotificationSystem`).
   Not proven from Continuum's own code: the place, the time and that others' kills show.
+- **"AntiWarp engaged by: Name"** (owner, 2026-12-31: yes; Continuum's string 0x4ae584, nullspace `PlayerManager::IsAntiwarped`), yellow, in the same place: when an enemy's
+  antiwarp stops our warp, portal or attaching, once per key press (`Event::AntiwarpEngaged`). The first enemy found is named. The short settling after one's own warp, portal or
+  attaching stops us without a word. It replaces our own "Cannot attach while antiwarped."
 - `?kill`, `?enter` and `?leave` go round "in chat area, center, or neither" (Continuum's help). Kills begin in the middle, arrivals and departures in the chat.
 
 ## Spectator lines, basing ship link (owner, 2026-12-03; v0.0.36)

@@ -111,6 +111,11 @@ pub enum Event {
         player: u16,
         reason: crate::attach::AttachRefusal,
     },
+    /// `player` couldn't warp, drop a portal or attach: `by`'s antiwarp.
+    AntiwarpEngaged {
+        player: u16,
+        by: u16,
+    },
     /// A message for one player (shown in yellow).
     Notice {
         player: u16,
@@ -1033,18 +1038,35 @@ impl World {
     /// player `i` warping. As the reference, an enemy counts if it is
     /// within `AntiWarpPixels` on *either* axis.
     pub fn antiwarped(&self, i: usize) -> bool {
-        let me = &self.players[i];
-        if me.ship.fake_antiwarp_ticks > 0 {
+        self.players[i].ship.fake_antiwarp_ticks > 0 || self.antiwarped_by(i).is_some()
+    }
+
+    /// Whether player `i` can't warp, portal or attach now. He tried to: he is
+    /// told who stops him. Of the settling nobody is told (nullspace
+    /// `PlayerManager::IsAntiwarped`).
+    pub(crate) fn stopped_by_antiwarp(&mut self, i: usize) -> bool {
+        if self.players[i].ship.fake_antiwarp_ticks > 0 {
             return true;
         }
+        let by = self.antiwarped_by(i);
+        if let Some(by) = by {
+            let player = i as u16;
+            self.events.push(Event::AntiwarpEngaged { player, by });
+        }
+        by.is_some()
+    }
+
+    /// The first enemy whose antiwarp stops player `i`.
+    fn antiwarped_by(&self, i: usize) -> Option<u16> {
+        let me = &self.players[i];
         // Regions (ASSS `game.c`): a ship in a no-receive-antiwarp region
         // isn't stopped; one in a no-antiwarp region stops nobody.
         let region = |j: usize| self.regions.get(j).cloned().unwrap_or_default();
         if region(i).no_recv_antiwarp {
-            return false;
+            return None;
         }
         let px = self.arena.weapons.antiwarp_pixels as i64;
-        self.players.iter().any(|p| {
+        let stops = |p: &&Player| {
             p.frequency != me.frequency
                 && !region(p.id as usize).no_antiwarp
                 && p.in_game
@@ -1055,7 +1077,8 @@ impl World {
                     let dy = (me.ship.y - p.ship.y) / UNITS_PER_PIXEL;
                     dx.abs() < px || dy.abs() < px
                 }
-        })
+        };
+        self.players.iter().find(stops).map(|p| p.id)
     }
 
     /// The firing part of the controls (nullspace-rs `fire_weapons`).
@@ -1170,7 +1193,7 @@ impl World {
             }
         }
 
-        if input.portal && self.players[i].ship.portals > 0 && !self.antiwarped(i) {
+        if input.portal && self.players[i].ship.portals > 0 && !self.stopped_by_antiwarp(i) {
             let sh = &mut self.players[i].ship;
             sh.portal = Some((sh.x, sh.y));
             sh.portals -= 1;
@@ -1186,7 +1209,7 @@ impl World {
 
         if input.warp && self.warp_off {
             self.notice(i, "Warping is off in this game mode.");
-        } else if input.warp && !self.antiwarped(i) {
+        } else if input.warp && !self.stopped_by_antiwarp(i) {
             self.warp(i, &mut cd_bomb, &mut cd_item, &mut cd_bullet);
         }
 
@@ -2982,6 +3005,51 @@ mod region_effect_tests {
             w.players[1].ship.status |= flags::ANTIWARP;
             assert_eq!(w.antiwarped(0), stopped, "region {region}");
         }
+    }
+
+    /// Warp, portal and attaching say whose antiwarp it is; the settling
+    /// after a warp says nothing, and neither does a warp that works.
+    #[test]
+    fn who_is_stopped_by_antiwarp_is_told_by_whom() {
+        let warp = Input {
+            warp: true,
+            ..Input::NONE
+        };
+        let portal = Input {
+            portal: true,
+            ..Input::NONE
+        };
+        let engaged = Event::AntiwarpEngaged { player: 0, by: 1 };
+        for input in [warp, portal] {
+            let mut w = duel(vec![], (610, 600));
+            w.players[0].ship.portals = 1;
+            w.players[1].ship.status |= flags::ANTIWARP;
+            w.step(&[input]);
+            assert_eq!(w.events.iter().filter(|e| **e == engaged).count(), 1);
+            assert!(!w.events.contains(&Event::Warped { player: 0 }));
+            assert_eq!(w.players[0].ship.portals, 1);
+            w.players[0].ship.fake_antiwarp_ticks = 50;
+            w.step(&[input]);
+            assert!(!w.events.contains(&engaged));
+            let mut w = duel(vec![], (610, 600));
+            w.players[0].ship.portals = 1;
+            w.step(&[input]);
+            assert!(!w.events.contains(&engaged));
+        }
+        // To a teammate.
+        let mut w = duel(vec![], (610, 600));
+        let mate = w.add_player(ShipKind::Warbird, 0);
+        w.step(&[]);
+        w.players[1].ship.status |= flags::ANTIWARP;
+        w.ships[ShipKind::Warbird.index()].weapons.turret_limit = 2;
+        w.players[0].ship.energy = w.players[0].ship.max_energy;
+        w.players[0].ship.bounty = 999;
+        w.step(&[Input {
+            attach: Some(mate),
+            ..Input::NONE
+        }]);
+        assert!(w.events.contains(&engaged), "{:?}", w.events);
+        assert_eq!(w.players[0].attached_to, None);
     }
 
     #[test]

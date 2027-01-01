@@ -393,8 +393,8 @@ that it still happens before fixing it.
   as one already. Joining them in the window means joining results signed by different arenas; ask him whether he misses it.
 - **L66. A Team versus map's normal start positions** (after a death) may lie outside its walls with a settings file that isn't the map's.
   The Game mode builder says so and offers "After a death: start spot". Changing the settings file by itself was not asked for.
-- **L68. "AntiWarp engaged by: NAME"** over the game when somebody's antiwarp stops our warp or portal (Continuum's string 0x4ae584, nullspace); ours stays silent.
-  Asked on 2026-12-31.
+- **L69. How far an antiwarp reaches.** C nullspace and zero: the enemy must be within `AntiWarpPixels` in a straight line *and* inside our radar's view (the settings' own
+  note: "enemy must also be on radar"). Ours: near enough across *or* up and down is enough, wherever he is on the map (`World::antiwarped_by`). Asked on 2026-12-31.
 - **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled
@@ -408,6 +408,7 @@ that it still happens before fixing it.
   has it until it lies still. Built the same day.
 - **Q46** (2026-12-30): **walls stop the laser** in Killer Wasp.
 
+- **L68** (2026-12-31): "AntiWarp engaged by: NAME" over the game: yes. Built; `docs/DESIGN.md`, "Short messages over the game".
 - **Q45** (2026-12-30): a pod lost in a gravity pit. Settled by itself: he wants no gravity pits in Killer Wasp.
 
 - **Q51. Full energy to change arena** (asked and answered 2026-12-30): **no**: "we use our menu bar as well, and I want that to be

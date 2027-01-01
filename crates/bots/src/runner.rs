@@ -405,7 +405,16 @@ impl Runner {
                     },
                 ),
                 Event::Detached { player } if told(player) => (player, "Detached.".to_owned()),
-                Event::AttachRefused { player, reason } if told(player) => {
+                Event::AntiwarpEngaged { player, by } if told(player) => (
+                    player,
+                    format!(
+                        "AntiWarp engaged by: {}",
+                        self.name_of(by).unwrap_or("somebody")
+                    ),
+                ),
+                Event::AttachRefused { player, reason }
+                    if told(player) && !reason.message().is_empty() =>
+                {
                     (player, reason.message().to_owned())
                 }
                 _ => continue,

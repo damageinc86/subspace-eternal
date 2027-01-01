@@ -61,8 +61,15 @@ impl Notes {
                 Event::Notice { player, text } if *player == me => {
                     chat.place(Place::Middle, text.clone(), TextColour::Yellow);
                 }
+                // (Continuum's words.)
+                Event::AntiwarpEngaged { player, by } if *player == me => {
+                    let text = format!("AntiWarp engaged by: {}", game.player_name(*by));
+                    chat.place(Place::Middle, text, TextColour::Yellow);
+                }
                 // Why F7 didn't attach.
-                Event::AttachRefused { player, reason } if *player == me => {
+                Event::AttachRefused { player, reason }
+                    if *player == me && !reason.message().is_empty() =>
+                {
                     let text = reason.message().to_owned();
                     chat.place(Place::Middle, text, TextColour::Yellow);
                 }
@@ -190,13 +197,24 @@ mod tests {
             negative: false,
             at_limit: true,
         };
-        g.events = vec![refused(other), refused(me), green];
+        g.names.push((other, "Ann".into()));
+        let warp = Event::AntiwarpEngaged {
+            player: me,
+            by: other,
+        };
+        // (Attaching: that says it already.)
+        let attach = Event::AttachRefused {
+            player: me,
+            reason: sim::attach::AttachRefusal::Antiwarped,
+        };
+        g.events = vec![refused(other), refused(me), green, warp, attach];
         let (mut n, mut chat) = (Notes::default(), Chat::default());
         n.see(&g, Place::Middle, &mut chat, 1.0);
         let all: Vec<_> = n.shown(1.0).map(|l| (l.1, l.2)).collect();
         assert_eq!(all[0], ("Not enough energy to attach.", TextColour::Yellow));
         assert!(all[1].0.ends_with(" MAX") && all[1].1 == TextColour::Green);
-        assert_eq!((all.len(), chat.messages.len()), (2, 0));
+        assert_eq!(all[2], ("AntiWarp engaged by: Ann", TextColour::Yellow));
+        assert_eq!((all.len(), chat.messages.len()), (3, 0));
     }
 
     /// `?kill`: in the chat, in the middle, or nowhere.
