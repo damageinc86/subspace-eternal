@@ -1911,7 +1911,10 @@ mod tests {
         };
         press(&mut a, Hit::ServerVersion);
         press(&mut a, Hit::For(System::Windows));
-        assert!(a.servers.join("my-directory-windows/start.cmd").is_file());
+        assert!(a
+            .servers
+            .join("subspace-eternal-directory-windows/start.cmd")
+            .is_file());
         press(&mut a, Hit::No);
         // It is remembered; here it only starts if he insists.
         let mut a = App::new(a.data.clone());
