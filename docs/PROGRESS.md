@@ -2621,5 +2621,5 @@ Next: step 3, the backup of the PFRS. Then 4 (directory as a small program), 5 (
 
 Later that day, after the owner's test of this build (parts A to E passed on his PC):
 - The pilot window shows the PFRS by the name its owner gave it, and no addresses; directories go by their names.
-- No login window at the start and no pop-up about a PFRS that doesn't answer. The plate is 200 pixels further right.
+- No login window at the start and no pop-up about a PFRS that doesn't answer. The plate is 100 pixels further right.
 - The PFRS tells its name (accounts protocol 15): all programs have to be of the same build.

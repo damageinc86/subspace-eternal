@@ -44,8 +44,8 @@ const LABEL: Color = rgb(95, 219, 81);
 const PLATE_X: f32 = 12.0;
 const PLATE_NAME: f32 = 70.0;
 const PLATE_LEAST: f32 = 200.0;
-/// Where it is, from the left (owner, 2027-01-01: 200 pixels further right than at first).
-const PLATE_LEFT: f32 = 210.0;
+/// Where it is, from the left (owner, 2027-01-01: 100 pixels further right than at first).
+const PLATE_LEFT: f32 = 110.0;
 
 /// A plate this wide, in a window that wide.
 fn plate_at(wide: f32, window: f32) -> Rect {
@@ -1482,8 +1482,8 @@ mod tests {
 
     #[test]
     fn the_plate_stays_in_the_window() {
-        assert_eq!(plate_at(222.0, 1280.0).x, 210.0);
-        assert_eq!(plate_at(222.0, 400.0).right(), 390.0);
+        assert_eq!(plate_at(222.0, 1280.0).x, 110.0);
+        assert_eq!(plate_at(222.0, 300.0).right(), 290.0);
         assert_eq!(plate_at(222.0, 200.0).x, 10.0);
     }
 
