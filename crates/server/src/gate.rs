@@ -312,13 +312,36 @@ impl Gate {
         Ok(())
     }
 
-    fn look_at(&self, k: &Knock, t: &[u8], now: u64) -> Result<Ticket, &'static str> {
+    /// The ticket, if it is good for this pilot at this computer: whether it was used,
+    /// and how far his story goes, isn't looked at.
+    pub fn reads(
+        &self,
+        t: Option<&[u8]>,
+        (pilot, device): (&Id, &Id),
+        there: bool,
+        now: impl Into<Time>,
+    ) -> Result<Ticket, &'static str> {
+        let t = t.ok_or(if there { NONE } else { AWAY })?;
+        self.good(t, (pilot, device), self.its_time(now.into()))
+    }
+
+    fn good(
+        &self,
+        t: &[u8],
+        (pilot, device): (&Id, &Id),
+        now: u64,
+    ) -> Result<Ticket, &'static str> {
         let m = self.met.as_ref().ok_or(OTHER)?;
-        let t = Ticket::check(t, &m.tickets, &self.zone, &k.device, now);
+        let t = Ticket::check(t, &m.tickets, &self.zone, device, now);
         let t = t.map_err(|e| if e == Bad::Over { STALE } else { OTHER })?;
-        if t.pilot != k.pilot || t.database != m.key {
+        if t.pilot != *pilot || t.database != m.key {
             return Err(OTHER);
         }
+        Ok(t)
+    }
+
+    fn look_at(&self, k: &Knock, t: &[u8], now: u64) -> Result<Ticket, &'static str> {
+        let t = self.good(t, (&k.pilot, &k.device), now)?;
         if t.last != k.last || self.used.contains_key(&t.number) {
             return Err(STALE);
         }

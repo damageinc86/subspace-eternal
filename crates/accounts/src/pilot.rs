@@ -225,7 +225,7 @@ impl Talk {
     }
 
     /// What we know of him, which may be more than it does.
-    fn give(&mut self, id: Id, p: &Parcel) {
+    pub(crate) fn give(&mut self, id: Id, p: &Parcel) {
         let b = p.write();
         let n = b.chunks(PAGE).count();
         for (i, some) in b.chunks(PAGE).enumerate() {
@@ -445,6 +445,8 @@ pub struct Account {
     /// Our directory says this computer isn't on his list any more. (By our
     /// own clock it may be for a while: whoever was away counts later.)
     off: bool,
+    /// His story is as the pilot database has it.
+    sure: bool,
     /// Why no code went to the address he gave when he was made.
     pub unsent: Option<String>,
 }
@@ -516,6 +518,7 @@ impl Account {
             story: None,
             clash: false,
             off: false,
+            sure: false,
             unsent: None,
         }
     }
@@ -557,6 +560,8 @@ impl Account {
         let at = self.file.with_extension("pilot");
         if let Some(o) = Account::open(&at).filter(|o| o.key.id() == self.key.id()) {
             match (&mut self.story, o.story) {
+                // (What the database says isn't undone by what we had.)
+                (Some(_), _) if self.sure => {}
                 (Some(s), Some(o)) => {
                     s.take(o.steps(), Some(o.seen()), u64::MAX >> 1);
                     s.show_work(o.work);
@@ -601,6 +606,7 @@ impl Account {
             story: None,
             clash: false,
             off: false,
+            sure: false,
             unsent: None,
         };
         let now = unix();
@@ -772,7 +778,14 @@ impl Account {
             }
             let mut lacks = true;
             if let Some(p) = &theirs {
-                mine.take(&p.told.steps, None, now);
+                // (The pilot database knows best; what goes on from its end it is told.)
+                let sure = t.tickets.is_some();
+                self.sure |= sure;
+                if sure && (round > 0 || !mine.steps().starts_with(&p.told.steps)) {
+                    mine.replace(&p.told.steps, None, now);
+                } else {
+                    mine.take(&p.told.steps, None, now);
+                }
                 mine.show_work(p.told.work);
                 let there = p.told.story(now).ok().map(|s| s.0.face().clone());
                 self.off = there.is_some_and(|f| !f.devices.contains(&me));
@@ -1136,7 +1149,12 @@ fn make_with(
     match t.free(name) {
         // Made already, but the answer got lost on the way.
         Err(e) if e == NAME_TAKEN => {
-            return enter(dir, t, (name, password), label).map_err(|_| e);
+            let mut a = enter(dir, t, (name, password), label).map_err(|_| e)?;
+            let on = a.face().is_some_and(|f| !f.vouch.is_empty());
+            if !on && !email.trim().is_empty() {
+                a.unsent = a.link(t, password, (email, "")).err();
+            }
+            return Ok(a);
         }
         r => r?,
     }

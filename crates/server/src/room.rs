@@ -182,6 +182,8 @@ struct Player {
     /// The whole record on its way to him, and how much has gone.
     whole: Option<(Vec<u8>, usize)>,
     reading: Option<std::thread::JoinHandle<Vec<u8>>>,
+    /// The records he wants to see are being written out.
+    showing: Option<std::thread::JoinHandle<Vec<Vec<u8>>>>,
     /// What he remembers of the chain, and `?stats` he asked for.
     remembers: Option<u32>,
     wants_stats: Vec<(Option<u16>, Period)>,
@@ -216,6 +218,8 @@ pub struct Room {
     knocking: Vec<(Box<dyn Link>, u32)>,
     /// Those whose broken connection is let go in another arena first.
     back: Vec<Waiting>,
+    /// The next tick hasn't begun yet ([`Room::pass_on`]).
+    early: bool,
     players: Vec<Player>,
     /// How many are in each arena, as everybody here was told.
     counts: Vec<u16>,
@@ -297,6 +301,7 @@ impl Room {
             arena,
             knocking: Vec::new(),
             back: Vec::new(),
+            early: false,
             players: Vec::new(),
             counts: Vec::new(),
             page: PageIn::default(),
@@ -524,9 +529,11 @@ impl Room {
     /// servers: waiting for `next`, the tick it belongs to, would cost 5 ms on
     /// average.
     pub fn pass_on(&mut self, next: u32) {
+        self.early = true;
         for i in 0..self.players.len() {
             self.listen(i, next);
         }
+        self.early = false;
     }
 
     pub fn tick(&mut self, now: u32) {
@@ -1196,11 +1203,12 @@ impl Room {
     /// most, and only what he asked for last.
     fn answer_records(&mut self, now: u32) {
         for i in 0..self.players.len() {
+            self.records_ready(i);
             let p = &mut self.players[i];
             if p.asked.is_some_and(|t| now.wrapping_sub(t) < 20) {
                 continue;
             }
-            if let Some(of) = p.wants.take() {
+            if let Some(of) = p.wants.take_if(|_| p.showing.is_none()) {
                 p.asked = Some(now);
                 self.show_records(i, of, now);
             }
@@ -1210,13 +1218,30 @@ impl Room {
     /// The records, or one match, for player `i`.
     fn show_records(&mut self, i: usize, of: Option<u32>, now: u32) {
         self.write_records(now, true);
-        let text = self.config.book.as_ref().and_then(|(b, _)| match of {
-            None => Some(b.view().write()),
-            Some(n) => b.a_match(n).map(|m| m.write(false)),
-        });
-        let text = text.unwrap_or_default().into_bytes();
-        for m in pieces(&text, |last, data| ToClient::Records { of, last, data }) {
-            self.players[i].link.send(true, m);
+        let Some((book, _)) = self.config.book.clone() else {
+            return;
+        };
+        // (Thousands may be in it: not on the arena's time.)
+        let make = move || {
+            let text = match of {
+                None => Some(book.view().write()),
+                Some(n) => book.a_match(n).map(|m| m.write(false)),
+            };
+            let text = text.unwrap_or_default().into_bytes();
+            pieces(&text, |last, data| ToClient::Records { of, last, data })
+        };
+        let p = &mut self.players[i];
+        p.showing = std::thread::Builder::new().spawn(make).ok();
+    }
+
+    /// The records he asked for are ready.
+    fn records_ready(&mut self, i: usize) {
+        let p = &mut self.players[i];
+        if p.showing.as_ref().is_some_and(|t| t.is_finished()) {
+            let all = p.showing.take().and_then(|t| t.join().ok());
+            for m in all.into_iter().flatten() {
+                p.link.send(true, m);
+            }
         }
     }
 
@@ -1653,6 +1678,7 @@ impl Room {
             wants_whole: false,
             whole: None,
             reading: None,
+            showing: None,
             remembers: None,
             wants_stats: Vec::new(),
             cleared: now.wrapping_sub(100),
@@ -1839,7 +1865,11 @@ impl Room {
                 });
             }
             ToServer::SyncAsk(asked) => {
-                let a = ToClient::SyncAnswer { asked, server: now };
+                let a = ToClient::SyncAnswer {
+                    asked,
+                    // (Between two ticks it is still the one before.)
+                    server: now.wrapping_sub(u32::from(self.early)),
+                };
                 p.link.send(false, a.encode());
             }
             ToServer::Position(at) => {

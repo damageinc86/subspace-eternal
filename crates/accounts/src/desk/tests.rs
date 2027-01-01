@@ -364,6 +364,158 @@ fn the_password_alone_takes_nobodys_pilot() {
     assert!(is(&w.zone(), &back) && !is(&w.zone(), &thief));
 }
 
+/// The thief goes back to before the code, signs another end with the old password, and
+/// hands that to the database as a game hands over stories.
+#[test]
+fn an_old_password_undoes_no_recovery() {
+    let w = World::database("fork");
+    let d = w.dave_with_mail();
+    let old = d.story().clone();
+    w.mail("Dave", "dave@mail.com");
+    let who = ("Dave", &w.code(2)[..], "nine green parrots");
+    let back = recover(&w.pc("new"), &mut w.talk(), who, false, "").unwrap();
+    let master = Key::from_seed(&open_master(&d));
+    // (As often as it takes: of two ends one goes before.)
+    for i in 0..12u8 {
+        let new = Key::from_seed(&[i + 1; 32]);
+        let deed = Deed::Renew {
+            master: new.id(),
+            keep: old.face().devices.clone(),
+        };
+        let keys = [&master, &new];
+        let s = Step::new(&d.book, d.id, old.face().last, deed, &keys, Some(&d.key));
+        let mut theirs = old.clone();
+        theirs.add(&s, unix()).unwrap();
+        let mut t = w.talk();
+        t.give(d.id, &Parcel::only(theirs.told()));
+        t.ask(&Say::Which).unwrap();
+        // Nor by linked directories, of which each takes the other's end.
+        let mut there = back.story().clone();
+        assert_eq!(there.take(theirs.steps(), None, unix()).news, 0);
+        // His own game isn't talked out of it either.
+        let mut his = back.story().clone();
+        assert_eq!(his.extend(theirs.steps(), unix()).news, 0);
+    }
+    assert!(is(&w.zone(), &back) && !is(&w.zone(), &d));
+    enter(
+        &w.pc("x"),
+        &mut w.talk(),
+        ("Dave", "nine green parrots"),
+        "",
+    )
+    .unwrap();
+    // A zone that was given such an end takes the database's again.
+    let mut z = People::new();
+    let mut theirs = old.clone();
+    let deed = Deed::Renew {
+        master: master.id(),
+        keep: old.face().devices.clone(),
+    };
+    let s = Step::new(
+        &d.book,
+        d.id,
+        old.face().last,
+        deed,
+        &[&master, &master],
+        Some(&d.key),
+    );
+    theirs.add(&s, unix()).unwrap();
+    z.take(&Parcel::only(theirs.told()), Word::None, unix())
+        .unwrap();
+    let real = Parcel::only(back.story().told());
+    let c = z.take(&real, Word::Sure, unix()).unwrap();
+    assert!(c.news && !c.took.lost.is_empty() && is(&z, &back) && !is(&z, &d));
+}
+
+/// An address is linked with a code, and only so.
+#[test]
+fn nobody_links_an_address_without_its_code() {
+    let w = World::database("vouch");
+    let d = w.dave();
+    let master = Key::from_seed(&open_master(&d));
+    let mut t = w.talk();
+    for to in [t.key, [9; 32]] {
+        let deed = Deed::Vouch(vec![to]);
+        let last = d.story().face().last;
+        let s = Step::new(&d.book, d.id, last, deed, &[&master], Some(&d.key));
+        let say = Say::Do {
+            id: d.id,
+            steps: vec![s.clone()],
+            sealed: None,
+            work: 0,
+            label: String::new(),
+        };
+        assert_eq!(t.ask(&say).err(), Some(NEEDS_CODE.into()));
+        let mut theirs = d.story().clone();
+        theirs.add(&s, unix()).unwrap();
+        t.give(d.id, &Parcel::only(theirs.told()));
+    }
+    let there = t.story(&d.id).unwrap().unwrap();
+    assert_eq!(there.told.steps.len(), 1);
+}
+
+/// While the owner types his two codes, a thief asks for his own address under
+/// another's name: the codes are for one address.
+#[test]
+fn codes_are_for_one_address() {
+    let w = World::database("swap-link");
+    let _d = w.dave_with_mail();
+    let mut lap = enter(&w.pc("lap"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
+    let thief = enter(&w.pc("evil"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
+    lap.link(&mut w.talk(), PASSWORD, ("new@mail.com", "dave@mail.com"))
+        .unwrap();
+    let (new, old) = (w.code(2), w.code(3));
+    let mut t = w.talk();
+    let c = t.connection().unwrap();
+    let mark = crate::lock::mark(&thief.id, "evil@mail.com").unwrap();
+    let master = Key::from_seed(&open_master(&thief));
+    let s = Say::Email {
+        device: thief.key.id(),
+        proof: crate::say::prove_computer(&thief.key, &c),
+        sig: master.sign_words(&email_words(&c, &thief.id, &mark)),
+        mark,
+        email: "someone@mail.com".into(),
+        old: "dave@mail.com".into(),
+        step: None,
+    };
+    t.ask(&s).unwrap();
+    // (Until it was looked at.)
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    lap.linked(&mut w.talk(), (&new, &old)).unwrap();
+    let n = w.letters.lock().unwrap().len();
+    w.mail("Dave", "evil@mail.com");
+    w.mail("Dave", "new@mail.com");
+    w.code(n + 1);
+    assert_eq!(w.letters.lock().unwrap()[n].0, "new@mail.com");
+}
+
+/// Somebody who knows the address asks again and again.
+#[test]
+fn a_stranger_spoils_no_code() {
+    let w = World::database("spoil");
+    w.dave_with_mail();
+    w.mail("Dave", "dave@mail.com");
+    let code = w.code(2);
+    for n in 3..8 {
+        w.mail("Dave", "dave@mail.com");
+        assert_eq!(w.code(n), code);
+    }
+    let mut all = 6;
+    let why = loop {
+        match pilot::mail(&mut w.talk(), "Dave", "dave@mail.com") {
+            Ok(()) => all += 1,
+            Err(e) => break e,
+        }
+    };
+    assert!(
+        why.contains("Try again tomorrow") && all == MAILS_HE_ASKED,
+        "{all} {why}"
+    );
+    let who = ("Dave", &code[..], "nine green parrots");
+    w.recover("new", who, "").unwrap();
+    assert!(w.recover("new2", who, "").is_err(), "a code is good once");
+}
+
 /// The owner himself: with both codes, or on the computer he has longest.
 #[test]
 fn another_address() {

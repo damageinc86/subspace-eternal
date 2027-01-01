@@ -266,6 +266,8 @@ pub enum Word {
     /// His word counts for pilots we never heard of, and for what happened
     /// between these two moments, when we were switched off.
     Good { from: u64, to: u64 },
+    /// It is the pilot database: what it says is how it is.
+    Sure,
 }
 
 /// What came of a parcel.
@@ -293,6 +295,9 @@ pub struct People {
     file: Option<Growing>,
     /// It couldn't be written: nothing is taken any more.
     pub broken: Option<String>,
+    /// This is the pilot database itself: nothing that is here gives way to another
+    /// end of a story.
+    pub firm: bool,
     /// Directories whose word on time played goes before strangers', and how
     /// far. (Of so many only the time of [`MOST_PLAYED`] is kept.)
     pub near: HashMap<Id, u8>,
@@ -378,6 +383,7 @@ impl People {
             squads: Default::default(),
             file: None,
             broken: None,
+            firm: false,
             near: HashMap::new(),
             home: None,
             first: HashMap::new(),
@@ -981,8 +987,19 @@ impl People {
                     _ => None,
                 };
                 let was = s.steps().len();
-                let took = s.take(&t.steps, seen.as_deref(), now);
-                if took.news > 0 {
+                let took = match word {
+                    Word::Sure => s.replace(&t.steps, t.seen.as_deref(), now),
+                    _ if self.firm => {
+                        // (He links an address with a code, and only so.)
+                        let links = |s: &Step| matches!(s.signed.deed, Deed::Vouch(_));
+                        if !home && t.steps.iter().skip(was).any(links) {
+                            return Err(crate::story::NEEDS_CODE.into());
+                        }
+                        s.extend(&t.steps, now)
+                    }
+                    _ => s.take(&t.steps, seen.as_deref(), now),
+                };
+                if took.news > 0 || !took.lost.is_empty() {
                     let from = was - took.lost.len();
                     if from < was {
                         record(&mut out, W(vec![CUT]).raw(&id).u32(from as u32));

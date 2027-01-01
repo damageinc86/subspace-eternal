@@ -11,10 +11,10 @@ use crate::records::{
 use net::msg::{Offer, Score};
 use net::player::{Id, Key, Note, Proof};
 use net::veil::{self, Lock};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const FIRST_LINE: &str = "subspace-eternal scores 4";
 /// Version 3 and before held the totals themselves; now they are added up
@@ -64,7 +64,9 @@ struct Inner {
     season: u32,
     /// Arenas only join; one that left the zone may come back.
     arenas: Vec<Arena>,
-    people: BTreeMap<Id, Person>,
+    /// (Shared, so that a copy of all costs next to nothing: whoever shows or saves
+    /// them works on that, and no arena waits.)
+    people: BTreeMap<Id, Arc<Person>>,
     /// Number of the last match.
     matches: u32,
 }
@@ -120,6 +122,8 @@ struct Shelf {
     failed: bool,
     /// The beacon signs with this how far the chain goes.
     key: Option<Key>,
+    /// People's labels in this chain, as far as they were needed.
+    labels: HashMap<Id, Id>,
 }
 
 /// Entries kept in memory for those present.
@@ -151,6 +155,7 @@ impl Shelf {
             recent: VecDeque::new(),
             failed: false,
             key: None,
+            labels: HashMap::new(),
         };
         s.add(first);
         s
@@ -170,6 +175,23 @@ impl Shelf {
                 ..Default::default()
             });
         }
+    }
+
+    /// The labels of all these are at hand now ([`Shelf::number`]).
+    fn learn<'a>(&mut self, who: impl Iterator<Item = &'a Id>) {
+        let id = self.chain.id;
+        for k in who {
+            if !self.labels.contains_key(k) {
+                self.labels.insert(*k, label(&id, k));
+            }
+        }
+    }
+
+    /// His number in the chain.
+    fn number(&self, k: &Id) -> Option<u32> {
+        let l = self.labels.get(k).copied();
+        let l = l.unwrap_or_else(|| label(&self.chain.id, k));
+        self.chain.number_of(&l)
     }
 
     /// One more entry, written down at once: a player who was told of it
@@ -352,7 +374,7 @@ impl Inner {
         let mut t = format!("{FIRST_LINE}\nzone\t{}\n", plain(&self.zone));
         t += &format!("season\t{}\nmatches\t{}\n", self.season, self.matches);
         // (For lists of zones, without adding up the chains.)
-        let some = |f: fn(&&Person) -> bool| self.people.values().filter(f).count();
+        let some = |f: fn(&&Arc<Person>) -> bool| self.people.values().filter(f).count();
         t += &format!(
             "count\t{}\t{}\n",
             some(|p| !p.scores.is_empty()),
@@ -385,7 +407,7 @@ impl Inner {
                 ["season", n] => b.season = n.parse().ok()?,
                 ["matches", n] => b.matches = n.parse().ok()?,
                 ["stats" | "beat", ..] => {
-                    let p = b.people.get_mut(&last?)?;
+                    let p = b.him(&last?)?;
                     if read_record(&f, &mut p.season, &mut p.all, id)? >= b.arenas.len() {
                         return None;
                     }
@@ -395,7 +417,7 @@ impl Inner {
                     if arena >= b.arenas.len() {
                         return None;
                     }
-                    let p = b.people.get_mut(&last?)?;
+                    let p = b.him(&last?)?;
                     p.reset.insert(arena, Stats::read(stats)?);
                 }
                 ["arena", number, name] => b.arenas.push(Arena {
@@ -409,7 +431,7 @@ impl Inner {
                         seen: seen.parse().ok()?,
                         ..Default::default()
                     };
-                    b.people.insert(key, p);
+                    b.people.insert(key, Arc::new(p));
                     last = Some(key);
                 }
                 ["score", arena, points, kill_points, wins, losses] => {
@@ -423,11 +445,11 @@ impl Inner {
                         wins: wins.parse().ok()?,
                         losses: losses.parse().ok()?,
                     };
-                    b.people.get_mut(&last?)?.scores.insert(arena, s);
+                    b.him(&last?)?.scores.insert(arena, s);
                 }
                 ["end"] => {
                     if [FIRST_LINE_2, FIRST_LINE_1].contains(&first) {
-                        b.people.values_mut().for_each(Person::catch_up);
+                        b.everybody().for_each(Person::catch_up);
                     }
                     return Some(b);
                 }
@@ -483,7 +505,7 @@ impl Inner {
     /// What the arena's chain adds up to is what counts, whatever else the
     /// book says.
     fn take(&mut self, place: usize, c: &Chain) {
-        for p in self.people.values_mut() {
+        for p in self.everybody() {
             p.scores.remove(&place);
             p.season.remove(&place);
             p.all.remove(&place);
@@ -503,7 +525,7 @@ impl Inner {
                 .collect(),
         };
         for (s, who) in c.souls.iter().zip(&ids) {
-            let p = self.people.entry(*who).or_default();
+            let p = self.him_or_new(who);
             if p.name.is_empty() || s.seen > p.seen {
                 p.name.clone_from(&s.name);
             }
@@ -530,14 +552,15 @@ impl Inner {
         let Some(old) = self.people.remove(lost) else {
             return;
         };
-        for p in self.people.values_mut() {
+        for p in self.everybody() {
             for r in p.season.values_mut().chain(p.all.values_mut()) {
                 if let Some(n) = r.beaten.remove(lost) {
                     r.beaten.insert(*who, n);
                 }
             }
         }
-        let p = self.people.entry(*who).or_default();
+        let old = Arc::unwrap_or_clone(old);
+        let p = self.him_or_new(who);
         p.seen = p.seen.max(old.seen);
         // (Each arena has a label of its own: nothing is there twice.)
         p.scores.extend(old.scores);
@@ -563,6 +586,18 @@ impl Inner {
         out
     }
 
+    fn him(&mut self, who: &Id) -> Option<&mut Person> {
+        self.people.get_mut(who).map(Arc::make_mut)
+    }
+
+    fn him_or_new(&mut self, who: &Id) -> &mut Person {
+        Arc::make_mut(self.people.entry(*who).or_default())
+    }
+
+    fn everybody(&mut self) -> impl Iterator<Item = &mut Person> {
+        self.people.values_mut().map(Arc::make_mut)
+    }
+
     fn view(&self, matches: &[Head], sure: &Sure) -> View {
         let name = |k: &Id| (self.people.get(k)).map_or("somebody".into(), |p| p.name.clone());
         let named = |all: &BTreeMap<usize, Record<Id>>| {
@@ -579,7 +614,7 @@ impl Inner {
                 })
                 .collect()
         };
-        let mut people: Vec<(&Id, &Person)> = (self.people.iter())
+        let mut people: Vec<(&Id, &Arc<Person>)> = (self.people.iter())
             .filter(|p| !p.1.all.is_empty())
             .collect();
         people.sort_by_key(|(_, p)| (std::cmp::Reverse(p.seen), &p.name));
@@ -853,6 +888,7 @@ impl Book {
                 chain,
                 path: at,
                 recent: VecDeque::new(),
+                labels: HashMap::new(),
                 unsaved: String::new(),
                 file: None,
                 failed: false,
@@ -1042,7 +1078,8 @@ impl Book {
                         || p.all.contains_key(&place)
                         || p.reset.contains_key(&place)
                 };
-                let old: Vec<(&Id, &Person)> = b.people.iter().filter(|p| known(p.1)).collect();
+                let old: Vec<(&Id, &Arc<Person>)> =
+                    b.people.iter().filter(|p| known(p.1)).collect();
                 let numbers: BTreeMap<&Id, u32> = old.iter().map(|p| p.0).zip(0..).collect();
                 let of = |r: Option<&Record<Id>>| -> Record<u32> {
                     r.map_or_else(Default::default, |r| Record {
@@ -1140,15 +1177,17 @@ impl Book {
         let Some(Some(s)) = chains.get_mut(place) else {
             return false;
         };
+        let b = self.with(|(b, _)| b.clone());
+        s.learn(b.people.keys());
         let c = &s.chain;
-        self.with(|(b, _)| {
+        {
             b.season == c.season
                 && b.people.iter().any(|(k, p)| {
                     let score = p.scores.get(&place).copied().unwrap_or_default();
-                    let n = c.number_of(&label(&c.id, k));
+                    let n = s.number(k);
                     n.is_some_and(|n| c.souls[n as usize].score.unwrap_or_default() != score)
                 })
-        })
+        }
     }
 
     /// A page for the arena's chain ([`Book::add`] has counted what is in
@@ -1156,8 +1195,9 @@ impl Book {
     pub fn page(&self, place: usize, p: PageIn) -> Option<(u32, Hash)> {
         let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
         let s = chains.get_mut(place)?.as_mut()?;
+        self.with(|(b, _)| s.learn(b.people.keys()));
         let c = &s.chain;
-        let number = |k: &Id| c.number_of(&label(&c.id, k));
+        let number = |k: &Id| s.number(k);
         let mut page = Page {
             time: now(),
             seconds: p.seconds,
@@ -1438,7 +1478,7 @@ impl Book {
             if season != b.season || arena >= b.arenas.len() {
                 return;
             }
-            let p = b.people.entry(*who).or_default();
+            let p = b.him_or_new(who);
             if p.name == name && p.scores.get(&arena).copied().unwrap_or_default() == score {
                 return;
             }
@@ -1461,7 +1501,7 @@ impl Book {
                 return;
             }
             let now_season = season == b.season;
-            let p = b.people.entry(*who).or_default();
+            let p = b.him_or_new(who);
             p.name = name.to_owned();
             p.seen = now();
             p.all.entry(arena).or_default().merge(new);
@@ -1537,7 +1577,7 @@ impl Book {
     /// stay, those only the host resets.
     pub fn reset_own(&self, who: &Id, arena: usize) {
         self.with(|(b, changed)| {
-            if let Some(p) = b.people.get_mut(who) {
+            if let Some(p) = b.him(who) {
                 *changed |= p.reset.remove(&arena).is_some();
                 p.scores.remove(&arena);
             }
@@ -1553,15 +1593,17 @@ impl Book {
     }
 
     pub fn view(&self) -> View {
-        self.view_of(&self.chains.lock().unwrap_or_else(|e| e.into_inner()))
+        let (heads, sure, b) = self.look_at(&self.chains.lock().unwrap_or_else(|e| e.into_inner()));
+        b.view(&heads, &sure)
     }
 
-    fn view_of(&self, all: &[Option<Shelf>]) -> View {
+    /// What is needed to show them, of one moment. (The rest of the work is done
+    /// without holding anybody up.)
+    fn look_at(&self, all: &[Option<Shelf>]) -> (Vec<Head>, Sure, Inner) {
         let heads = heads(&self.old, all.iter().flatten().map(|s| &s.chain));
-        self.with(|(b, _)| {
-            let sure = b.sure(all.iter().map(|s| s.as_ref().map(|s| &s.chain)));
-            b.view(&heads, &sure)
-        })
+        let b = self.with(|(b, _)| b.clone());
+        let sure = b.sure(all.iter().map(|s| s.as_ref().map(|s| &s.chain)));
+        (heads, sure, b)
     }
 
     /// The records as they are shown and, of the same moment, the arena's
@@ -1572,7 +1614,9 @@ impl Book {
         s.save().ok()?;
         let len = std::fs::metadata(&s.path).ok()?.len();
         let path = s.path.clone();
-        Some((self.view_of(&all), path, len))
+        let (heads, sure, b) = self.look_at(&all);
+        drop(all);
+        Some((b.view(&heads, &sure), path, len))
     }
 
     pub fn a_match(&self, number: u32) -> Option<Match> {
@@ -1618,7 +1662,7 @@ impl Book {
         let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
         let season = self.with(|(b, changed)| {
             b.season = b.season.wrapping_add(1);
-            for p in b.people.values_mut() {
+            for p in b.everybody() {
                 p.scores.clear();
                 p.season.clear();
                 p.reset.clear();
@@ -1641,8 +1685,10 @@ impl Book {
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         self.save_chains()
             .map_err(|e| format!("the zone's records can't be saved ({e})"))?;
-        let text = self.with(|(b, changed)| std::mem::take(changed).then(|| b.write()));
-        let Some(text) = text else { return Ok(()) };
+        let b = self.with(|(b, changed)| std::mem::take(changed).then(|| b.clone()));
+        let Some(text) = b.map(|b| b.write()) else {
+            return Ok(());
+        };
         let r = veil::write(&self.path, Lock::default(), text.as_bytes());
         r.map_err(|e| {
             self.with(|(_, changed)| *changed = true);
@@ -2403,5 +2449,32 @@ mod tests {
         let found = check(&p);
         assert!(!found[0].1.as_ref().unwrap().flaws.is_empty());
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// A zone that knows thousands: an arena waits for each of these.
+    #[test]
+    #[ignore = "a measurement"]
+    fn thousands_are_no_trouble() {
+        let p = at("thousands");
+        let b = Book::open(&p, "Z").unwrap().0;
+        let places = b.places(&arenas(&[("0", "a")]));
+        let id = |i: u32| {
+            let mut k = [3; 32];
+            k[..4].copy_from_slice(&i.to_be_bytes());
+            k
+        };
+        for i in 0..3000 {
+            let name = format!("P{i}");
+            b.person(places[0], &id(i), &name, None);
+            b.put(0, &id(i), &name, places[0], score(7));
+        }
+        for what in ["first", "again", "again"] {
+            let t = std::time::Instant::now();
+            let waits = b.scores_wait(places[0]);
+            let a = t.elapsed();
+            b.page(places[0], PageIn::default());
+            let c = t.elapsed();
+            println!("{what}: scores_wait {a:?} ({waits}), page {:?}", c - a);
+        }
     }
 }

@@ -25,6 +25,7 @@ pub const MOST_STEPS: usize = 2000;
 const MOST_NAMES: usize = 10;
 
 const REFUSED: &str = "The signatures of that change aren't right.";
+const FIRST: &str = "Another change was here first.";
 const MEANWHILE: &str = "Something changed meanwhile. Try again.";
 const COMPUTER: &str = "That computer belonged to this pilot before: he needs a new key.";
 /// The pilot database has to sign that too, and only does for a code it sent.
@@ -136,7 +137,8 @@ pub struct Face {
 /// one. It depends on nothing but them and what was before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
-    /// 2 the password or a code by email, 1 neither.
+    /// 3 a code by email (who has an old password must not undo it), 2 the
+    /// password, 1 neither.
     standing: u8,
     /// The computer that is on his list longest.
     place: Reverse<usize>,
@@ -312,6 +314,7 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
             let mut keys = vec![*device, *master];
             keys.extend(&f.vouch);
             by(&keys)?;
+            standing = 3;
             f.master = *master;
             f.devices.retain(|d| keep.contains(d) || d == device);
             if !f.devices.contains(device) {
@@ -541,6 +544,55 @@ impl Story {
         }
     }
 
+    /// Only what goes on from the end we have: nothing that is here gives way. So a
+    /// pilot database takes stories from anybody.
+    pub fn extend(&mut self, theirs: &[Step], now: u64) -> Took {
+        let same = |(a, b): &(&Step, &Step)| a == b;
+        let k = self.steps.iter().zip(theirs).take_while(same).count();
+        if k == self.steps.len() {
+            return self.go_on(&theirs[k..], None, now);
+        }
+        let why = match k {
+            0 => THAT_NUMBER,
+            _ if k == theirs.len() => return Took::default(),
+            _ => FIRST,
+        };
+        Took {
+            why: Some(why.into()),
+            ..Took::default()
+        }
+    }
+
+    /// The pilot database's word: whatever else we had gives way.
+    pub fn replace(&mut self, theirs: &[Step], told: Option<&[u64]>, now: u64) -> Took {
+        let same = |(a, b): &(&Step, &Step)| a == b;
+        let k = self.steps.iter().zip(theirs).take_while(same).count();
+        let no = |why: &str| Took {
+            why: Some(why.into()),
+            ..Took::default()
+        };
+        if k == 0 {
+            return no(THAT_NUMBER);
+        }
+        let Some(face) = self.at(k) else {
+            return no(REFUSED);
+        };
+        let mut s = Story {
+            steps: self.steps[..k].to_vec(),
+            seen: self.seen[..k].to_vec(),
+            face,
+            ..self.clone()
+        };
+        let t = s.go_on(&theirs[k..], told.and_then(|t| t.get(k..)), now);
+        if t.why.is_some() {
+            return t;
+        }
+        let lost = self.steps[k..].to_vec();
+        s.lost_names |= self.face.name != s.face.name || self.face.before != s.face.before;
+        *self = s;
+        Took { lost, ..t }
+    }
+
     /// The same pilot's story from elsewhere, into ours. In which order
     /// stories come makes no difference to the end.
     pub fn take(&mut self, theirs: &[Step], told: Option<&[u64]>, now: u64) -> Took {
@@ -588,7 +640,7 @@ impl Story {
         // end again.)
         let (yes, not) = (s.unites(k, &self.face), self.unites(k, &s.face));
         if not && !yes || !yes && (firm || new < ours) {
-            return no("Another change was here first.");
+            return no(FIRST);
         }
         let lost = self.steps[k..].to_vec();
         s.lost_names |= self.face.before.len() > s.face.before.len()

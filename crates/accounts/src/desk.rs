@@ -12,8 +12,8 @@ use crate::mail::clean_address;
 use crate::people::{Parcel, People, Played, Sealed, Word};
 use crate::results::{Exchange, Results, Told as Record};
 use crate::say::{
-    email_words, lodge_words, prove_directory, proven_computer, speaks, Computer, Named, Say, Tell,
-    PAGE, SPEAKS,
+    email_words, lodge_words, prove_directory, proven_computer, speaks, Computer, Mark, Named, Say,
+    Tell, PAGE, SPEAKS,
 };
 use crate::story::{not_numbered, Face, Step, Told};
 use crate::swap::{Kind, Mate};
@@ -59,7 +59,11 @@ const NEW: u32 = 3;
 const NEW_IN_ALL: u32 = 500;
 /// Emails a day: asked for by one home, to one pilot, and in all.
 const MAILS_ASKED: u32 = 20;
-const MAILS_TO_ONE: u32 = 10;
+const MAILS_TO_ONE: u32 = 30;
+/// For one pilot from one home.
+const MAILS_HE_ASKED: u32 = 10;
+/// So long after the mail server failed everybody is told.
+const MAIL_TROUBLE: u64 = 5 * MINUTE;
 const MAILS: u32 = 300;
 const CODE_LASTS: u64 = 10 * MINUTE;
 /// Wrong codes: from one home, and from all (of a hundred million codes).
@@ -191,6 +195,7 @@ struct Code {
 }
 
 /// An address he wants to link, until its code came.
+#[derive(Clone)]
 struct Linking {
     mark: [u8; 32],
     step: Option<Step>,
@@ -208,12 +213,19 @@ enum Job {
         address: String,
         digits: String,
         what: What,
+        link: Option<Box<Linking>>,
+        /// The last step of his story when it was asked for.
+        last: crate::book::Hash,
     },
 }
 
 enum Did {
     /// The code is out, or why not.
-    Sent((Id, What), String, Result<(), String>),
+    Sent(
+        (Id, What),
+        (String, Option<Box<Linking>>, crate::book::Hash),
+        Result<(), String>,
+    ),
     NotHis,
     /// The work for the name of a pilot from before.
     Worked(Id, u64),
@@ -252,11 +264,13 @@ fn work(jobs: &Receiver<Job>, done: &Sender<Did>, mut post: Post) {
                 address,
                 digits,
                 what,
+                link,
+                last,
             } => {
                 if mark(&pilot, &address).is_ok_and(|x| x == m) {
                     let text = letter(&name, &digits, what);
                     let r = post(&address, "Your Subspace Eternal code", &text);
-                    Did::Sent((pilot, what), digits, r)
+                    Did::Sent((pilot, what), (digits, link, last), r)
                 } else {
                     Did::NotHis
                 }
@@ -345,8 +359,9 @@ pub struct Desk {
     tally: Tally,
     /// Homes that proved this pilot's password.
     right: HashSet<(Id, IpAddr)>,
-    codes: HashMap<(Id, What), Code>,
-    linking: HashMap<Id, Linking>,
+    /// By pilot, purpose, and the address that is linked with it (zeros: none).
+    codes: HashMap<(Id, What, Mark), Code>,
+    linking: HashMap<(Id, Mark), Linking>,
     jobs: Sender<Job>,
     done: Receiver<Did>,
     /// It has an account to send codes from.
@@ -355,6 +370,8 @@ pub struct Desk {
     pub relay: bool,
     shown: Shown,
     mail_day: u64,
+    /// When the mail server failed last.
+    mail_fails: u64,
     naming: Vec<Naming>,
     links: links::Links,
     watch: watch::Watch,
@@ -475,6 +492,7 @@ impl Desk {
                 ..Shown::default()
             },
             mail_day: 0,
+            mail_fails: 0,
             naming: Vec::new(),
             news: Vec::new(),
             late: Vec::new(),
@@ -755,18 +773,35 @@ impl Desk {
 
     fn did(&mut self, d: Did, now: u64) {
         match d {
-            Did::Sent(pilot, digits, Ok(())) => {
+            Did::Sent((id, what), (digits, link, last), Ok(())) => {
+                let of = (id, what, link.as_ref().map_or([0; 32], |l| l.mark));
                 self.shown.mail_trouble = None;
                 self.shown.mails += 1;
                 self.log.push("a recovery code was sent by email".into());
+                // (The same one again: the tries go on counting.)
+                let old = self.codes.get(&of).filter(|c| c.digits == digits);
                 let c = Code {
+                    tries: old.map_or(0, |c| c.tries),
                     digits,
                     made: now,
-                    tries: 0,
                 };
-                self.codes.insert(pilot, c);
+                // (He did something meanwhile, perhaps with this very code: it is over.)
+                let now_last = self.people.story(&id).map(|s| s.face().last);
+                if now_last != Some(last) {
+                    return;
+                }
+                self.codes.retain(|_, c| now < c.made + CODE_LASTS);
+                self.codes.insert(of, c);
+                let codes = &self.codes;
+                (self.linking).retain(|k, _| codes.contains_key(&(k.0, What::New, k.1)));
+                if let (Some(l), What::New) = (link, what) {
+                    self.linking.insert((id, l.mark), *l);
+                }
             }
             Did::Sent(_, _, Err(e)) => {
+                if e != crate::mail::REFUSED {
+                    self.mail_fails = now;
+                }
                 self.log.push("ERROR a recovery code wasn't sent".into());
                 self.shown.mail_trouble = Some(e);
             }
@@ -1168,7 +1203,17 @@ impl Desk {
                     });
                     return Ok(None);
                 }
+                let vouch = |s: &Step| matches!(s.signed.deed, Deed::Vouch(_));
+                if self.tickets.given() && steps.iter().any(vouch) {
+                    return Err(crate::story::NEEDS_CODE.into());
+                }
+                let new =
+                    |s: &Step| matches!(s.signed.deed, Deed::Renew { .. } | Deed::Reset { .. });
+                let new = steps.iter().any(new);
                 self.act(&id, steps, sealed, work, &label, now)?;
+                if new {
+                    self.codes.remove(&(id, What::Change, [0; 32]));
+                }
                 Tell::Done
             }
             Say::Email {
@@ -1209,8 +1254,9 @@ impl Desk {
                 {
                     return Err("Something changed meanwhile. Try again.".into());
                 }
-                self.code_fits(v.from, (id, What::Change), &code, now)?;
-                self.codes.remove(&(id, What::Change));
+                // (It is used up once the step is here: an answer may get lost.)
+                self.code_fits(v.from, (id, What::Change, [0; 32]), &code, now)?;
+                self.tally.forget(&format!("code|{}", v.from));
                 Tell::Vouched(step.vouch(&mark, &self.key))
             }
             // (Seen to before.)
@@ -1546,6 +1592,13 @@ impl Desk {
         if self.home_over("mail", from, DAY, MAILS_ASKED, now) || self.shown.mails >= MAILS {
             return Err("Too many emails were asked for today. Try again tomorrow.".into());
         }
+        if now < self.mail_fails + MAIL_TROUBLE {
+            return Err(
+                "The pilot database can't send emails at the moment: its owner has to see to that. \
+                 Try again in a few minutes."
+                    .into(),
+            );
+        }
         if self.tally.over("looks".into(), DAY, 10 * MAILS, now) {
             return Err("Too many emails were asked for today. Try again tomorrow.".into());
         }
@@ -1559,6 +1612,7 @@ impl Desk {
         (pilot, what): (Id, What),
         name: &str,
         (mark, address): ([u8; 32], String),
+        link: Option<Box<Linking>>,
         now: u64,
     ) -> Result<bool, String> {
         let to = format!("to|{}|{what:?}|{address}", hex(&pilot));
@@ -1567,19 +1621,33 @@ impl Desk {
         }
         let r = random()?;
         let n = u64::from_le_bytes(r[..8].try_into().expect("8 bytes")) % 100_000_000;
+        // (While one is good the same goes out again: whoever asks for another can't
+        // spoil the one he is typing.)
+        let of = link.as_ref().map_or([0; 32], |l| l.mark);
+        let good = |c: &&Code| now < c.made + CODE_LASTS;
+        let old = self.codes.get(&(pilot, what, of)).filter(good);
+        let digits = old.map_or(format!("{n:08}"), |c| c.digits.clone());
         let _ = self.jobs.send(Job::Check {
             pilot,
             name: name.to_owned(),
             mark,
             address,
-            digits: format!("{n:08}"),
+            digits,
             what,
+            link,
+            last: self.people.story(&pilot).ok_or(JUNK)?.face().last,
         });
         Ok(true)
     }
 
     fn mail(&mut self, from: IpAddr, id: &Id, email: &str, now: u64) -> Result<Tell, String> {
         let address = clean_address(email).ok_or(NO_ADDRESS)?;
+        // (Said whether the address fits or not.)
+        if self.home_over(&format!("mail|{}", hex(id)), from, DAY, MAILS_HE_ASKED, now) {
+            return Err(
+                "Too many codes were asked for this pilot today. Try again tomorrow.".into(),
+            );
+        }
         self.may_mail(from, now)?;
         let me = self.key.id();
         let f = self.people.view(id);
@@ -1590,7 +1658,7 @@ impl Desk {
         let Some(mark) = self.private(id)?.mark else {
             return Ok(Tell::Sent);
         };
-        self.send_code((*id, What::Change), &f.name, (mark, address), now)?;
+        self.send_code((*id, What::Change), &f.name, (mark, address), None, now)?;
         Ok(Tell::Sent)
     }
 
@@ -1612,6 +1680,9 @@ impl Desk {
             Some(s) => s.signed.deed == Deed::Vouch(vec![me]) && s.signed.after == him.last,
             None => him.vouch.contains(&me),
         };
+        if !him.vouch.is_empty() && !him.vouch.contains(&me) {
+            return Err("This pilot's email address is linked at another pilot database.".into());
+        }
         if !good {
             return Err("Something changed meanwhile. Try again.".into());
         }
@@ -1624,17 +1695,18 @@ impl Desk {
         self.may_mail(from, now)?;
         let new = (mark, address);
         let too_many = "Too many emails to that address today. Try again tomorrow.";
-        if !self.send_code((him.id, What::New), &him.name, new, now)? {
-            return Err(too_many.into());
-        }
-        let link = Linking {
+        let link = Box::new(Linking {
             mark,
             step,
             old: old.is_some(),
-        };
-        self.linking.insert(him.id, link);
+        });
+        // (In its place once that email is out: until then a request before it, with
+        // its codes, stands.)
+        if !self.send_code((him.id, What::New), &him.name, new, Some(link.clone()), now)? {
+            return Err(too_many.into());
+        }
         if let Some(o) = old {
-            self.send_code((him.id, What::Old), &him.name, o, now)?;
+            self.send_code((him.id, What::Old), &him.name, o, Some(link), now)?;
         }
         Ok(Tell::Sent)
     }
@@ -1646,29 +1718,42 @@ impl Desk {
         (code, old): (&str, &str),
         now: u64,
     ) -> Result<Tell, String> {
-        let l = self.linking.get(id).ok_or(WRONG_CODE)?;
-        let (mark, step, both) = (l.mark, l.step.clone(), l.old);
-        self.code_fits(from, (*id, What::New), code, now)?;
+        // (Several may be under way, one perhaps a thief's: the code says which.)
+        let typed: String = code.chars().filter(char::is_ascii_digit).collect();
+        let marks: Vec<Mark> = (self.linking.keys())
+            .filter(|k| k.0 == *id)
+            .map(|k| k.1)
+            .collect();
+        let is = |m: &&Mark| {
+            let c = self.codes.get(&(*id, What::New, **m));
+            c.is_some_and(|c| c.digits == typed)
+        };
+        let Some(mark) = marks.iter().find(is).or(marks.first()).copied() else {
+            return Err(WRONG_CODE.into());
+        };
+        let l = self.linking.get(&(*id, mark)).ok_or(WRONG_CODE)?;
+        let (step, both) = (l.step.clone(), l.old);
+        self.code_fits(from, (*id, What::New, mark), code, now)?;
         if both {
-            self.code_fits(from, (*id, What::Old), old, now)?;
+            self.code_fits(from, (*id, What::Old, mark), old, now)?;
         }
         if let Some(s) = step {
             self.act(id, vec![s], None, 0, "", now)?;
         }
         self.private(id)?.mark = Some(mark);
         self.save(id)?;
-        self.linking.remove(id);
-        for what in [What::New, What::Old, What::Change] {
-            self.codes.remove(&(*id, what));
-        }
+        self.linking.retain(|k, _| k.0 != *id);
+        self.codes.retain(|k, _| k.0 != *id);
+        self.tally.forget(&format!("code|{from}"));
         Ok(Tell::Done)
     }
 
-    /// The code that was sent for this.
+    /// The code that was sent for this. (Whoever had it right forgets the tries once
+    /// all went well.)
     fn code_fits(
         &mut self,
         from: IpAddr,
-        of: (Id, What),
+        of: (Id, What, Mark),
         typed: &str,
         now: u64,
     ) -> Result<(), String> {
@@ -1685,7 +1770,6 @@ impl Desk {
         if c.digits != typed {
             return Err(WRONG_CODE.into());
         }
-        self.tally.forget(&format!("code|{from}"));
         Ok(())
     }
 }

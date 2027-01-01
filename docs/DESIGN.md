@@ -3190,6 +3190,14 @@ power as can be managed.
 - **Several directories:** the zone says which database it means (its key), and the game asks all the player's directories at once, and the address where that database was last. One that is off, or has
   pilots of its own, keeps nobody out. A zone that asks for tickets never stops asking because of a directory without them.
 - **Clocks:** the zone counts on from what the database said, not by its own clock, and asks again every minute.
+- **A lost password (step 2, built 2027-01-01):** an email address is linked with a code; a code from it sets a new password at once (`Deed::Reset`, signed by the new password, the computer and the
+  database). No pilot codes, no 12 words, no waiting anywhere. Who only has the password can neither change the address (a code goes to the old one, too, except on the computer first in the list) nor take a
+  computer off that is longer in the list than his. In the database nothing that is there gives way to another end of a story, and a zone takes a story only if the ticket says it is that one.
+- **The sender of the emails is part of the database** (the `lettre` library): the database's owner enters a mail account, Gmail for example. A mail server of our own at home would end up in everybody's spam.
+- **No safety by linking a second database** (owner, 2027-01-01: fine): a backup for a catastrophe is a project of its own (step 3).
+- **Nothing holds up an arena** (owner, 2027-01-01: "absolutely cannot have any slight hitches"): who comes in is looked at by a thread of its own (`door::receive`), bans and the door's file are written
+  beside the game, the records are shown and saved from a copy, and what a game sends goes on to the others within about 1 ms instead of at the next tick, as in the original's servers. Measured with
+  `cargo test --release -p server a_big_fight -- --ignored --nocapture` (`MANY=120`). Anything new in a room's tick: no disk, no signatures, nothing that grows with all pilots ever known.
 - **Directories with pilots of their own** give no tickets and work as before, until step 4.
 - Decided on the way: email address optional, with his red warning; no address and a forgotten password means the pilot is lost. Names of unused pilots becoming free again: put off. Zone files stay scrambled;
   a live statistics website is a later project.

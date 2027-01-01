@@ -24,6 +24,9 @@ impl std::fmt::Debug for Sender {
     }
 }
 
+/// Nothing is wrong with the account.
+pub const REFUSED: &str = "The mail server doesn't take a message for that address.";
+
 pub const GMAIL: (&str, u16) = ("smtp.gmail.com", 465);
 
 /// An address as it is compared: `None` if it can't be one.
@@ -78,6 +81,9 @@ impl Sender {
         t.send(&m).map(|_| ()).map_err(|e| {
             if e.is_permanent() && e.to_string().contains("535") {
                 "The mail server doesn't take that address and password.".into()
+            } else if e.is_permanent() {
+                // (So one wrong address isn't taken for trouble.)
+                REFUSED.into()
             } else {
                 // (Some servers repeat the address: nobody is to read it.)
                 let t = e.to_string();

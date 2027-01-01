@@ -262,7 +262,7 @@ impl Roll {
     pub fn receive(&self, hello: &[u8], link: &dyn Link) {
         let Some(ToServer::Hello {
             protocol: PROTOCOL,
-            who: Who::Pass(b),
+            who,
             key,
             proof,
             ..
@@ -270,13 +270,25 @@ impl Roll {
         else {
             return;
         };
-        let (Some(c), Some(p)) = (link.connection(), Pass::decode(&b)) else {
+        let Some(c) = link.connection() else {
             return;
         };
-        if key == NOBODY || !proven(&key, &c, &proof) {
+        // (What was found out for the arena before counts no more.)
+        self.received
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&c);
+        let (name, pass) = match who {
+            Who::Guest(n) => (n, None),
+            Who::Pass(b) => match Pass::decode(&b) {
+                Some(p) => (p.name.clone(), Some(p)),
+                None => return,
+            },
+        };
+        if key != NOBODY && !proven(&key, &c, &proof) {
             return;
         }
-        let said = self.look(&key, &p.name, Some(&p), (c, link.life()));
+        let said = self.look(&key, &name, pass.as_ref(), (c, link.life()));
         if let Ok(Taken::Pilot { id, .. }) = &said {
             let since = self.known_since(id);
             let mut came = self.came.lock().unwrap_or_else(|e| e.into_inner());
@@ -321,12 +333,34 @@ impl Roll {
             return Ok(Taken::AsTyped(typed));
         }
         let told = pass.and_then(|p| p.told.clone());
+        // Why we don't take his word for who he is.
+        let mut unknown = None;
         let mut his = None;
         if let Some(told) = told {
             // (It proves itself: also a pilot our directory never heard of.)
             let p = Parcel::only(told);
             his = p.id();
-            let _ = i.people.take(&p, Word::None, now);
+            // Where tickets are asked for, only one says which story is the right
+            // one: an old password makes another end of it, too.
+            let word = match his.filter(|_| i.gate.asks()) {
+                Some(id) => {
+                    let ticket = pass.and_then(|p| p.ticket.as_deref());
+                    let t = i.gate.reads(ticket, (&id, key), i.there, Time::now());
+                    let last = p.told.steps.last().map(accounts::story::Step::link);
+                    match t {
+                        Ok(t) if Some(t.last) == last => Some(Word::Sure),
+                        Ok(_) => None,
+                        Err(why) => {
+                            unknown = Some(why);
+                            None
+                        }
+                    }
+                }
+                None => Some(Word::None),
+            };
+            if let Some(word) = word {
+                let _ = i.people.take(&p, word, now);
+            }
             i.now.pilots = i.people.len() as u32;
         }
         let p = &i.people;
@@ -372,6 +406,9 @@ impl Roll {
                     name,
                 })
             }
+            Some((_, false)) | None if unknown.is_some() => {
+                Err(unknown.unwrap_or_default().into())
+            }
             Some((id, false)) => {
                 let name = name(&id);
                 Err(format!(
@@ -396,14 +433,14 @@ impl Roll {
         }
     }
 
-    /// Since when this pilot is known here; 0: he isn't.
+    /// Since when this pilot is known here; 0: he isn't, or hasn't come in since the
+    /// zone began. (Asked by arenas: it waits for nothing.)
     pub fn since(&self, id: &Id) -> u64 {
         let came = self.came.lock().unwrap_or_else(|e| e.into_inner());
-        let known = came.get(id).copied();
-        drop(came);
-        known.unwrap_or_else(|| self.known_since(id))
+        came.get(id).copied().unwrap_or(0)
     }
 
+    /// The same of anybody the zone knows.
     fn known_since(&self, id: &Id) -> u64 {
         let i = self.inner();
         let s = i.people.story(id);
@@ -723,7 +760,7 @@ impl Clerk {
                 let early = !wanted && here.contains(&who) && now >= at + SOON;
                 new || early || !(*at..at + ALL).contains(&now)
             });
-            if !due || self.roll.since(&who) == 0 {
+            if !due || self.roll.known_since(&who) == 0 {
                 continue;
             }
             let Some(arena) = book.head(place).map(|h| h.0) else {
@@ -966,6 +1003,7 @@ impl Clerk {
                 }
                 self.learn_places(known);
                 let word = match own {
+                    true if gives => Word::Sure,
                     true => Word::Good {
                         from: self.roll.off.0,
                         to: self.roll.off.1,
@@ -1030,6 +1068,7 @@ mod tests {
 
     /// A database at the other end, whose clock says `now`.
     struct Base {
+        line: [u8; 32],
         key: net::player::Key,
         now: std::sync::Arc<Mutex<u64>>,
         out: VecDeque<Vec<u8>>,
@@ -1062,7 +1101,7 @@ mod tests {
         }
         fn close(&mut self, _: &str) {}
         fn connection(&self) -> Option<[u8; 32]> {
-            Some(LINE)
+            Some(self.line)
         }
         fn life(&self) -> Weak<()> {
             std::sync::Arc::downgrade(&self.life)
@@ -1082,6 +1121,7 @@ mod tests {
         c.directories = all.to_vec();
         let clock = std::sync::Arc::new(Mutex::new(1000));
         let mut base = Base {
+            line: LINE,
             key: net::player::Key::from_seed(&[3; 32]),
             now: clock.clone(),
             out: VecDeque::new(),
@@ -1111,6 +1151,7 @@ mod tests {
         roll.follow([1; 32]).unwrap();
         let me = net::player::Key::from_seed(&[4; 32]);
         let link = Base {
+            line: LINE,
             key: net::player::Key::from_seed(&[3; 32]),
             now: Default::default(),
             out: VecDeque::new(),
@@ -1131,20 +1172,121 @@ mod tests {
             proof: me.prove(&LINE),
         };
         roll.receive(&hello.encode(), &link);
+        // And one without a pilot, as most who come for the first time.
+        let guest = Base {
+            line: [6; 32],
+            key: net::player::Key::from_seed(&[3; 32]),
+            now: Default::default(),
+            out: VecDeque::new(),
+            life: Default::default(),
+        };
+        let hello = ToServer::Hello {
+            protocol: PROTOCOL,
+            version: "x".into(),
+            arena: 0,
+            who: Who::Guest("Zoe".into()),
+            ship: 0,
+            host_secret: 0,
+            key: NOBODY,
+            proof: [0; 64],
+        };
+        roll.receive(&hello.encode(), &guest);
+        let zoe = || roll.take(&NOBODY, "Zoe", None, ([6; 32], guest.life()));
         let came = || roll.take(&me.id(), "Dave", Some(&pass), (LINE, link.life()));
         let held = roll.inner();
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
             s.spawn(|| {
-                let _ = tell.send((came(), roll.squads(&[me.id()])));
+                let since = roll.since(&[8; 32]);
+                let _ = tell.send((came(), zoe(), since, roll.squads(&[me.id()])));
             });
             let r = told.recv_timeout(std::time::Duration::from_secs(5));
             drop(held);
-            assert_eq!(r, Ok((Ok(Taken::Guest("^Dave".into())), None)));
+            let guest = |n: &str| Ok(Taken::Guest(n.into()));
+            assert_eq!(r, Ok((guest("^Dave"), guest("^Zoe"), 0, None)));
         });
         assert_eq!(roll.squads(&[me.id()]), Some(vec![String::new()]));
         // Another key at that connection isn't him.
         let r = roll.take(&[9; 32], "Eve", None, (LINE, link.life()));
         assert_eq!(r, Ok(Taken::Guest("^Eve".into())));
+    }
+
+    /// Somebody with an old password shows a story of his own making: the zone's copy
+    /// stays as the pilot database's tickets say.
+    #[test]
+    fn a_story_counts_only_with_a_ticket() {
+        use accounts::book::Deed;
+        use accounts::lock::work;
+        use accounts::story::{Step, Story};
+        use accounts::ticket::{public_of, Ticket};
+        accounts::lock::light_work();
+        let dir = std::env::temp_dir().join(format!("sse-roll-fork-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let roll = Roll::open(&dir, true).0;
+        let (mark, seed, db, zone) = ([1; 32], [7; 32], [2; 32], [3; 32]);
+        roll.follow(mark).unwrap();
+        roll.inner().gate.zone = zone;
+        roll.meet(true, &db, Some(&public_of(&seed)), unix())
+            .unwrap();
+        roll.inner().there = true;
+        let key = |n| net::player::Key::from_seed(&[n; 32]);
+        let (pc, master, new, evil) = (key(10), key(11), key(12), key(13));
+        let begin = Deed::Register {
+            name: "Dave".into(),
+            master: master.id(),
+        };
+        let begin = Step::new(&mark, pc.id(), [0; 32], begin, &[&master, &pc], None);
+        let n = work(&accounts::desk::effort_for(&mark, &pc.id(), "Dave"));
+        let old = Story::new(mark, n, &[begin], None, unix()).unwrap().0;
+        let renew = |to: &net::player::Key| {
+            let deed = Deed::Renew {
+                master: to.id(),
+                keep: vec![pc.id()],
+            };
+            let last = old.face().last;
+            let s = Step::new(&mark, pc.id(), last, deed, &[&master, to], Some(&pc));
+            let mut story = old.clone();
+            story.add(&s, unix()).unwrap();
+            story
+        };
+        let (real, his) = (renew(&new), renew(&evil));
+        let mut number = 0;
+        let mut comes = |s: &Story, ticket: bool, line: u8| {
+            number += 1;
+            let now = unix();
+            let t = Ticket {
+                database: db,
+                pilot: pc.id(),
+                zone,
+                device: pc.id(),
+                from: now,
+                until: now + 300,
+                number: [number; 16],
+                name: "Dave".into(),
+                squad: String::new(),
+                last: real.face().last,
+            };
+            let pass = Pass {
+                name: "Dave".into(),
+                told: Some(s.told()),
+                ticket: ticket.then(|| t.sign(&seed).unwrap()),
+            };
+            let life = std::sync::Weak::new();
+            roll.take(&pc.id(), "Dave", Some(&pass), ([line; 32], life))
+        };
+        let knows = || {
+            let i = roll.inner();
+            i.people.story(&pc.id()).map(|s| s.face().last)
+        };
+        assert!(comes(&his, false, 1).is_err());
+        assert_eq!(knows(), None, "nobody vouched for it");
+        assert!(comes(&old, true, 2).is_err() && knows().is_none());
+        assert!(matches!(comes(&real, true, 3), Ok(Taken::Pilot { .. })));
+        for (i, s) in [&his, &old].into_iter().enumerate() {
+            let _ = comes(s, i == 1, 4 + i as u8);
+            assert_eq!(knows(), Some(real.face().last));
+        }
+        assert!(matches!(comes(&real, true, 6), Ok(Taken::Pilot { .. })));
     }
 }

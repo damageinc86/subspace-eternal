@@ -240,9 +240,11 @@ that it still happens before fixing it.
 - **L70. Names of unused pilots become free again** (2026-12-31). Talked through with the pilot database's design and put off by the owner ("too complicated and cumbersome right now"). The idea: free after about
   2 years without a login; only the name changes hands, never record, squad or chats.
 - **L71. Statistics on a website, live** (owner, 2026-12-31). A zone sends its numbers to a web address its owner enters; the page reads its own copy. A project of its own, after the pilot database's steps.
-- **L73. Small things the review of the pilot database found** (2026-12-31), put off: a player whose zone hasn't taken a new database yet reads "Join again", which doesn't help; `mail.txt` on a Linux server is
-  read at once, so its two lines must be written in one go; a pilot whose 12 words already count at the database may be refused by a zone for some days (goes away with step 2); the door's file is written
-  while the pilots are locked; no warning when a public directory points to 127.0.0.1; `DB` in capitals isn't understood.
+- **L73. Small things the reviews of the pilot database found**, put off: a player whose zone hasn't taken a new database yet reads "Join again", which doesn't help; no warning when a public directory points to
+  127.0.0.1; `DB` in capitals isn't understood; a computer signed out by a new password stays in the zone it is in until it leaves (step 4); entries of the record are still written by the arena itself (to the
+  system's memory, not waiting for the disk).
+- **L74. How big can one fight be?** (2027-01-01) Owner: as efficient as the original, which ran zones with hundreds of players on modems. An arena takes 128 now, a zone 60 by default. Worth a project: smaller position messages
+  (27 bytes now, the original's 16 to 22), several in one packet, a test with 500.
 - **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
 
 - **L1.** Online play: designed and approved 2026-12-25

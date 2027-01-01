@@ -2594,3 +2594,14 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - An independent review found no way in without a ticket, and five ways an honest player was kept out or an owner misled (a dead or an old directory first in the list; a clock set while running; `?go` after
   2000 others came; [Take the new one] could end tickets). All fixed, each with a test.
 - Next: the owner's test (`docs/PILOT-DATABASE-TEST-GUIDE.md`), then step 2 (recovery by email at once; codes, words and the 7 days go).
+
+## 2027-01-01 — Step 2: a pilot back by email at once, and no hitches (branch `oath-networking`)
+
+- **Network:** through the real network code, one fight, server and games on one computer. Time a position needs to all others: with 20 pilots half of them 5.8 ms before, 1.2 ms now; with 120 pilots 8.1 ms before, 2.1 ms
+  now, the slowest 18.7 and 10.1 ms. An arena waited for the disk and for signatures whenever a pilot came in; writing a page of records took 13 to 17 ms with 3000 known people, now 0.4 ms.
+- **Recovery by email** as in the design, section 4. Pilot codes, 12 words, requests and the 7 days are out of the code. Network version 26, messages about pilots 13; pilots of builds before don't show any more.
+- `mail.txt` on a Linux server may be written in two steps now.
+- An independent review found one real hole before anything was given out: with an old password a thief could undo a recovery. Closed, and each of its attacks is a test now (`an_old_password_undoes_no_recovery`,
+  `codes_are_for_one_address`, `a_stranger_spoils_no_code`, `a_story_counts_only_with_a_ticket`).
+- Not tested: a real mail server, the real internet.
+- Next: his test, then step 3 (the locked safety copy).

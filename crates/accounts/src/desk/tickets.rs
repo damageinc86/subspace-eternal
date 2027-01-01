@@ -40,6 +40,7 @@ impl Desk {
             Err(e) => return Err(format!("{}: {e}", at.display())),
         };
         self.tickets = Tickets(Some(seed));
+        self.people.firm = true;
         Ok(())
     }
 

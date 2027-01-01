@@ -813,6 +813,9 @@ pub struct Chain {
     hashes: Vec<Hash>,
     pub arena: (String, String),
     pub souls: Vec<Soul>,
+    /// Where each of them is in it, by label: looked up for everybody the zone knows,
+    /// while an arena waits.
+    index: std::collections::HashMap<Id, u32>,
     /// Every key the beacon ever signed with, and the era it began in.
     pub keys: Vec<(Id, u32)>,
     /// How often a copy was put back.
@@ -951,8 +954,7 @@ impl Chain {
     }
 
     pub fn number_of(&self, label: &Id) -> Option<u32> {
-        let i = self.souls.iter().position(|s| s.label == *label)?;
-        Some(i as u32)
+        self.index.get(label).copied()
     }
 
     /// How many entries both have in common, as they were written.
@@ -1145,12 +1147,16 @@ impl Chain {
                         self.flaw("a player's signing key was swapped");
                     }
                 }
-                None if p.number as usize == count && count < MOST_SOULS => self.souls.push(Soul {
-                    label: p.label,
-                    key: p.key,
-                    name: p.name.clone(),
-                    ..Default::default()
-                }),
+                None if p.number as usize == count && count < MOST_SOULS => {
+                    // (The first of that label, should somebody write it twice.)
+                    self.index.entry(p.label).or_insert(p.number);
+                    self.souls.push(Soul {
+                        label: p.label,
+                        key: p.key,
+                        name: p.name.clone(),
+                        ..Default::default()
+                    });
+                }
                 _ => self.flaw("a player takes another one's place"),
             }
         }
