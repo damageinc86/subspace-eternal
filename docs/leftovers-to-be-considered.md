@@ -256,6 +256,9 @@ that it still happens before fixing it.
 - **L80. A zone's address typed as a directory's** (2027-01-01; asked, not answered): Zone Host said "your program is
   older" when the owner typed port 7650 instead of 7700. Say: "That is a zone, not a directory. A directory's port is
   usually 7700."
+- **L81. Starting anew in an emptied server folder** (2027-01-01): the owner deleted what was in the folder while the server still ran; `data` was there again (or still), so `start.sh` asked for a name
+  and then refused ("There is something in this folder already"). It should end the old program first, say what to do before it asks, and offer to put the old `data` aside.
+
 - **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
 
 - **L1.** Online play: designed and approved 2026-12-25
