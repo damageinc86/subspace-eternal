@@ -31,6 +31,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub mod cluster;
 mod links;
+pub(crate) mod sessions;
 mod tickets;
 pub mod watch;
 pub use cluster::Order;
@@ -90,21 +91,24 @@ struct Private {
     /// His email address, scrambled.
     mark: Option<[u8; 32]>,
     computers: Vec<Computer>,
+    sessions: sessions::Sessions,
 }
 
 impl Private {
     fn bytes(&self) -> Vec<u8> {
-        let w = W::new(3).u8(u8::from(self.mark.is_some()));
+        let w = W::new(4).u8(u8::from(self.mark.is_some()));
         let w = w.raw(&self.mark.unwrap_or_default());
-        w.list(&self.computers, |w, c| {
+        let w = w.list(&self.computers, |w, c| {
             w.raw(&c.key).text(&c.label).u64(c.seen)
-        })
-        .0
+        });
+        self.sessions.write(w).0
     }
 
     fn read(b: &[u8]) -> Option<Private> {
         let mut r = R(b);
-        if r.u8()? != 3 {
+        // (3: before there were sessions.)
+        let kind = r.u8()?;
+        if !(3..=4).contains(&kind) {
             return None;
         }
         let has = r.flag()?;
@@ -118,6 +122,10 @@ impl Private {
                     seen: r.u64()?,
                 })
             })?,
+            sessions: match kind {
+                3 => Default::default(),
+                _ => sessions::Sessions::read(&mut r)?,
+            },
         })
     }
 }
@@ -174,6 +182,12 @@ struct Visitor {
     count: (u64, u32),
     /// Is proving the password of this pilot.
     asked: Option<(Id, Asked)>,
+    /// He just proved it, registered, or had the code.
+    proved: Option<Id>,
+    /// Whom he is logged in as, and what his token hashes to.
+    session: Option<(Id, crate::book::Hash)>,
+    /// In which second it was last looked whether that is so still.
+    looked: u64,
 }
 
 /// What a code is for.
@@ -604,6 +618,9 @@ impl Desk {
             heard: now,
             count: (now, 0),
             asked: None,
+            proved: None,
+            session: None,
+            looked: 0,
         }
     }
 
@@ -823,6 +840,9 @@ impl Desk {
     }
 
     fn serve(&mut self, v: &mut Visitor, now: u64) -> bool {
+        if self.ends_lines(v, now) {
+            return false;
+        }
         for _ in 0..32 {
             if v.link.queued() > STUCK {
                 v.link.close("");
@@ -1027,6 +1047,13 @@ impl Desk {
                 return false;
             }
         }
+        if let (Some(Up::Me { key, .. }), true) = (&up, self.tickets.given()) {
+            let who = self.people.whose(&key.device).map(|w| w.0);
+            if self.logged_in(v, now).ok() != who {
+                v.link.close(sessions::LOGGED_OUT);
+                return false;
+            }
+        }
         if let Some(fine) = up.as_ref().and_then(|u| self.about_results(v, u, now)) {
             return fine;
         }
@@ -1165,6 +1192,7 @@ impl Desk {
                     self.right.clear();
                 }
                 self.right.insert((id, v.from));
+                v.proved = Some(id);
                 Tell::In(self.sealed(&id)?.ok_or(JUNK)?)
             }
             Say::Do {
@@ -1174,6 +1202,11 @@ impl Desk {
                 work,
                 label,
             } => {
+                let reset = |s: &Step| matches!(s.signed.deed, Deed::Reset { .. });
+                let code = !steps.is_empty() && steps.iter().all(reset);
+                if self.tickets.given() && !code && !self.may_change(v, &id, now) {
+                    return Err(sessions::LOGGED_OUT.into());
+                }
                 let names = |s: &Step| match &s.signed.deed {
                     Deed::Rename { name, .. } => Some(name.clone()),
                     _ => None,
@@ -1213,6 +1246,13 @@ impl Desk {
                 self.act(&id, steps, sealed, work, &label, now)?;
                 if new {
                     self.codes.remove(&(id, What::Change, [0; 32]));
+                    // (Everybody else is out.)
+                    let mine = v.session.filter(|s| s.0 == id).map(|s| s.1);
+                    self.private(&id)?.sessions.only(mine);
+                    self.save(&id)?;
+                }
+                if code {
+                    v.proved = Some(id);
                 }
                 Tell::Done
             }
@@ -1225,12 +1265,13 @@ impl Desk {
                 old,
                 step,
             } => {
-                let id = self.his_own(&device, &proof, &c)?;
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
                 let him = self.people.view(&id).ok_or(JUNK)?;
                 if !signed_words(&him.master, &email_words(&c, &id, &mark), &sig) {
                     return Err("That password isn't right.".into());
                 }
-                let first = him.devices.first() == Some(&device);
+                // (Where no computer is known, both addresses always have a say.)
+                let first = !self.tickets.given() && him.devices.first() == Some(&device);
                 let step = step.map(|s| *s);
                 self.link(v.from, &him, first, (mark, step), (&email, &old), now)?
             }
@@ -1240,7 +1281,7 @@ impl Desk {
                 code,
                 old,
             } => {
-                let id = self.his_own(&device, &proof, &c)?;
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
                 self.linked(v.from, &id, (&code, &old), now)?
             }
             Say::Mail { id, email } => self.mail(v.from, &id, &email, now)?,
@@ -1259,6 +1300,17 @@ impl Desk {
                 self.tally.forget(&format!("code|{}", v.from));
                 Tell::Vouched(step.vouch(&mark, &self.key))
             }
+            Say::Open => self.open_session(v, now)?,
+            Say::Session { pilot, token } => self.has_session(v, pilot, &token, now)?,
+            Say::Keep(next) => self.keep_login(v, next, now)?,
+            Say::Resume {
+                pilot,
+                number,
+                secret,
+                next,
+            } => self.resume(v, (pilot, number), (secret, next), now)?,
+            Say::Forget(number) => self.forget_login(v, &number, now)?,
+            Say::LogOut { everywhere } => self.log_out(v, everywhere, now)?,
             // (Seen to before.)
             Say::Line(_) | Say::Swap(_) | Say::Join(_) => return Err(JUNK.into()),
             Say::Ticket {
@@ -1266,11 +1318,11 @@ impl Desk {
                 proof,
                 zone,
             } => {
-                let id = self.his_own(&device, &proof, &c)?;
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
                 self.ticket(id, device, zone, now)?
             }
             Say::Computers { device, proof } => {
-                let id = self.his_own(&device, &proof, &c)?;
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
                 let f = self.people.view(&id).ok_or(JUNK)?;
                 let mine = self.private(&id)?;
                 let mut old = false;
@@ -1298,10 +1350,22 @@ impl Desk {
     }
 
     /// Whose computer this is, proven.
-    fn his_own(&self, device: &Id, proof: &Proof, c: &[u8; 32]) -> Result<Id, String> {
+    fn his_own(
+        &mut self,
+        v: &Visitor,
+        (device, proof): (&Id, &Proof),
+        c: &[u8; 32],
+        now: u64,
+    ) -> Result<Id, String> {
+        // (The hand alone isn't enough: whoever once got hold of it must be logged in.)
+        let who = match self.tickets.given() {
+            true => Some(self.logged_in(v, now)?),
+            false => None,
+        };
         let his = self.people.whose(device).filter(|w| w.1);
         let his = his.filter(|_| proven_computer(device, c, proof));
         his.map(|w| w.0)
+            .filter(|id| who.is_none_or(|w| w == *id))
             .ok_or_else(|| "This computer isn't on that pilot's list.".into())
     }
 
@@ -1465,7 +1529,7 @@ impl Desk {
                 continue;
             }
             let n = self.naming.remove(i);
-            let to = n.visitor;
+            let (to, id) = (n.visitor, n.steps.first().map(|s| s.signed.pilot));
             let t = match (n.refused, n.asks_leader) {
                 (Some(why), _) => Tell::No(why.into()),
                 (_, true) => {
@@ -1476,6 +1540,10 @@ impl Desk {
                 }
                 _ => self.is_named(n, now).unwrap_or_else(Tell::No),
             };
+            // (Renaming changes nothing about who is logged in.)
+            if let (Tell::Done, Some(v)) = (&t, self.visitors.iter_mut().find(|v| v.number == to)) {
+                v.proved = id;
+            }
             self.tell(to, &t);
         }
     }

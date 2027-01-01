@@ -1,6 +1,7 @@
 //! Which pilots the door opens for: those with a ticket of the zone's pilot
-//! database ([`accounts::ticket`]), and while that one is away those who were
-//! here lately (owner, 2026-12-31).
+//! database ([`accounts::ticket`]). While that one is away they come in as anybody
+//! else, with ^ before the name: nothing on a computer says who somebody is (owner,
+//! 2027-01-01).
 //!
 //! The database the zone met first is remembered. Another one isn't taken
 //! unless the zone's owner says so, nor one that wants no tickets.
@@ -17,18 +18,12 @@ use std::sync::{OnceLock, Weak};
 use std::time::Instant;
 
 const FILE: &str = "gate.bin";
-/// Who came in with a ticket may come in without one for so long, while the
-/// database is away.
-pub const REMEMBERS: u64 = 30 * 24 * 3600;
-/// Pilots at their computers kept at most: the newest.
-const KNOWN: usize = 20_000;
 
 /// What a pilot without a good ticket reads.
 const STALE: &str = "Your ticket for this zone is no longer good. Join again.";
 const OTHER: &str = "Your game's ticket isn't for this zone. Join again.";
 const NONE: &str = "Your game got no ticket from the pilot database. Try again in a moment.";
-const AWAY: &str = "The pilot database can't be reached, and you haven't been in this zone on \
-                    this computer in the last 30 days. Try again later.";
+const AWAY: &str = "The pilot database can't be reached, so nobody can say that this is you.";
 /// And what the zone's owner reads.
 pub const ANOTHER: &str = "This is another pilot database than before. If you don't know why, ask \
                            its owner.";
@@ -87,9 +82,6 @@ pub struct Gate {
     met: Option<Met>,
     /// The database's time when it told us last, and ours then (`Time::up`).
     told: Option<(u64, u64)>,
-    /// (pilot, device): when he came in with a ticket last, by the
-    /// database's clock.
-    entered: HashMap<(Id, Id), u64>,
     /// Tickets that were used, until they are over.
     used: HashMap<[u8; 16], u64>,
     /// Who came in on which connection, while it lasts.
@@ -97,22 +89,6 @@ pub struct Gate {
     changed: bool,
     /// The file couldn't be read.
     pub wrong: Option<String>,
-}
-
-/// The newest half stays, if there are too many.
-fn thin<K: Copy + Eq + std::hash::Hash, V>(
-    all: &mut HashMap<K, V>,
-    most: usize,
-    age: fn(&V) -> u64,
-) {
-    if all.len() <= most {
-        return;
-    }
-    let mut ages: Vec<u64> = all.values().map(age).collect();
-    let n = ages.len() - most / 2;
-    let (_, edge, _) = ages.select_nth_unstable(n);
-    let edge = *edge;
-    all.retain(|_, v| age(v) >= edge);
 }
 
 impl Gate {
@@ -123,7 +99,6 @@ impl Gate {
             asks: false,
             met: None,
             told: None,
-            entered: HashMap::new(),
             used: HashMap::new(),
             inside: HashMap::new(),
             changed: false,
@@ -137,7 +112,6 @@ impl Gate {
         };
         // (Rather nobody than everybody, until we meet the database.)
         (g.asks, g.met) = (true, None);
-        g.entered.clear();
         g.used.clear();
         g.wrong = Some(format!("{FILE} can't be read: {wrong}"));
         g
@@ -145,7 +119,9 @@ impl Gate {
 
     fn read(&mut self, b: &[u8]) -> Option<()> {
         let mut r = R(b);
-        if r.u8()? != 1 {
+        // (1: it also had who was here in the last 30 days.)
+        let kind = r.u8()?;
+        if !(1..=2).contains(&kind) {
             return None;
         }
         self.asks = r.flag()?;
@@ -156,10 +132,12 @@ impl Gate {
             ahead: r.u64()? as i64,
         };
         self.met = met.then_some(m);
-        // (More than a message's list may hold.)
-        for _ in 0..r.u32()? {
-            self.entered.insert((r.take()?, r.take()?), r.u64()?);
+        if kind == 1 {
+            for _ in 0..r.u32()? {
+                let _: ([u8; 32], [u8; 32], u64) = (r.take()?, r.take()?, r.u64()?);
+            }
         }
+        // (More than a message's list may hold.)
         for _ in 0..r.u32()? {
             self.used.insert(r.take()?, r.u64()?);
         }
@@ -177,16 +155,12 @@ impl Gate {
             ahead: 0,
         };
         let m = self.met.unwrap_or(none);
-        let mut w = W::new(1)
+        let mut w = W::new(2)
             .u8(u8::from(self.asks))
             .u8(u8::from(self.met.is_some()))
             .raw(&m.key)
             .raw(&m.tickets)
             .u64(m.ahead as u64);
-        w = w.u32(self.entered.len() as u32);
-        for ((p, d), t) in &self.entered {
-            w = w.raw(p).raw(d).u64(*t);
-        }
         w = w.u32(self.used.len() as u32);
         for (n, t) in &self.used {
             w = w.raw(n).u64(*t);
@@ -277,7 +251,6 @@ impl Gate {
     /// The owner's word: whichever we meet next, if it gives tickets, is the zone's database.
     pub fn take_new_one(&mut self) {
         (self.met, self.told) = (None, None);
-        self.entered.clear();
         self.used.clear();
         self.changed = true;
     }
@@ -293,22 +266,10 @@ impl Gate {
             return Ok(());
         }
         let now = self.its_time(now.into());
-        let why = match k.ticket.map(|t| self.look_at(k, t, now)) {
-            Some(Ok(t)) => {
-                let line = (&k.connection, &k.life);
-                self.remember(&k.pilot, &k.device, now, line, t.number, t.until);
-                return Ok(());
-            }
-            Some(Err(why)) => why,
-            None if k.there => NONE,
-            None => AWAY,
-        };
-        let was = self.entered.get(&(k.pilot, k.device));
-        let lately = was.is_some_and(|t| now < t.saturating_add(REMEMBERS));
-        if k.there || !lately {
-            return Err(why);
-        }
-        self.comes_in(k.pilot, k.device, (&k.connection, &k.life));
+        let t = k.ticket.ok_or(if k.there { NONE } else { AWAY })?;
+        let t = self.look_at(k, t, now)?;
+        let line = (&k.connection, &k.life);
+        self.remember(&k.pilot, &k.device, now, line, t.number, t.until);
         Ok(())
     }
 
@@ -360,8 +321,6 @@ impl Gate {
     ) {
         self.used.retain(|_, t| now < *t);
         self.used.insert(number, until);
-        self.entered.insert((*pilot, *device), now);
-        thin(&mut self.entered, KNOWN, |t| *t);
         self.comes_in(*pilot, *device, line);
         self.changed = true;
     }
@@ -510,17 +469,6 @@ mod tests {
         assert_eq!(g.lets_in(&dave(None, 1, true), NOW), Err(NONE));
     }
 
-    /// Somebody who was here has a bad ticket: not worse than none.
-    #[test]
-    fn a_bad_ticket_counts_as_none_while_the_database_is_away() {
-        let mut g = gate("bad-away");
-        let t = signed(&ticket(1, NOW));
-        g.lets_in(&dave(Some(&t), 1, true), NOW).unwrap();
-        let later = NOW + 3600;
-        assert_eq!(g.lets_in(&dave(Some(&t), 2, false), later), Ok(()));
-        assert_eq!(g.lets_in(&dave(Some(&t), 3, true), later), Err(STALE));
-    }
-
     #[test]
     fn to_another_arena_hours_later() {
         let mut g = gate("arena");
@@ -611,19 +559,19 @@ mod tests {
     }
 
     #[test]
-    fn thirty_days() {
+    fn without_the_database_nobody_is_known() {
         let mut g = gate("days");
         let t = signed(&ticket(1, NOW));
         g.lets_in(&dave(Some(&t), 1, true), NOW).unwrap();
         let away = |c| dave(None, c, false);
-        assert_eq!(g.lets_in(&away(2), NOW + 31 * DAY), Err(AWAY));
-        assert_eq!(g.lets_in(&away(2), NOW + 29 * DAY), Ok(()));
-        // (Coming in without a ticket makes it no longer.)
-        assert_eq!(g.lets_in(&away(3), NOW + 31 * DAY), Err(AWAY));
-        let mut lap = away(4);
-        lap.device = [8; 32];
-        assert_eq!(g.lets_in(&lap, NOW + DAY), Err(AWAY));
-        // The database is there: he needs one.
+        assert_eq!(g.lets_in(&away(2), NOW + 9), Err(AWAY));
+        // Who is in stays, whichever arena he goes to.
+        assert_eq!(g.lets_in(&away(1), NOW + 9 * DAY), Ok(()));
+        // A ticket he got just before is still good, once.
+        let t = signed(&ticket(2, NOW));
+        let late = |c| dave(Some(&t), c, false);
+        assert_eq!(g.lets_in(&late(3), NOW + 9), Ok(()));
+        assert_eq!(g.lets_in(&late(4), NOW + 9), Err(STALE));
         assert_eq!(g.lets_in(&dave(None, 5, true), NOW + DAY), Err(NONE));
     }
 
@@ -702,21 +650,6 @@ mod tests {
         }
         g.save().unwrap();
         let g = Gate::open(&d);
-        assert_eq!((g.entered.len(), g.used.len()), (3000, 3000));
-    }
-
-    #[test]
-    fn many_come_and_it_stays_small() {
-        let mut g = gate("many");
-        for i in 0..KNOWN as u32 + 50 {
-            let mut id = [0; 32];
-            id[..4].copy_from_slice(&i.to_be_bytes());
-            let mut number = [0; 16];
-            number[..4].copy_from_slice(&i.to_be_bytes());
-            g.remember(&id, &PC, u64::from(i), (&id, &Weak::new()), number, NOW + 9);
-        }
-        assert!(g.entered.len() <= KNOWN && g.inside.len() <= 1);
-        // The oldest went.
-        assert!(!g.entered.contains_key(&([0; 32], PC)));
+        assert_eq!(g.used.len(), 3000);
     }
 }

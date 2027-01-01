@@ -4,6 +4,8 @@ use net::memory::Net;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+mod login;
+
 type Letters = Arc<Mutex<Vec<(String, String)>>>;
 
 /// A database on a thread of its own, and folders of some computers.
@@ -203,7 +205,7 @@ fn a_pilot_is_made_and_enters_from_another_computer() {
     );
     let e = enter(&home, &mut w.talk(), ("Dave", PASSWORD), "");
     assert_eq!(e.err().unwrap(), pilot_here());
-    let l = enter(&w.pc("laptop"), &mut w.talk(), ("DAVE", PASSWORD), "Laptop").unwrap();
+    let mut l = enter(&w.pc("laptop"), &mut w.talk(), ("DAVE", PASSWORD), "Laptop").unwrap();
     assert_eq!((l.id, &l.name[..]), (d.id, "Dave"));
     assert_ne!(l.key.id(), d.key.id());
     let z = w.zone();
@@ -369,12 +371,12 @@ fn the_password_alone_takes_nobodys_pilot() {
 #[test]
 fn an_old_password_undoes_no_recovery() {
     let w = World::database("fork");
-    let d = w.dave_with_mail();
+    let mut d = w.dave_with_mail();
     let old = d.story().clone();
+    let (master, hand) = (open_master(&w, &mut d), d.key.again());
     w.mail("Dave", "dave@mail.com");
     let who = ("Dave", &w.code(2)[..], "nine green parrots");
     let back = recover(&w.pc("new"), &mut w.talk(), who, false, "").unwrap();
-    let master = Key::from_seed(&open_master(&d));
     // (As often as it takes: of two ends one goes before.)
     for i in 0..12u8 {
         let new = Key::from_seed(&[i + 1; 32]);
@@ -383,7 +385,7 @@ fn an_old_password_undoes_no_recovery() {
             keep: old.face().devices.clone(),
         };
         let keys = [&master, &new];
-        let s = Step::new(&d.book, d.id, old.face().last, deed, &keys, Some(&d.key));
+        let s = Step::new(&d.book, d.id, old.face().last, deed, &keys, Some(&hand));
         let mut theirs = old.clone();
         theirs.add(&s, unix()).unwrap();
         let mut t = w.talk();
@@ -417,7 +419,7 @@ fn an_old_password_undoes_no_recovery() {
         old.face().last,
         deed,
         &[&master, &master],
-        Some(&d.key),
+        Some(&hand),
     );
     theirs.add(&s, unix()).unwrap();
     z.take(&Parcel::only(theirs.told()), Word::None, unix())
@@ -431,9 +433,10 @@ fn an_old_password_undoes_no_recovery() {
 #[test]
 fn nobody_links_an_address_without_its_code() {
     let w = World::database("vouch");
-    let d = w.dave();
-    let master = Key::from_seed(&open_master(&d));
+    let mut d = w.dave();
+    let master = open_master(&w, &mut d);
     let mut t = w.talk();
+    d.computers(&mut t).unwrap();
     for to in [t.key, [9; 32]] {
         let deed = Deed::Vouch(vec![to]);
         let last = d.story().face().last;
@@ -461,14 +464,15 @@ fn codes_are_for_one_address() {
     let w = World::database("swap-link");
     let _d = w.dave_with_mail();
     let mut lap = enter(&w.pc("lap"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
-    let thief = enter(&w.pc("evil"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
+    let mut thief = enter(&w.pc("evil"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
     lap.link(&mut w.talk(), PASSWORD, ("new@mail.com", "dave@mail.com"))
         .unwrap();
     let (new, old) = (w.code(2), w.code(3));
     let mut t = w.talk();
+    thief.computers(&mut t).unwrap();
     let c = t.connection().unwrap();
     let mark = crate::lock::mark(&thief.id, "evil@mail.com").unwrap();
-    let master = Key::from_seed(&open_master(&thief));
+    let master = open_master(&w, &mut thief);
     let s = Say::Email {
         device: thief.key.id(),
         proof: crate::say::prove_computer(&thief.key, &c),
@@ -585,7 +589,7 @@ fn guessing_is_slow_and_the_own_computers_dont_mind() {
 #[test]
 fn junk_and_strangers_get_nothing() {
     let w = World::new("junk");
-    let d = w.dave();
+    let mut d = w.dave();
     let mut rng = net::memory::Rng(9);
     for _ in 0..300 {
         let mut l = w.net.connect();
@@ -628,7 +632,7 @@ fn junk_and_strangers_get_nothing() {
 #[test]
 fn a_damaged_file_keeps_what_is_good() {
     let mut w = World::new("damaged");
-    let d = w.dave();
+    let mut d = w.dave();
     make(&w.pc("b"), &mut w.talk(), ("Ace", PASSWORD, ""), "", None).unwrap();
     w.halt();
     let f = w.dir.join("db/people.bin");
@@ -690,7 +694,7 @@ fn a_long_history_is_no_trouble() {
     let mut d = w.dave();
     let mut old = Account::all(&w.pc("home")).pop().unwrap();
     // (His word alone; no new password each time, or it would take minutes.)
-    let m = Key::from_seed(&open_master(&d));
+    let m = open_master(&w, &mut d);
     let mut l = w.net.connect();
     for _ in 0..150 {
         let last = d.face().unwrap().last;
@@ -716,9 +720,9 @@ fn a_long_history_is_no_trouble() {
     old.change(&mut w.talk(), PASSWORD, new).unwrap();
 }
 
-fn open_master(a: &Account) -> [u8; 32] {
-    let s = crate::lock::stretch(&a.book, &a.name, PASSWORD).unwrap();
-    *a.open_with(&s).unwrap()
+/// The master key, as who knows the password gets it.
+fn open_master(w: &World, a: &mut Account) -> Key {
+    a.test_master(&mut w.talk(), PASSWORD)
 }
 
 /// The answer got lost on the way: trying again finds him.
@@ -881,8 +885,9 @@ mod tickets {
     #[test]
     fn no_ticket_for_another_computer() {
         let w = World::database("ticket-other");
-        let dave = w.dave();
+        let mut dave = w.dave();
         let mut t = w.talk();
+        dave.computers(&mut t).unwrap();
         let c = t.connection().unwrap();
         let stranger = Key::from_seed(&[9; 32]);
         let ask = |device: &Id, proof| Say::Ticket {
@@ -919,7 +924,7 @@ mod tickets {
     #[test]
     fn not_too_many() {
         let w = World::database("ticket-many");
-        let dave = w.dave();
+        let mut dave = w.dave();
         let mut t = w.talk();
         for _ in 0..30 {
             dave.ask_ticket(&mut t, &ZONE).unwrap();

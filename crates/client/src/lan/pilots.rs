@@ -7,8 +7,7 @@
 
 use crate::freeze_log::event;
 use accounts::lock::make_password;
-use accounts::pilot::{self, unix, Account, Found, Talk};
-use accounts::say::Computer;
+use accounts::pilot::{self, unix, Account, Found, Talk, COPIED, LOGGED_OUT};
 use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
 use look::widgets::{List, TextField};
 use net::directory::PORT;
@@ -41,7 +40,10 @@ pub enum View {
     Email(Which),
     /// The code that came there; and one from the old address, too.
     Linked(Which, bool),
-    Remove(Which, Id),
+    /// Log out on every computer?
+    Out(Which),
+    /// The name without a pilot, with ^ in front of it.
+    Plain,
     /// Another name: somebody else has his where he plays.
     Rename(Which),
     /// Off this computer.
@@ -59,7 +61,6 @@ pub enum Field {
     /// The address he had before, and the code from there.
     Old,
     OldCode,
-    Label,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,10 +70,11 @@ pub enum Hit {
     /// Do what this page is for.
     Do,
     MakePassword,
-    /// A code, please: for a page that needs one beside the password.
-    Mail,
-    /// Whether his other computers are signed out with a new password.
-    Others(bool),
+    /// Whether he stays logged in on this computer: on a page with a password...
+    Stay(bool),
+    /// ...and now.
+    Stays(Which, bool),
+    LogOut(Which),
     /// Fly this one, or none, where this book is used.
     Fly(Which),
     Without(Id),
@@ -96,14 +98,14 @@ pub struct Db {
 enum Done {
     /// To say, and where to go then.
     Said(String, View),
-    Computers(Which, Vec<Computer>),
-    /// A code is on its way; he stays where he is.
-    Sent,
+    /// What is new about a pilot is here.
+    Fresh,
 }
 
 struct Known {
     pilot: Option<pilot::Pilot>,
     is_in: bool,
+    stays: bool,
     flown: bool,
 }
 
@@ -121,11 +123,12 @@ pub struct Window {
     job: Option<JoinHandle<Result<Done, String>>>,
     /// Asks the directories; nothing waits for it.
     looking: Option<JoinHandle<(Vec<Db>, Option<String>)>>,
-    computers: Option<(Which, Vec<Computer>)>,
     note: Option<String>,
     wrong: Option<String>,
-    /// Other computers go off the list with a new password by email.
-    alone: bool,
+    /// "Stay logged in on this computer".
+    stay: bool,
+    /// Another name without a pilot, for the one who opened this window.
+    pub new_name: Option<String>,
     /// The name a code was asked for, and when.
     sent: Option<(String, std::time::Instant)>,
     /// A password we made up: it must be seen.
@@ -147,17 +150,6 @@ impl std::fmt::Debug for Window {
 
 fn which(a: &Account) -> Which {
     (a.book, a.id)
-}
-
-/// A computer's name in its owner's list.
-fn own_label() -> String {
-    let n = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"));
-    let n = net::directory::plain(&n.unwrap_or_default(), accounts::say::MAX_LABEL);
-    if n.is_empty() {
-        "My computer".into()
-    } else {
-        n
-    }
 }
 
 /// Commands of the original that open this window. Whatever stands behind
@@ -257,12 +249,13 @@ fn note(dir: &Path, mut known: Vec<String>) {
 /// All directories that have pilots of this group.
 fn all_talks(dir: &Path, directories: &[String], book: &Id) -> Result<Vec<Talk>, String> {
     let (all, why) = talks(dir, directories);
-    let good = |t: &Talk| t.marks.contains(book);
+    let good = |t: &Talk| t.tickets.is_some() && t.marks.contains(book);
     let all: Vec<Talk> = all.into_iter().map(|t| t.1).filter(good).collect();
     if all.is_empty() {
         return Err(why.unwrap_or_else(|| {
-            "None of your directories knows these pilots. Ask for the address of the zone's \
-             directory, and add it under Zones, \"Add Zone...\" beside Online Zones."
+            "None of your directories leads to the Pilot Flight Reporting System (PFRS) of this \
+             pilot. Ask for the address of the zone's directory, and add it under Zones, \
+             \"Add Zone...\" beside Online Zones."
                 .into()
         }));
     }
@@ -274,7 +267,7 @@ pub fn talk(dir: &Path, directories: &[String], book: &Id) -> Result<Talk, Strin
     // (One after the other, the player's first: mostly it is that one.)
     for d in directories {
         if let Ok(t) = talk_by(d, Reach::Anywhere) {
-            if t.marks.contains(book) {
+            if t.tickets.is_some() && t.marks.contains(book) {
                 note(dir, t.known.clone());
                 return Ok(t);
             }
@@ -361,7 +354,8 @@ fn look_up(dir: &Path, directories: &[String]) -> (Vec<Db>, Option<String>) {
     let mut found = Vec::<Db>::new();
     for (directory, t) in all {
         // (Of several with the same pilots one is enough here.)
-        if directories.contains(&directory) && !found.iter().any(|f| f.marks.contains(&t.mark)) {
+        let leads = t.tickets.is_some() && directories.contains(&directory);
+        if leads && !found.iter().any(|f| f.marks.contains(&t.mark)) {
             found.push(Db {
                 book: t.mark,
                 marks: t.marks.clone(),
@@ -390,7 +384,8 @@ pub fn bring(dir: &Path, directories: &[String]) {
     let own = talks(dir, directories).0.into_iter();
     let _one = one_at_a_time();
     let mut mine = Account::all(dir);
-    for (_, mut t) in own.filter(|(d, _)| directories.contains(d)) {
+    let own = own.filter(|(d, t)| t.tickets.is_some() && directories.contains(d));
+    for (_, mut t) in own {
         for a in &mut mine {
             let new = !t.marks.contains(&a.book);
             match pilot::bring(dir, a, &mut t) {
@@ -461,7 +456,7 @@ pub fn news(dir: &Path, directories: &[String]) -> News {
 pub fn account(dir: &Path, book: &Id) -> Option<Account> {
     let mut all: Vec<Account> = Account::all(dir)
         .into_iter()
-        .filter(|a| a.is_in())
+        .filter(|a| a.is_in() || a.stays())
         .collect();
     let last = last(dir, book);
     if last == NONE {
@@ -471,6 +466,49 @@ pub fn account(dir: &Path, book: &Id) -> Option<Account> {
     let i = all.iter().position(|a| last == hex(&a.id));
     let i = i.or_else(|| all.iter().position(|a| a.book == *book));
     (!all.is_empty()).then(|| all.swap_remove(i.unwrap_or(0)))
+}
+
+/// The pilot he flies, whether or not he is logged in.
+pub fn flies(dir: &Path) -> Option<Account> {
+    let mut all = Account::all(dir);
+    let last = last(dir, &[0; 32]);
+    if last == NONE {
+        return None;
+    }
+    let i = all.iter().position(|a| last == hex(&a.id));
+    (!all.is_empty()).then(|| all.swap_remove(i.unwrap_or(0)))
+}
+
+/// How it is with the PFRS.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// One of the player's directories leads to it, and it answers.
+    pub answers: bool,
+    /// A saved login was used elsewhere, too.
+    pub copied: Option<String>,
+}
+
+/// Looks for it, and logs in who stays logged in. For a thread in the background.
+pub fn standing(dir: &Path, directories: &[String]) -> Standing {
+    let mut s = Standing::default();
+    let all = talks(dir, directories).0.into_iter().map(|t| t.1);
+    for mut t in all.filter(|t| t.tickets.is_some()) {
+        s.answers = true;
+        for mut a in Account::all(dir) {
+            if a.is_logged_in() || !a.stays() || !t.marks.contains(&a.book) {
+                continue;
+            }
+            match a.resume(&mut t) {
+                Ok(_) => event("online: logged in again with the saved login"),
+                Err(e) if e == COPIED => {
+                    event("online: a saved login was used elsewhere, too");
+                    s.copied = Some(format!("{}: {COPIED}", a.name));
+                }
+                Err(e) => event(format_args!("online: not logged in again: {e}")),
+            }
+        }
+    }
+    s
 }
 
 /// He wants to play without a pilot.
@@ -511,10 +549,10 @@ impl Window {
             typing: None,
             job: None,
             looking: None,
-            computers: None,
             note: None,
             wrong: None,
-            alone: true,
+            stay: false,
+            new_name: None,
             sent: None,
             made: false,
             name: server::name::clean(name.trim_start_matches('^')),
@@ -543,8 +581,9 @@ impl Window {
         self.accounts = Account::all(&self.dir);
         let known = self.accounts.iter().map(|a| Known {
             pilot: a.pilot(),
-            is_in: a.is_in(),
-            flown: account(&self.dir, &a.book).is_some_and(|f| f.id == a.id),
+            is_in: a.is_logged_in(),
+            stays: a.stays(),
+            flown: flies(&self.dir).is_some_and(|f| f.id == a.id),
         });
         self.known = known.collect();
     }
@@ -557,28 +596,27 @@ impl Window {
         };
         let whose = whose.map(|a| a.name.clone());
         self.view = v;
-        self.alone = true;
         self.list.first = 0;
         self.wrong = None;
         self.made = false;
         self.reload();
         use Field::*;
         let fields: &[Field] = match v {
-            View::All | View::One(_) | View::Delete(_) => &[],
+            View::All | View::One(_) | View::Delete(_) | View::Out(_) => &[],
+            View::Plain => &[Name],
             View::Rename(_) => &[Name, Password],
-            View::Make(_) => &[Name, New, Again, Email, Label],
-            View::Enter(_) => &[Name, Password, Label],
+            View::Make(_) => &[Name, New, Again, Email],
+            View::Enter(_) => &[Name, Password],
             View::Forgot(_) => &[Name, Email],
-            View::Code(_) => &[Name, Code, New, Again, Label],
+            View::Code(_) => &[Name, Code, New, Again],
             View::Linked(_, false) => &[Code],
             View::Linked(_, true) => &[Code, OldCode],
             View::Change(_) => &[Password, New, Again],
             View::Email(w) if self.needs_old(w) => &[Password, Email, Old],
             View::Email(_) => &[Password, Email],
-            View::Remove(w, d) if self.needs_code(w, &d) => &[Email, Code, Password],
-            View::Remove(..) => &[Password],
         };
         let name = match (self.value(Name), v) {
+            (_, View::Plain) => self.name.clone(),
             // (From one page to the next about the same pilot.)
             (n, View::Code(_) | View::Forgot(_)) if !n.is_empty() => n,
             _ => whose.unwrap_or_else(|| self.name.clone()),
@@ -587,7 +625,6 @@ impl Window {
             .map(|f| {
                 let t = match f {
                     Name => TextField::new(&name, accounts::book::LONGEST_NAME),
-                    Label => TextField::new(&own_label(), accounts::say::MAX_LABEL),
                     Code | OldCode => TextField::new("", 12),
                     Email | Old => TextField::new("", accounts::say::MAX_EMAIL),
                     Password | New | Again => TextField::new("", accounts::lock::LONGEST),
@@ -609,33 +646,23 @@ impl Window {
         self.accounts.iter().find(|a| which(a) == w)
     }
 
-    /// Whether his old address has a say in a new one: not on the computer he has
-    /// longest.
+    /// Whether his old address has a say in a new one: if there is one.
     fn needs_old(&self, w: Which) -> bool {
-        let p = self
-            .of(w)
-            .and_then(|a| Some((a.key.id(), a.pilot()?.state)));
-        p.is_some_and(|(me, s)| s.recovery && s.devices.first() != Some(&me))
+        (self.of(w).and_then(Account::pilot)).is_some_and(|p| p.state.recovery)
     }
 
-    fn needs_code(&self, w: Which, device: &Id) -> bool {
-        self.of(w).is_some_and(|a| a.needs_code(device))
-    }
-
-    /// His computers, and what is new.
+    /// What is new about him.
     fn look_at(&mut self, w: Which) {
-        self.computers = None;
         let (dir, all) = (self.dir.clone(), self.directories.clone());
         self.job(move || {
             let mut a = open(&dir, w)?;
             let mut t = talk(&dir, &all, &w.0)?;
             a.refresh(&mut t)?;
-            let list = if a.is_in() {
-                a.computers(&mut t)?
-            } else {
-                Vec::new()
-            };
-            Ok(Done::Computers(w, list))
+            if a.is_logged_in() {
+                // (Not any more, perhaps: the page shows it.)
+                let _ = a.check(&mut t);
+            }
+            Ok(Done::Fresh)
         });
     }
 
@@ -684,12 +711,14 @@ impl Window {
                 self.go(v);
                 self.note = Some(t);
             }
-            Ok(Done::Sent) => self.note = Some(ON_ITS_WAY.into()),
-            Ok(Done::Computers(w, all)) => {
-                self.computers = Some((w, all));
-                self.reload();
+            Ok(Done::Fresh) => self.reload(),
+            Err(e) => {
+                // (Logged out elsewhere: the page says so now.)
+                if e == LOGGED_OUT {
+                    self.reload();
+                }
+                self.wrong = Some(e);
             }
-            Err(e) => self.wrong = Some(e),
         }
     }
 
@@ -734,9 +763,34 @@ impl Window {
             Hit::Close => self.done = true,
             Hit::Ok => self.wrong = None,
             Hit::Do => self.act(),
-            Hit::Others(out) => self.alone = out,
-            Hit::Mail => self.ask_code(),
+            Hit::Stay(yes) => self.stay = yes,
+            Hit::Stays(w, yes) => {
+                let (dir, all) = (self.dir.clone(), self.directories.clone());
+                self.job(move || {
+                    let mut a = open(&dir, w)?;
+                    a.stay(&mut talk(&dir, &all, &w.0)?, yes)?;
+                    let t = match yes {
+                        true => "You stay logged in on this computer.",
+                        false => "The next start asks for your password.",
+                    };
+                    Ok(Done::Said(t.into(), View::One(w)))
+                });
+            }
+            Hit::LogOut(w) => self.log_out(w, false),
         }
+    }
+
+    fn log_out(&mut self, w: Which, everywhere: bool) {
+        let (dir, all) = (self.dir.clone(), self.directories.clone());
+        self.job(move || {
+            let mut a = open(&dir, w)?;
+            a.log_out(&mut talk(&dir, &all, &w.0)?, everywhere)?;
+            let t = match everywhere {
+                true => "You are logged out everywhere.",
+                false => "You are logged out.",
+            };
+            Ok(Done::Said(t.into(), View::One(w)))
+        });
     }
 
     fn delete(&mut self, w: Which) {
@@ -781,21 +835,15 @@ impl Window {
             )),
             Line::default(),
             Line::from(grey(
-                "In the pilot database he stays, with his name and record: nobody else can take the \
+                "In the PFRS he stays, with his name and record: nobody else can take the \
                  name. To fly him here again you need his password.",
             )),
         ];
-        let devices = k.pilot.as_ref().map_or(0, |p| p.state.devices.len());
-        if devices <= 1 {
+        if !k.pilot.as_ref().is_some_and(|p| p.state.recovery) {
             out.push(Line::default());
-            let linked = k.pilot.as_ref().is_some_and(|p| p.state.recovery);
-            out.push(Line::from(bad(if linked {
-                "No other computer knows him. If you forget the password, only a code to his email \
-                 address brings him back."
-            } else {
-                "No other computer knows him, and he has no email address linked. If you forget the \
-                 password, he is lost."
-            })));
+            out.push(Line::from(bad(
+                "He has no email address linked. If you forget the password, he is lost.",
+            )));
         }
         out.push(Line::default());
         out.push(Line::from(button(
@@ -804,20 +852,6 @@ impl Window {
         )));
         out.push(Line::from(button("[Keep him]", Hit::Go(View::All))));
         out
-    }
-
-    /// A code to his address, for a page that asks for one beside the password.
-    fn ask_code(&mut self) {
-        let View::Remove(w, _) = self.view else {
-            return;
-        };
-        let name = self.of(w).map(|a| a.name.clone()).unwrap_or_default();
-        let email = self.value(Field::Email);
-        let (dir, all) = (self.dir.clone(), self.directories.clone());
-        self.job(move || {
-            pilot::mail(&mut talk(&dir, &all, &w.0)?, &name, &email)?;
-            Ok(Done::Sent)
-        });
     }
 
     fn act(&mut self) {
@@ -843,42 +877,70 @@ impl Window {
             }
         };
         let (name, password, new) = (get(Name).trim().to_owned(), get(Password), get(New));
-        let (email, code, label) = (get(Email), get(Code), get(Label));
+        let (email, code) = (get(Email), get(Code));
+        if let View::Plain = v {
+            let name = server::name::clean(&name);
+            if name.is_empty() {
+                self.wrong = Some("Type a name first.".into());
+                return;
+            }
+            (self.name, self.new_name) = (name.clone(), Some(name.clone()));
+            self.go(View::All);
+            self.note = Some(format!("Online you are ^{name} now."));
+            return;
+        }
+        if let View::Out(w) = v {
+            return self.log_out(w, true);
+        }
         let (old, old_code) = (get(Old), get(OldCode));
-        let others = !self.alone;
+        let stay = self.stay;
         let needs_old = self.has(Old);
         if let View::Forgot(_) = v {
             self.sent = Some((name.clone(), std::time::Instant::now()));
         }
         let first = self.first_key(&v);
+        // (He is logged in, whatever becomes of that.)
+        let staying = move |a: &mut Account, t: &mut Talk| match stay.then(|| a.stay(t, true)) {
+            Some(Err(e)) => format!(" But you don't stay logged in: {e}"),
+            _ => String::new(),
+        };
         self.job(move || {
             let said = |t: &str, v| Ok(Done::Said(t.into(), v));
             match v {
-                View::All | View::One(_) | View::Delete(_) => Err("Nothing to do here.".into()),
+                View::All | View::One(_) | View::Delete(_) | View::Out(_) | View::Plain => {
+                    Err("Nothing to do here.".into())
+                }
                 View::Make(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let who = (&name[..], &new[..], &email[..]);
-                    let a = pilot::make(&dir, &mut t, who, &label, first.as_deref())?;
+                    let mut a = pilot::make(&dir, &mut t, who, "", first.as_deref())?;
                     chosen(&dir, Some(&a.id));
+                    let but = staying(&mut a, &mut t);
                     match &a.unsent {
                         Some(why) => said(
-                            &format!("Your pilot is made, but no email address is linked: {why}"),
+                            &format!(
+                                "Your pilot is made, but no email address is linked: {why}{but}"
+                            ),
                             View::One(which(&a)),
                         ),
                         None if email.trim().is_empty() => {
-                            said("Your pilot is made.", View::One(which(&a)))
+                            said(&format!("Your pilot is made.{but}"), View::One(which(&a)))
                         }
                         None => said(
-                            "Your pilot is made. Now the code that was sent to your address.",
+                            &format!(
+                                "Your pilot is made. Now the code that was sent to your \
+                                 address.{but}"
+                            ),
                             View::Linked(which(&a), false),
                         ),
                     }
                 }
                 View::Enter(book) => {
                     let mut t = talk(&dir, &all, &book)?;
-                    let a = pilot::enter(&dir, &mut t, (&name, &password), &label)?;
+                    let mut a = pilot::enter(&dir, &mut t, (&name, &password), "")?;
                     chosen(&dir, Some(&a.id));
-                    said("This computer knows you from now on.", View::One(which(&a)))
+                    let but = staying(&mut a, &mut t);
+                    said(&format!("You are logged in.{but}"), View::One(which(&a)))
                 }
                 View::Forgot(book) => {
                     pilot::mail(&mut talk(&dir, &all, &book)?, &name, &email)?;
@@ -887,17 +949,21 @@ impl Window {
                 View::Code(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let who = (&name[..], &code[..], &new[..]);
-                    let a = pilot::recover(&dir, &mut t, who, others, &label)?;
+                    let mut a = pilot::recover(&dir, &mut t, who, false, "")?;
                     chosen(&dir, Some(&a.id));
+                    let but = staying(&mut a, &mut t);
                     said(
-                        "You have your pilot back, with the new password.",
+                        &format!("You have your pilot back, with the new password.{but}"),
                         View::One(which(&a)),
                     )
                 }
                 View::Change(w) => {
                     let mut a = open(&dir, w)?;
                     a.change(&mut talk(&dir, &all, &w.0)?, &password, &new)?;
-                    said("You have a new password.", View::One(w))
+                    said(
+                        "You have a new password. Everybody else is logged out.",
+                        View::One(w),
+                    )
                 }
                 View::Email(w) => {
                     let mut a = open(&dir, w)?;
@@ -921,11 +987,6 @@ impl Window {
                     a.rename(&mut talk(&dir, &all, &w.0)?, &password, &name)?;
                     said("That is your name from now on.", View::One(w))
                 }
-                View::Remove(w, device) => {
-                    let mut a = open(&dir, w)?;
-                    a.remove(&mut talk(&dir, &all, &w.0)?, &password, &device, &code)?;
-                    said("That computer is off your list.", View::One(w))
-                }
             }
         });
     }
@@ -946,7 +1007,7 @@ impl Window {
     /// A line to type into.
     fn row(&self, f: Field) -> Line {
         let label = match f {
-            Field::Name if matches!(self.view, View::Rename(_)) => "New name:",
+            Field::Name if matches!(self.view, View::Rename(_) | View::Plain) => "New name:",
             Field::Name => "Name:",
             Field::Password => "Password:",
             Field::New if self.fields.iter().any(|x| x.0 == Field::Password) => "New password:",
@@ -960,7 +1021,6 @@ impl Window {
             Field::Code => "Code:",
             Field::Old => "Address before:",
             Field::OldCode => "Code from there:",
-            Field::Label => "This computer:",
         };
         let hidden = matches!(f, Field::Password | Field::New | Field::Again) && !self.made;
         let t = self.value(f);
@@ -1013,24 +1073,32 @@ impl Window {
     fn all_lines(&self) -> Vec<Line> {
         let mut out = vec![
             Line::from(grey(
-                "With a pilot your name and your record are yours in every zone of a directory, on \
-                 every computer of yours. Without one you can still play, with ^ before your name.",
+                "With a pilot your name and your record are yours in every zone, on every computer. \
+                 Without one you can still play, with ^ before your name.",
             )),
             Line::default(),
         ];
+        let plain = match &self.name[..] {
+            "" => grey("none yet"),
+            n => text(format!("^{n}")),
+        };
+        out.push(
+            Line::from(grey("  Your name without a pilot: "))
+                .and(plain)
+                .end(button("[Change]", Hit::Go(View::Plain))),
+        );
+        out.push(Line::default());
         for (a, k) in self.accounts.iter().zip(&self.known) {
             let at = match self.directory_of(&a.book) {
                 // (While they are being asked nobody knows.)
-                at if at.is_empty() && self.looking.is_none() => {
-                    "directory not found right now".into()
-                }
+                at if at.is_empty() && self.looking.is_none() => "PFRS not found right now".into(),
                 at => at,
             };
             let line = Line::from(text(format!("  {:<25}", a.name))).and(grey(format!("{at:<34}")));
-            let line = if k.is_in {
-                line
-            } else {
-                line.and(bad("not on this computer any more"))
+            let line = match (k.is_in, k.stays) {
+                (true, _) => line.and(text("logged in")),
+                (_, true) => line.and(grey("logged in once the PFRS answers")),
+                _ => line.and(bad("not logged in")),
             };
             out.push(
                 line.end(button("[Open]", Hit::Go(View::One(which(a)))))
@@ -1049,14 +1117,15 @@ impl Window {
         } else if self.dbs.is_empty() {
             out.push(
                 Line::from(grey(
-                    "None of your directories has a pilot database, or none answers.",
+                    "None of your directories leads to a Pilot Flight Reporting System (PFRS), or it \
+                     doesn't answer. You can play all the same, with ^ before your name.",
                 ))
                 .end(button("[Look again]", Hit::Look)),
             );
         }
         for d in &self.dbs {
             out.push(head(format!(
-                "Pilot database of the directory {}",
+                "Pilot Flight Reporting System (PFRS), by way of {}",
                 d.directory
             )));
             out.push(
@@ -1064,10 +1133,8 @@ impl Window {
                     .end(button("[Make a pilot...]", Hit::Go(View::Make(d.book)))),
             );
             out.push(
-                Line::from(grey("  Your pilot is on another computer?")).end(button(
-                    "[Name and password...]",
-                    Hit::Go(View::Enter(d.book)),
-                )),
+                Line::from(grey("  You have a pilot?"))
+                    .end(button("[Log in...]", Hit::Go(View::Enter(d.book)))),
             );
             out.push(Line::default());
         }
@@ -1085,7 +1152,7 @@ impl Window {
             ))];
         };
         let label = |t: &str| Line::from(grey(format!("{t:<18}")));
-        let here = p.state.devices.contains(&a.key.id());
+        let here = k.is_in;
         let mut out = Vec::new();
         let reset = p.state.reset.filter(|r| unix() < r.1 + TELLS);
         if let Some((_, when)) = reset {
@@ -1102,15 +1169,14 @@ impl Window {
         let flown = k.flown;
         let line = label("Name:").and(text(a.name.clone()));
         out.push(match (here, flown) {
-            (true, true) => line
+            (_, true) => line
                 .and(grey("   you fly this one"))
                 .end(button("[Play without a pilot]", Hit::Without(w.0))),
-            (true, false) => line.end(button("[Fly this one]", Hit::Fly(w))),
-            _ => line,
+            _ => line.end(button("[Fly this one]", Hit::Fly(w))),
         });
         if a.clash {
             out.push(Line::from(bad(
-                "Another pilot had this name first in your directory. There you are shown with a \
+                "Another pilot had this name first. There you are shown with a \
                  number behind it. Take another name: password, record and chats stay.",
             )));
             out.push(Line::from(button(
@@ -1120,14 +1186,17 @@ impl Window {
         }
         let at = self.directory_of(&a.book);
         if !at.is_empty() {
-            out.push(label("Database:").and(text(at)));
+            out.push(label("PFRS by way of:").and(text(at)));
         }
         if !here {
             out.push(Line::default());
-            out.push(Line::from(grey(
-                "This computer isn't on his list any more.",
-            )));
-            let b = button("[Name and password...]", Hit::Go(View::Enter(w.0)));
+            out.push(match k.stays {
+                true => Line::from(grey(
+                    "You stay logged in on this computer: it goes on once the PFRS answers.",
+                )),
+                false => Line::from(bad("You aren't logged in.")),
+            });
+            let b = button("[Log in...]", Hit::Go(View::Enter(w.0)));
             out.push(Line::from(b));
             return out;
         }
@@ -1147,26 +1216,26 @@ impl Window {
             (_, true) => line
                 .and(bad("none linked"))
                 .end(button("[Link one...]", Hit::Go(View::Email(w)))),
-            _ => line.and(grey("this pilot database sends no emails")),
+            _ => line.and(grey("this PFRS sends no emails")),
         });
         if !on {
             out.push(Line::from(bad(NO_EMAIL)));
         }
         out.push(Line::default());
-        out.push(head("Computers he is on"));
-        let known = self.computers.as_ref().filter(|c| c.0 == w).map(|c| &c.1);
-        for d in &p.state.devices {
-            let c = known.and_then(|k| k.iter().find(|c| c.key == *d));
-            let name = c.map_or("(unknown)", |c| &c.label[..]);
-            let line = Line::from(text(format!("  {name:<26}")));
-            out.push(if *d == a.key.id() {
-                line.and(grey("this one"))
-            } else {
-                let seen = c.map_or(String::new(), |c| format!("last here on {}", day(c.seen)));
-                line.and(grey(seen))
-                    .end(button("[Remove...]", Hit::Go(View::Remove(w, *d))))
-            });
-        }
+        let line = label("This computer:");
+        out.push(match k.stays {
+            true => line
+                .and(text("you stay logged in"))
+                .end(button("[Ask me at every start]", Hit::Stays(w, false))),
+            false => line
+                .and(text("your password is asked for at every start"))
+                .end(button("[Stay logged in]", Hit::Stays(w, true))),
+        });
+        out.push(
+            Line::default()
+                .end(button("[Log out everywhere...]", Hit::Go(View::Out(w))))
+                .end(button("[Log out]", Hit::LogOut(w))),
+        );
         out
     }
 
@@ -1174,14 +1243,14 @@ impl Window {
     fn form(&self) -> Vec<Line> {
         let (about, label): (&str, &str) = match self.view {
             View::Make(_) => (
-                "The name is yours in every zone of this pilot database. The password never leaves \
-                 this computer, not even to the database; take several words. The database keeps \
+                "The name is yours in every zone that uses this PFRS. The password never leaves \
+                 this computer, not even to the PFRS; take several words. The PFRS keeps \
                  just a scrambled mark of the email address.",
                 "[Make this pilot]",
             ),
             View::Enter(_) => (
-                "Name and password of your pilot. From then on this computer knows you.",
-                "[Enter]",
+                "Name and password of your pilot.",
+                "[Log in]",
             ),
             View::Forgot(_) => (
                 "A code is sent to the email address linked to this pilot. With it you choose a \
@@ -1190,19 +1259,34 @@ impl Window {
             ),
             View::Code(_) => (
                 "Type the code from the email within 10 minutes, and choose a new password. It \
-                 counts at once.",
+                 counts at once, and everybody else who is logged in as you is logged out.",
                 "[Take the new password]",
             ),
-            View::Change(_) => ("All your computers stay on the list.", "[Change it]"),
+            View::Change(_) => (
+                "On your other computers you type the new one from then on. Whoever is in a zone as \
+                 you stays there until he leaves.",
+                "[Change it]",
+            ),
+            View::Plain => (
+                "Online you have this name, with ^ in front of it, while you have no pilot, or while \
+                 the PFRS can't be reached. Your LAN name is another one: Local VS.",
+                "[Take this name]",
+            ),
+            View::Out(_) => (
+                "On every computer, this one too, your password is needed again, also where you \
+                 chose to stay logged in. Whoever is in a zone as you stays there until he leaves. \
+                 If somebody knows your password, change it instead: that logs everybody else out, \
+                 too.",
+                "[Log out everywhere]",
+            ),
             View::Email(w) if self.needs_old(w) => (
                 "If you forget your password, a code sent to this address gives you your pilot \
-                 back. To change it here a code goes to the address you had before, too. On the \
-                 computer that is first in your list you don't need that one.",
+                 back. To change it, a code goes to the address you had before, too.",
                 "[Send me the codes]",
             ),
             View::Email(_) => (
                 "If you forget your password, a code sent to this address gives you your pilot \
-                 back. The database keeps only a scrambled mark of the address. A code goes there \
+                 back. The PFRS keeps only a scrambled mark of the address. A code goes there \
                  now, so that a slip shows.",
                 "[Send me a code]",
             ),
@@ -1215,17 +1299,6 @@ impl Window {
                  address you had before.",
                 "[Link the new address]",
             ),
-            View::Remove(w, d) if self.needs_code(w, &d) => (
-                "That computer is on your list longer than this one. So that nobody who only \
-                 learned your password can shut you out, this needs a code from your email: type \
-                 your address, and press [Send me a code].",
-                "[Remove it]",
-            ),
-            View::Remove(..) => (
-                "That computer can't fly your pilot any more. If it was stolen, change your \
-                 password too.",
-                "[Remove it]",
-            ),
             View::Rename(_) => (
                 "Your old name stays taken, so nobody can pass for you with it.",
                 "[Take this name]",
@@ -1235,26 +1308,12 @@ impl Window {
         let mut out = vec![Line::from(grey(about)), Line::default()];
         for (f, _) in self.fields.iter().filter(|f| self.has(f.0)) {
             let row = self.row(*f);
-            out.push(match (f, self.view) {
-                (Field::Email, View::Remove(..)) => row.end(button("[Send me a code]", Hit::Mail)),
-                _ => row,
-            });
+            out.push(row);
         }
         match self.view {
             View::Make(_) if self.value(Field::Email).trim().is_empty() => {
                 out.push(Line::default());
                 out.push(Line::from(bad(NO_EMAIL)));
-            }
-            View::Code(_) => {
-                let (now, other) = match self.alone {
-                    true => ("signed out", "[Let them stay]"),
-                    false => ("stay on your list", "[Sign them out]"),
-                };
-                out.push(
-                    Line::from(grey(format!("  {:<18}", "Other computers:")))
-                        .and(text(now))
-                        .end(button(other, Hit::Others(!self.alone))),
-                );
             }
             _ => {}
         }
@@ -1262,6 +1321,19 @@ impl Window {
             out.push(Line::from(grey(
                 "  Write this password down. Four words that mean nothing are hard to guess.",
             )));
+        }
+        if matches!(self.view, View::Make(_) | View::Enter(_) | View::Code(_)) {
+            let t = match self.stay {
+                true => "[x] Stay logged in on this computer",
+                false => "[ ] Stay logged in on this computer",
+            };
+            out.push(Line::default());
+            out.push(Line::from(grey("  ")).and(button(t, Hit::Stay(!self.stay))));
+            if self.stay {
+                out.push(Line::from(grey(
+                    "  Not on a computer that others use: whoever sits there is you, then.",
+                )));
+            }
         }
         out.push(Line::default());
         out.push(Line::from(button(label, Hit::Do)));
@@ -1291,7 +1363,7 @@ impl Window {
                     true => Line::from(grey("Password forgotten?"))
                         .end(button("[A code by email...]", Hit::Go(View::Forgot(b)))),
                     false => Line::from(grey(
-                        "This pilot database sends no emails: a forgotten password can't be reset.",
+                        "This PFRS sends no emails: a forgotten password can't be reset.",
                     )),
                 });
             }
@@ -1358,11 +1430,12 @@ impl Pages for Window {
         match self.view {
             View::All | View::One(_) => "Your pilot",
             View::Make(_) => "Make a pilot",
-            View::Enter(_) => "Your pilot on this computer",
+            View::Enter(_) => "Log in",
+            View::Out(_) => "Log out everywhere",
+            View::Plain => "Your name without a pilot",
             View::Forgot(_) | View::Code(_) => "Password forgotten",
             View::Change(_) => "Another password",
             View::Email(_) | View::Linked(..) => "Your email address",
-            View::Remove(..) => "Remove a computer",
             View::Delete(_) => "Delete a pilot",
             View::Rename(_) => "Another name",
         }
@@ -1371,7 +1444,7 @@ impl Pages for Window {
         let back = match self.view {
             View::All => None,
             View::Change(w) | View::Email(w) | View::Linked(w, _) => Some(View::One(w)),
-            View::Remove(w, _) | View::Rename(w) => Some(View::One(w)),
+            View::Out(w) | View::Rename(w) => Some(View::One(w)),
             _ => Some(View::All),
         };
         let mut all = Vec::new();

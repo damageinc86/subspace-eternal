@@ -124,6 +124,8 @@ struct Joining {
     agreed: Option<bool>,
     /// The same once more, after a question.
     again: Then,
+    /// The zone lets players without a pilot in.
+    guests: bool,
     /// The zone wants tickets of pilots, of the database with this key.
     tickets: Option<net::player::Id>,
     /// Why we have none.
@@ -214,6 +216,14 @@ pub struct Lan {
     guest: bool,
     /// Names of the pilots on this computer, for the list.
     pilots: Vec<String>,
+    /// The pilot he flies, and whether he is logged in, or stays so.
+    who: Option<(String, net::player::Id, bool, bool)>,
+    /// How it is with the PFRS, as last looked; and when.
+    standing: Option<pilots::Standing>,
+    standing_at: Option<Instant>,
+    looking: Option<JoinHandle<pilots::Standing>>,
+    /// The first start asked for a name; the password was asked for.
+    asked: (bool, bool),
     /// Looks for requests about them.
     news: Option<JoinHandle<pilots::News>>,
     news_at: Option<Instant>,
@@ -327,6 +337,24 @@ fn pilot_names(dir: &Path) -> Vec<String> {
     all.into_iter().map(|a| a.name).collect()
 }
 
+/// The pilot he flies: name, group, logged in, stays so.
+fn who_flies(dir: &Path) -> Option<(String, net::player::Id, bool, bool)> {
+    let a = pilots::flies(&dir.join(ONLINE))?;
+    Some((a.name.clone(), a.book, a.is_logged_in(), a.stays()))
+}
+
+/// How often it is looked whether the PFRS answers, in the hangar.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// What the plate at the top left of the hangar says (owner, 2027-01-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plate {
+    pub name: String,
+    pub word: String,
+    /// All is well.
+    pub good: bool,
+}
+
 /// What was typed, for a zone.
 fn read_address(text: &str) -> Result<Target, String> {
     Target::read(text, server::FIRST_PORT)
@@ -348,6 +376,11 @@ impl Lan {
             },
             in_menu: Vec::new(),
             pilots: pilot_names(&dir),
+            who: who_flies(&dir),
+            standing: None,
+            standing_at: None,
+            looking: None,
+            asked: (false, false),
             account: None,
             without: HashSet::new(),
             guest: false,
@@ -403,7 +436,8 @@ impl Lan {
     pub fn dev_start(&mut self, ship: ShipKind) -> Option<Next> {
         let var = |k: &str| std::env::var(k).ok();
         if let Some(n) = var("SSR_LAN_NAME") {
-            self.profile.name = server::name::clean(&n);
+            let n = server::name::clean(&n);
+            (self.profile.name, self.profile.lan) = (n.clone(), n);
             self.profile.firewall_told = true;
         }
         if let Some(key) = var("SSR_LAN_DEPLOY") {
@@ -414,6 +448,9 @@ impl Lan {
             Some("pilot") => Some(pilots::View::All),
             Some("pilot-make") => Some(pilots::View::Make(none.0)),
             Some("pilot-forgot") => Some(pilots::View::Forgot(none.0)),
+            Some("pilot-enter") => Some(pilots::View::Enter(none.0)),
+            Some("pilot-plain") => Some(pilots::View::Plain),
+            Some("pilot-out") => Some(pilots::View::Out(none)),
             Some("pilot-code") => Some(pilots::View::Code(none.0)),
             Some("pilot-codes") => Some(pilots::View::Linked(none, true)),
             _ => None,
@@ -423,6 +460,9 @@ impl Lan {
         }
         self.dialog = match var("SSR_LAN").as_deref() {
             Some("name") => Some(Dialog::name("Dave", Then::Nothing)),
+            Some("lan-name") => Some(Dialog::LanName {
+                text: "Dave".into(),
+            }),
             Some("address") => Some(Dialog::address()),
             Some("firewall") => Some(Dialog::firewall(Then::Nothing)),
             Some("quit") => Some(Dialog::Quit { inside: 2 }),
@@ -517,10 +557,10 @@ impl Lan {
 
     /// What we answer to those who look.
     fn publish(&mut self) {
-        let host = if self.profile.name.is_empty() {
+        let host = if self.profile.lan.is_empty() {
             "?"
         } else {
-            &self.profile.name
+            &self.profile.lan
         };
         let fingerprint = self
             .identity
@@ -587,10 +627,10 @@ impl Lan {
         }
         // (An address is for zones elsewhere: in Online Zones. Owner,
         // 2026-12-31.)
-        local.push(Row::on(if self.profile.name.is_empty() {
-            "Choose your player name...".into()
+        local.push(Row::on(if self.profile.lan.is_empty() {
+            "Choose your LAN name...".into()
         } else {
-            format!("Your name: {}  (change)", self.profile.name)
+            format!("Your LAN name: {}  (change)", self.profile.lan)
         }));
         self.picks.push(Pick::Name);
 
@@ -1152,7 +1192,10 @@ impl Lan {
             // (Its buttons: [`Lan::choose_online`].)
             Pick::Directory(_) => None,
             Pick::Name => {
-                self.dialog = Some(Dialog::name(&self.profile.name, Then::Nothing));
+                self.dialog = Some(match &self.profile.lan[..] {
+                    "" => Dialog::name(&self.profile.suggested, Then::Nothing),
+                    n => Dialog::LanName { text: n.to_owned() },
+                });
                 None
             }
             Pick::Address => {
@@ -1223,6 +1266,105 @@ impl Lan {
         self.news_at = None;
     }
 
+    /// What he is called online without a pilot, or while nobody can say that he is
+    /// him.
+    fn guest_name(&self) -> String {
+        match &self.who {
+            Some(w) => w.0.clone(),
+            None => self.profile.name.clone(),
+        }
+    }
+
+    /// The pilots on this computer may be others now.
+    fn look_who(&mut self) {
+        self.pilots = pilot_names(&self.dir);
+        self.who = who_flies(&self.dir);
+    }
+
+    /// Every frame. `hangar`: he stands in it, with no window open. The first start
+    /// asks for a name; then, once the PFRS answers, for the password, unless he stays
+    /// logged in.
+    pub fn see_to_names(&mut self, hangar: bool) {
+        if self.looking.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Some(Ok(s)) = self.looking.take().map(JoinHandle::join) {
+                if self.standing.as_ref().map(|o| o.answers) != Some(s.answers) {
+                    event(format_args!("online: the PFRS answers: {}", s.answers));
+                }
+                self.standing = Some(s);
+                self.look_who();
+            }
+        }
+        if !hangar {
+            return;
+        }
+        let due = (self.standing_at).is_none_or(|t| t.elapsed() >= LOOK_AGAIN);
+        if due && self.looking.is_none() {
+            self.standing_at = Some(Instant::now());
+            let (dir, all) = (self.dir.join(ONLINE), self.directories.addresses());
+            self.looking = Some(std::thread::spawn(move || pilots::standing(&dir, &all)));
+        }
+        if self.dialog.is_some() {
+            return;
+        }
+        if self.profile.name.is_empty() {
+            if !std::mem::replace(&mut self.asked.0, true) {
+                self.dialog = Some(Dialog::name(&self.profile.suggested, Then::Nothing));
+            }
+            return;
+        }
+        if let Some(why) = self.standing.as_mut().and_then(|s| s.copied.take()) {
+            self.dialog = Some(Dialog::note("Your pilot", &why));
+            return;
+        }
+        let there = self.standing.as_ref().is_some_and(|s| s.answers);
+        if let Some((_, book, false, false)) = self.who {
+            if there && !std::mem::replace(&mut self.asked.1, true) {
+                self.open_pilots(pilots::View::Enter(book));
+            }
+        }
+    }
+
+    /// What the plate in the hangar says.
+    pub fn plate(&self) -> Plate {
+        let plate = |name: &str, word: String, good| Plate {
+            name: name.to_owned(),
+            word,
+            good,
+        };
+        let there = self.standing.as_ref().map(|s| s.answers);
+        match (&self.who, there) {
+            (None, _) if self.profile.name.is_empty() => {
+                plate("?", "click to choose a name".into(), false)
+            }
+            (None, _) => plate(
+                &self.profile.name,
+                "name on this computer only".into(),
+                false,
+            ),
+            (Some((n, _, true, _)), Some(true)) => plate(n, "confirmed in the PFRS".into(), true),
+            (Some((n, _, false, false)), _) => {
+                plate(n, format!("not logged in: you are ^{n}"), false)
+            }
+            (Some((n, ..)), None) => plate(n, "asking the PFRS...".into(), false),
+            (Some((n, _, _, _)), Some(false)) => {
+                plate(n, format!("PFRS away: you may be ^{n}"), false)
+            }
+            (Some((n, _, false, true)), Some(true)) => plate(n, "logging in...".into(), false),
+        }
+    }
+
+    /// The plate was clicked.
+    pub fn plate_clicked(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        if self.profile.name.is_empty() {
+            self.dialog = Some(Dialog::name(&self.profile.suggested, Then::Nothing));
+            return;
+        }
+        self.open_pilots(pilots::View::All);
+    }
+
     /// Every frame: did somebody change the password of one of our pilots?
     fn watch_pilots(&mut self) {
         let due = self.news_at.is_none_or(|t| t.elapsed() >= self.news_wait);
@@ -1251,7 +1393,7 @@ impl Lan {
 
     /// Nobody plays without a name: ask for it first if there is none.
     fn ask_name_then(&mut self, then: Then) -> Option<Next> {
-        if self.profile.name.is_empty() {
+        if self.profile.name.is_empty() || self.profile.lan.is_empty() {
             self.dialog = Some(Dialog::name(&self.profile.suggested, then));
             return None;
         }
@@ -1305,9 +1447,31 @@ impl Lan {
     pub fn answered(&mut self, answer: Answer, ship: ShipKind) -> Option<Next> {
         let d = self.dialog.take()?;
         match (d, answer) {
-            (Dialog::Pilot(_), _) => {
-                self.pilots = pilot_names(&self.dir);
+            (Dialog::Pilot(w), _) => {
+                if let Some(name) = w.0.borrow_mut().new_name.take() {
+                    self.profile.name = name;
+                    self.save_profile();
+                }
+                self.look_who();
                 None
+            }
+            (Dialog::LoggedOut { book, .. }, Answer::Yes) => {
+                self.open_pilots(pilots::View::Enter(book));
+                None
+            }
+            (
+                Dialog::LoggedOut {
+                    guests: true,
+                    book,
+                    then,
+                    ..
+                },
+                Answer::No,
+            ) => {
+                self.without.insert(book);
+                // (The zone may use another group's pilots.)
+                self.without.extend(self.zone_book);
+                self.go(then)
             }
             (Dialog::Asked { view, .. }, Answer::Yes) => {
                 self.open_pilots(view);
@@ -1347,9 +1511,17 @@ impl Lan {
                     self.dialog = Some(Dialog::name("", then));
                     return None;
                 }
-                self.profile.name = name;
+                self.profile.begin(&name);
                 self.save_profile();
                 self.go(then)
+            }
+            (Dialog::LanName { text }, Answer::Yes) => {
+                let name = server::name::clean(&text);
+                if !name.is_empty() {
+                    self.profile.lan = name;
+                    self.save_profile();
+                }
+                None
             }
             (Dialog::Address { text }, Answer::Yes) => match read_address(&text) {
                 Ok(to) => self.ask_name_then(Then::Join(to, None, Way::Typed, ship)),
@@ -1445,7 +1617,7 @@ impl Lan {
         let about = About {
             zone: zone.key.clone(),
             zone_name: zone_name.clone(),
-            host: self.profile.name.clone(),
+            host: self.profile.lan.clone(),
             arenas: zone.arenas(),
             copies: zone.copies(),
             files: zone.files.clone(),
@@ -1590,6 +1762,7 @@ impl Lan {
             own,
             home,
             agreed: None,
+            guests: true,
             again,
             tickets: None,
             without: None,
@@ -1627,6 +1800,18 @@ impl Lan {
         }
     }
 
+    /// We go in without the pilot this computer has: with another key than his, if his
+    /// number was this computer's once.
+    fn without_pilot(&mut self) {
+        self.account = None;
+        let own = self.key.as_ref().map(Key::id);
+        let his = accounts::pilot::Account::all(&self.dir.join(ONLINE));
+        if own.is_some_and(|id| his.iter().any(|a| a.id == id)) {
+            self.guest = true;
+            self.key = Key::at(&self.folder().join(GUEST)).ok();
+        }
+    }
+
     /// `connection`: this connection's number, which our key proves us on.
     /// `pass`: with a ticket in it, for a zone that wants one.
     fn hello(
@@ -1646,7 +1831,8 @@ impl Lan {
             arena,
             who: match pilot {
                 Some(a) => Who::Pass(pass.unwrap_or_else(|| a.pass()).encode()),
-                None => Who::Guest(self.profile.name.clone()),
+                None if self.online => Who::Guest(self.guest_name()),
+                None => Who::Guest(self.profile.lan.clone()),
             },
             ship: ship.index() as u8,
             // Only our own beacon learns our secret.
@@ -1654,6 +1840,13 @@ impl Lan {
             key: me.as_ref().map_or(net::player::NOBODY, |(k, _)| k.id()),
             proof: me.map_or([0; 64], |(k, c)| k.prove(&c)),
         }
+    }
+
+    fn as_guest_now(&self) -> String {
+        format!(
+            "The PFRS can't be reached, so nobody can confirm who you are: you play as ^{} for now.",
+            self.guest_name()
+        )
     }
 
     /// Everything is ready: in, or first a ticket for our pilot.
@@ -1665,7 +1858,13 @@ impl Lan {
                 let all = self.directories.addresses();
                 Stage::Ticket(ticket::fetch(&self.folder(), all, who, db))
             }
-            None => self.say_hello(j, None),
+            None => {
+                // (Only logged in he can show that he is the pilot.)
+                if self.account.as_ref().is_some_and(|a| !a.is_in()) {
+                    self.without_pilot();
+                }
+                self.say_hello(j, None)
+            }
         }
     }
 
@@ -1695,6 +1894,7 @@ impl Lan {
             own,
             home: !self.online,
             agreed: None,
+            guests: true,
             again: Then::Nothing,
             tickets: None,
             without: None,
@@ -1831,6 +2031,24 @@ impl Lan {
                         }
                         Err(why) => {
                             event(format_args!("lan: no ticket after {ms} ms: {why}"));
+                            self.look_who();
+                            let out = why == accounts::pilot::LOGGED_OUT
+                                || why == accounts::pilot::COPIED;
+                            let who = self.who.clone().filter(|_| out);
+                            if let Some((name, book, ..)) = who {
+                                self.account = None;
+                                self.dialog = Some(Dialog::LoggedOut {
+                                    name,
+                                    guests: j.guests,
+                                    book,
+                                    then: j.again.clone(),
+                                });
+                                // (He knows why.)
+                                return Err(String::new());
+                            }
+                            // (Never stuck: owner, 2027-01-01.)
+                            self.said.push(self.as_guest_now());
+                            self.without_pilot();
                             j.without = Some(why);
                             None
                         }
@@ -1858,7 +2076,7 @@ impl Lan {
                 LinkEvent::Closed(why) => {
                     // (The zone can't know what went wrong here.)
                     return Err(match j.without.take() {
-                        Some(w) if why.contains("got no ticket") => format!("{why} ({w})"),
+                        Some(w) if why.contains("only for pilots") => format!("{w} {why}"),
                         _ => why,
                     });
                 }
@@ -1900,30 +2118,43 @@ impl Lan {
                     tickets,
                 },
             ) => {
-                j.tickets = tickets;
+                (j.tickets, j.guests) = (tickets, guests);
                 self.set_online(public || !j.home);
                 self.zone_book = pilots;
                 if let Some(book) = pilots.filter(|_| self.online) {
-                    self.account = pilots::account(&self.dir.join(ONLINE), &book);
-                    let without = pilots::without(&self.dir.join(ONLINE), &book);
-                    let asked = guests && (without || self.without.contains(&book));
+                    let dir = self.dir.join(ONLINE);
+                    self.look_who();
+                    self.account = pilots::account(&dir, &book);
+                    let without = pilots::without(&dir, &book);
+                    let asked = without || self.without.contains(&book);
+                    // (Nobody can log in now: no use asking.)
+                    let away = self.standing.as_ref().is_some_and(|s| !s.answers);
+                    let asked = guests && (asked || away && self.who.is_some());
                     if self.account.is_none() && !asked {
-                        self.dialog = Some(Dialog::NoPilot {
-                            zone: server::name::clean(&zone_name),
-                            guests,
-                            name: self.profile.name.clone(),
-                            book,
-                            then: j.again.clone(),
+                        let (zone, then) = (server::name::clean(&zone_name), j.again.clone());
+                        self.dialog = Some(match &self.who {
+                            Some((name, book, ..)) => Dialog::LoggedOut {
+                                name: name.clone(),
+                                guests,
+                                book: *book,
+                                then,
+                            },
+                            None => Dialog::NoPilot {
+                                zone,
+                                guests,
+                                name: self.guest_name(),
+                                book,
+                                then,
+                            },
                         });
                         // (He knows why.)
                         return Err(String::new());
                     }
-                    let own = self.key.as_ref().map(Key::id);
-                    let his = accounts::pilot::Account::all(&self.dir.join(ONLINE));
-                    let his = |id| his.iter().any(|a| a.id == id);
-                    if self.account.is_none() && own.is_some_and(his) {
-                        self.guest = true;
-                        self.key = Key::at(&self.folder().join(GUEST)).ok();
+                    if self.account.is_none() {
+                        if away && self.who.is_some() {
+                            self.said.push(self.as_guest_now());
+                        }
+                        self.without_pilot();
                     }
                 }
                 self.zone_name = server::name::clean(&zone_name);
@@ -2214,7 +2445,7 @@ mod tests {
         // A second player: what the beacon tells him about the first while
         // he still watches the join screen waits for him.
         let mut b = lan("second");
-        b.profile.name = "Dave".into();
+        b.profile.begin("Dave");
         let to = format!("127.0.0.1:{}", l.beacons[0].beacon.port());
         b.dialog = Some(Dialog::Address { text: to });
         assert_eq!(b.answered(Answer::Yes, ship), Some(Next::Fly));
@@ -2279,6 +2510,7 @@ mod tests {
             own: false,
             home: true,
             agreed: None,
+            guests: true,
             again: Then::Nothing,
             tickets: None,
             without: None,
@@ -2311,6 +2543,7 @@ mod tests {
             own: false,
             home: true,
             agreed: None,
+            guests: true,
             again: Then::Nothing,
             tickets: None,
             without: None,
@@ -2322,7 +2555,7 @@ mod tests {
     #[test]
     fn nobody_there_is_said_in_words() {
         let mut l = lan("nobody");
-        l.profile.name = "Dave".into();
+        l.profile.begin("Dave");
         l.dialog = Some(Dialog::Address {
             text: "127.0.0.1:47123".into(),
         });
@@ -2343,7 +2576,7 @@ mod tests {
     fn joining_while_somebody_flies_always_works() {
         let _alone = alone();
         let mut host = lan("busyhost");
-        host.profile.name = "Host".into();
+        host.profile.begin("Host");
         host.profile.firewall_told = true;
         assert_eq!(host.choose_deploy(0), Some(Next::Beacons));
         let to: std::net::SocketAddr = (Ipv4Addr::LOCALHOST, host.beacons[0].beacon.port()).into();
@@ -2364,7 +2597,7 @@ mod tests {
         let mut failed = 0;
         for i in 0..100 {
             let mut b = lan(&format!("guest{i}"));
-            b.profile.name = "Guest".into();
+            b.profile.begin("Guest");
             b.join(to.into(), None, Way::Typed, ship).unwrap();
             let r = loop {
                 assert!(Instant::now() < end);
@@ -2403,7 +2636,7 @@ mod tests {
         let _alone = alone();
         let mut h = lan("ownhost");
         testzone::build(&h.base);
-        h.profile.name = "Dave".into();
+        h.profile.begin("Dave");
         h.profile.firewall_told = true;
         let ship = ShipKind::Spider;
         h.lists(vec!["warzone night".into()]);
@@ -2413,7 +2646,7 @@ mod tests {
         assert!(h.take_new_files(), "it got its numbers");
 
         let mut g = lan("ownguest");
-        g.profile.name = "Ann".into();
+        g.profile.begin("Ann");
         testzone::put(&g.base, "conf/pub/pub.conf", b"; Ann's own");
         g.dialog = Some(Dialog::Address {
             text: format!("127.0.0.1:{port}"),
@@ -2495,7 +2728,7 @@ mod tests {
         let _alone = alone();
         let mut h = lan("duelhost");
         testzone::build_duels(&h.base);
-        h.profile.name = "Dave".into();
+        h.profile.begin("Dave");
         h.profile.firewall_told = true;
         let ship = ShipKind::Warbird;
         h.lists(vec!["duels".into()]);
@@ -2506,7 +2739,7 @@ mod tests {
         let mut all: Vec<(Lan, crate::game::Game)> = Vec::new();
         for name in ["Ann", "Bob", "Cid", "Dee"] {
             let mut g = lan(&format!("duel{name}"));
-            g.profile.name = name.into();
+            g.profile.begin(name);
             assert_eq!(
                 g.go(Then::Join(to(), None, Way::Typed, ship)),
                 Some(Next::Fly)
@@ -2622,6 +2855,7 @@ mod tests {
                 own: false,
                 home: true,
                 agreed: None,
+                guests: true,
                 again: Then::Nothing,
                 tickets: None,
                 without: None,
@@ -2679,7 +2913,7 @@ mod tests {
 
         let start = |base: &Path| {
             let mut h = Lan::with_dir(base, dir.clone());
-            h.profile.name = "Dave".into();
+            h.profile.begin("Dave");
             h.profile.firewall_told = true;
             h.lists(vec!["warzone night".into()]);
             assert_eq!(h.choose_deploy(0), Some(Next::Beacons));
@@ -2707,7 +2941,7 @@ mod tests {
         let mine = |g: &Game| g.player().score();
         let ann = || {
             let mut g = Lan::with_dir(&guest_base, guest_dir.clone());
-            g.profile.name = "Ann".into();
+            g.profile.begin("Ann");
             g
         };
 
@@ -2888,7 +3122,7 @@ mod tests {
     #[test]
     fn the_lan_key_never_leaves_the_lan() {
         let mut l = lan("keys");
-        l.profile.name = "Dave".into();
+        l.profile.begin("Dave");
         let key_shown = |l: &mut Lan, home: bool, public: bool| {
             let net = net::memory::Net::new(1, 0, 0, 0);
             let (mut server, mine) = net.pair();
@@ -2900,6 +3134,7 @@ mod tests {
                 own: false,
                 home,
                 agreed: None,
+                guests: true,
                 again: Then::Nothing,
                 tickets: None,
                 without: None,
@@ -2946,7 +3181,7 @@ mod tests {
     #[test]
     fn listed_zones_are_never_home() {
         let mut l = lan("listed");
-        l.profile.name = "Dave".into();
+        l.profile.begin("Dave");
         let ship = ShipKind::Warbird;
         let to = Target::read("127.0.0.1:47990", 1).unwrap();
         let zone = online::Found {
@@ -3017,7 +3252,7 @@ mod tests {
         let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
 
         let mut g = lan("publicguest");
-        g.profile.name = "Ann".into();
+        g.profile.begin("Ann");
         let ship = ShipKind::Warbird;
         let asked = |g: &mut Lan| {
             g.join(to.into(), None, Way::Typed, ship).unwrap();
@@ -3193,16 +3428,21 @@ mod tests {
         assert_eq!((&w.name[..], w.arena), ("Ann", 1));
         ann.enter(w, ship).unwrap();
         ann.leave();
-        // She comes back: she was here. Bob wasn't. Neither waits for long.
+        // She comes back: nobody can say that it is her now. Nor of Bob. They play, with
+        // ^, at once, and are told why; also where the owner lets nobody in without.
         let began = Instant::now();
-        let w = wait(|| {
-            ann.join(to.into(), None, Way::Typed, ship).unwrap();
-            wait(|| ann.poll_joining()).ok()
-        });
-        assert_eq!(&w.name[..], "Ann");
-        bob.join(to.into(), None, Way::Typed, ship).unwrap();
-        let why = wait(|| bob.poll_joining()).unwrap_err();
-        assert!(why.contains("can't be reached"), "{why}");
+        roll.set_guests(false);
+        wait(|| roll.about().guests.then_some(()));
+        for (g, name) in [(&mut ann, "^Ann"), (&mut bob, "^Bob")] {
+            let w = wait(|| {
+                g.join(to.into(), None, Way::Typed, ship).unwrap();
+                wait(|| g.poll_joining()).ok()
+            });
+            assert_eq!((&w.name[..], w.pilot), (name, false));
+            let said = g.take_said().concat();
+            assert!(said.contains("PFRS can't be reached"), "{said}");
+            g.leave();
+        }
         assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
         // It is back.
         let db = directory::start(&h.base.join("db"), &set).unwrap();
@@ -3212,6 +3452,121 @@ mod tests {
         });
         assert_eq!(&w.name[..], "Bob");
         drop((db, d));
+    }
+
+    /// The first start asks for a name, for everything; then LAN and online go their own
+    /// ways (owner, 2027-01-01).
+    #[test]
+    fn two_names() {
+        let mut l = lan("names");
+        l.profile = Profile::default();
+        assert_eq!(l.plate().word, "click to choose a name");
+        l.see_to_names(false);
+        assert!(l.dialog.is_none(), "not before he sees the hangar");
+        l.see_to_names(true);
+        assert!(matches!(l.dialog, Some(Dialog::Name { .. })));
+        // He doesn't want to, now: nobody nags.
+        l.answered(Answer::No, ShipKind::Warbird);
+        l.see_to_names(true);
+        assert!(l.dialog.is_none());
+        l.plate_clicked();
+        let Some(Dialog::Name { text, .. }) = &mut l.dialog else {
+            panic!()
+        };
+        *text = "Dave".into();
+        l.answered(Answer::Yes, ShipKind::Warbird);
+        assert_eq!((&l.profile.name[..], &l.profile.lan[..]), ("Dave", "Dave"));
+        let p = l.plate();
+        assert_eq!(
+            (&p.name[..], &p.word[..], p.good),
+            ("Dave", "name on this computer only", false)
+        );
+        l.dialog = Some(Dialog::LanName {
+            text: "Couch".into(),
+        });
+        l.answered(Answer::Yes, ShipKind::Warbird);
+        l.open_pilots(pilots::View::Plain);
+        let Some(Dialog::Pilot(w)) = l.dialog.clone() else {
+            panic!()
+        };
+        fill(&mut w.0.borrow_mut(), &[(pilots::Field::Name, "Ace")]);
+        l.answered(Answer::No, ShipKind::Warbird);
+        assert_eq!((&l.profile.name[..], &l.profile.lan[..]), ("Ace", "Couch"));
+        let again = Profile::load(&l.dir);
+        assert_eq!((&again.name[..], &again.lan[..]), ("Ace", "Couch"));
+        // Each is shown where it belongs.
+        for (online, name) in [(false, "Couch"), (true, "Ace")] {
+            l.set_online(online);
+            let ToServer::Hello { who, .. } = l.hello(None, 0, (ShipKind::Warbird, false), None)
+            else {
+                panic!()
+            };
+            assert_eq!(who, Who::Guest(name.into()));
+        }
+    }
+
+    /// What the plate says while the PFRS comes and goes; and the next start of a game
+    /// that stays logged in, and of one that doesn't.
+    #[test]
+    fn the_plate_and_the_next_start() {
+        accounts::lock::light_work();
+        let _alone = alone();
+        let h = lan("platehost");
+        let set = directory::Settings {
+            port: 47640,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", db.port());
+        let mut g = lan("plate");
+        g.directories.add(&at).unwrap();
+        g.profile.begin("Ann");
+        let folder = g.dir.join(ONLINE);
+        let mut t = pilots::any(&folder, std::slice::from_ref(&at)).unwrap();
+        let who = ("Ann", "seven red tigers", "");
+        let mut a = accounts::pilot::make(&folder, &mut t, who, "", None).unwrap();
+        g.look_who();
+        let says = |g: &mut Lan, word: &str| {
+            wait(|| {
+                g.see_to_names(true);
+                g.standing_at = g.standing_at.filter(|_| g.looking.is_some());
+                (g.plate().word == word).then_some(())
+            });
+        };
+        says(&mut g, "confirmed in the PFRS");
+        assert!(g.dialog.is_none() && g.plate().good);
+        // The next start: it asks for the password, once.
+        let next = |g: &mut Lan| {
+            accounts::pilot::close_game(&g.dir.join(ONLINE));
+            (g.standing, g.standing_at, g.asked) = (None, None, (false, false));
+            g.look_who();
+        };
+        next(&mut g);
+        says(&mut g, "not logged in: you are ^Ann");
+        wait(|| {
+            g.see_to_names(true);
+            g.dialog.take()
+        });
+        g.see_to_names(true);
+        assert!(g.dialog.is_none());
+        a = {
+            let who = ("Ann", "seven red tigers");
+            drop(a);
+            accounts::pilot::enter(&folder, &mut t, who, "").unwrap()
+        };
+        a.stay(&mut t, true).unwrap();
+        next(&mut g);
+        says(&mut g, "confirmed in the PFRS");
+        assert!(g.dialog.is_none());
+        // Gone, and back.
+        drop((t, db));
+        says(&mut g, "PFRS away: you may be ^Ann");
+        next(&mut g);
+        says(&mut g, "PFRS away: you may be ^Ann");
+        assert!(g.dialog.is_none(), "no use asking");
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        says(&mut g, "confirmed in the PFRS");
+        drop(db);
     }
 
     /// The player's other directories: one is off, one has pilots of its own and
@@ -3259,8 +3614,9 @@ mod tests {
         for _ in 0..2 {
             pilots::bring(&folder, &[good.clone(), of_old.clone()]);
         }
+        // (A directory with pilots of its own hears nothing of ours.)
         let t = pilots::any(&folder, std::slice::from_ref(&of_old)).unwrap();
-        assert!(t.marks.contains(&roll.about().pilots.unwrap()));
+        assert!(!t.marks.contains(&roll.about().pilots.unwrap()));
         let ship = ShipKind::Warbird;
         let mut comes = |all: &[&String]| {
             for a in ann.directories.addresses() {
@@ -3350,23 +3706,23 @@ mod tests {
         );
         let t = text_of(&l);
         assert!(
-            t.contains("Send again in") && t.contains("signed out"),
+            t.contains("Send again in") && t.contains("logged out"),
             "{t}"
         );
-        l.press(Hit::Others(false));
-        assert!(text_of(&l).contains("stay on your list"));
+        l.press(Hit::Stay(true));
+        assert!(text_of(&l).contains("[x] Stay logged in"));
         let got = code(1);
         fill(
             &mut l,
             &[(Field::Code, &got), (Field::New, new), (Field::Again, new)],
         );
         let t = text_of(&l);
-        assert!(t.contains("Computers he is on"), "{t}");
+        assert!(t.contains("you stay logged in"), "{t}");
         assert!(
             !t.contains("was changed with a code"),
             "he did it himself: {t}"
         );
-        // The first one stays on the list, and is told, once.
+        // The first one is logged out, and is told, once.
         let n = pilots::news(&folder("pc"), std::slice::from_ref(&at));
         assert_eq!(n.reset.map(|r| (r.0, r.1)), Some((book, "Ann".into())));
         let n = pilots::news(&folder("pc"), std::slice::from_ref(&at));
@@ -3374,22 +3730,19 @@ mod tests {
         let which = (book, accounts::pilot::Account::all(&folder("pc"))[0].id);
         let t = text_of(&open("pc", View::One(which)));
         assert!(
-            t.contains("was changed with a code") && t.contains("[Change]"),
+            t.contains("was changed with a code") && t.contains("You aren't logged in"),
             "{t}"
         );
-        // From the laptop the first one goes only with a code.
-        let first = accounts::pilot::Account::all(&folder("pc"))[0].key.id();
-        l.press(Hit::Go(View::Remove(which, first)));
-        fill_only(&mut l, &[(Field::Email, "ann@mail.com")]);
-        l.press(Hit::Mail);
+        // From the laptop: out everywhere, there too.
+        l.press(Hit::Go(View::Out(which)));
+        l.press(Hit::Do);
         settle(&mut l);
-        let got = code(2);
-        fill(&mut l, &[(Field::Code, &got), (Field::Password, new)]);
         let t = text_of(&l);
         assert!(
-            t.contains("Computers he is on") && !t.contains("[Remove...]"),
+            t.contains("You aren't logged in") && t.contains("[Log in...]"),
             "{t}"
         );
+        assert!(!accounts::pilot::Account::all(&folder("lap"))[0].stays());
         drop(db);
     }
 
@@ -3402,8 +3755,13 @@ mod tests {
         let _alone = alone();
         let h = lan("pilothost");
         let set = directory::Settings {
+            port: 47380,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let set = directory::Settings {
             port: 47390,
-            pilots: directory::Pilots::Here,
+            pilots: directory::Pilots::At(format!("127.0.0.1:{}", db.port())),
             ..Default::default()
         };
         let d = directory::start(&h.base.join("dir"), &set).unwrap();
@@ -3446,13 +3804,15 @@ mod tests {
         let b = Beacon::start_public(about, &id, arenas, book, public).unwrap();
         let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
         let known = wait(|| roll.about().pilots);
+        wait(|| (roll.now().state == "in use").then_some(()));
 
         let mut g = lan("pilotguest");
-        g.profile.name = "Ann".into();
+        g.profile.begin("Ann");
         g.directories.add(&at).unwrap();
         let ship = ShipKind::Warbird;
         let online = g.dir.join(ONLINE);
         // Without a pilot he is asked, and may go on without.
+        let before = Key::load_or_make(&online).unwrap().id();
         let ask = |g: &mut Lan| {
             g.join(to.into(), None, Way::Typed, ship).unwrap();
             wait(|| {
@@ -3485,7 +3845,7 @@ mod tests {
         w.press(Hit::Ok);
         fill(&mut w, &[(Field::Again, "seven red tigers")]);
         assert!(
-            text_of(&w).contains("Computers he is on"),
+            text_of(&w).contains("[Log out everywhere...]"),
             "{}",
             text_of(&w)
         );
@@ -3493,7 +3853,10 @@ mod tests {
         g.answered(Answer::No, ship);
         assert_eq!(g.pilots, ["Ann"]);
         let a = pilots::account(&online, &known).unwrap();
-        assert_eq!(a.id, Key::load_or_make(&online).unwrap().id());
+        assert_eq!(a.id, before, "his scores so far are his pilot's");
+        // (And this computer's number is another one now.)
+        assert_ne!(a.id, Key::load_or_make(&online).unwrap().id());
+        assert_eq!(g.plate().name, "Ann");
         g.join(to.into(), None, Way::Typed, ship).unwrap();
         let w = wait(|| g.poll_joining()).unwrap();
         assert_eq!((&w.name[..], w.pilot), ("Ann", true));
@@ -3605,7 +3968,7 @@ mod tests {
         }
         // On a second computer: the same pilot, and nothing looks wrong.
         let mut l = lan("pilotlaptop");
-        l.profile.name = "Someone".into();
+        l.profile.begin("Someone");
         l.directories.add(&at).unwrap();
         l.open_pilots(View::Enter(known));
         let Some(Dialog::Pilot(w)) = l.dialog.take() else {
@@ -3618,7 +3981,7 @@ mod tests {
             &[(Field::Name, "ann"), (Field::Password, "seven red tigers")],
         );
         assert!(
-            text_of(&w).contains("Computers he is on"),
+            text_of(&w).contains("[Log out everywhere...]"),
             "{}",
             text_of(&w)
         );
@@ -3688,7 +4051,8 @@ mod tests {
             View::Linked(which, true),
             View::Forgot(known),
             View::Code(known),
-            View::Remove(which, a.id),
+            View::Out(which),
+            View::Plain,
         ] {
             w.press(Hit::Go(v));
             settle(&mut w);
@@ -3705,7 +4069,7 @@ mod tests {
             ],
         );
         assert!(
-            text_of(&w).contains("Computers he is on"),
+            text_of(&w).contains("[Log out everywhere...]"),
             "{}",
             text_of(&w)
         );
@@ -3718,6 +4082,6 @@ mod tests {
             }
         }
         drop(b);
-        drop(d);
+        drop((d, db));
     }
 }

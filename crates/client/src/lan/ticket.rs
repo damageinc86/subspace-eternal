@@ -26,6 +26,10 @@ fn get(
 ) -> Result<Pass, String> {
     let mut a = open(dir, who)?;
     let mut t = database(dir, directories, db)?;
+    // (The game has only just started, perhaps.)
+    if !a.is_logged_in() {
+        a.resume(&mut t)?;
+    }
     let ticket = Some(a.ticket(&mut t, zone)?);
     // (His story, as it is now: the ticket says how far it goes.)
     Ok(Pass { ticket, ..a.pass() })
@@ -54,7 +58,7 @@ impl Fetching {
     /// `None`: not yet.
     pub fn done(&self) -> Option<(Result<Pass, String>, Duration)> {
         let took = self.began.elapsed();
-        let late = || Err("The pilot database doesn't answer.".to_owned());
+        let late = || Err("The PFRS doesn't answer.".to_owned());
         match self.answer.try_recv() {
             Ok(r) => Some((r, took)),
             Err(TryRecvError::Disconnected) => Some((late(), took)),

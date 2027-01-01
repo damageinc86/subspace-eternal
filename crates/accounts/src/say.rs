@@ -11,7 +11,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 13;
+pub const SPEAKS: u16 = 14;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;
@@ -163,6 +163,29 @@ pub enum Say {
         proof: Proof,
         zone: Fingerprint,
     },
+    /// This connection just proved the password (or registered, or had a code): log me in.
+    Open,
+    /// I am logged in as this pilot, with this token. First on a connection, before
+    /// anything that needs it.
+    Session {
+        pilot: Id,
+        token: [u8; 32],
+    },
+    /// "Stay logged in on this computer": what the next start has to show, scrambled.
+    Keep([u8; 32]),
+    /// The game started again: its secret, and the next one, scrambled.
+    Resume {
+        pilot: Id,
+        number: [u8; 16],
+        secret: [u8; 32],
+        next: [u8; 32],
+    },
+    /// This saved login is over.
+    Forget([u8; 16]),
+    /// I log out here; or everywhere, saved logins too.
+    LogOut {
+        everywhere: bool,
+    },
     /// On a standing line ([`crate::talk::Up`]).
     Line(Vec<u8>),
     /// Two of them keep each other up to date ([`crate::swap`]).
@@ -231,6 +254,18 @@ pub enum Tell {
     Vouched(Proof),
     Computers(Vec<Computer>),
     Ticket(Vec<u8>),
+    /// Logged in: the token for [`Say::Session`].
+    Session([u8; 32]),
+    /// A saved login, and the database's half of its lock.
+    Kept {
+        number: [u8; 16],
+        share: [u8; 32],
+    },
+    /// Logged in again with a saved one.
+    Resumed {
+        share: [u8; 32],
+        token: [u8; 32],
+    },
     /// On a standing line ([`crate::talk::Down`]).
     Line(Vec<u8>),
     Swap(Vec<u8>),
@@ -435,6 +470,17 @@ impl Say {
                 proof,
                 zone,
             } => head(20).raw(device).raw(proof).raw(zone),
+            Say::Open => head(22),
+            Say::Session { pilot, token } => head(23).raw(pilot).raw(token),
+            Say::Keep(next) => head(24).raw(next),
+            Say::Resume {
+                pilot,
+                number,
+                secret,
+                next,
+            } => (head(25).raw(pilot).raw(number)).raw(secret).raw(next),
+            Say::Forget(number) => head(26).raw(number),
+            Say::LogOut { everywhere } => head(27).u8(u8::from(*everywhere)),
             Say::Line(b) => head(14).raw(b),
             Say::Swap(b) => head(15).raw(b),
             Say::Join(c) => c.write(head(16)),
@@ -522,6 +568,22 @@ impl Say {
                 proof: r.take()?,
                 zone: r.take()?,
             },
+            22 => Say::Open,
+            23 => Say::Session {
+                pilot: r.take()?,
+                token: r.take()?,
+            },
+            24 => Say::Keep(r.take()?),
+            25 => Say::Resume {
+                pilot: r.take()?,
+                number: r.take()?,
+                secret: r.take()?,
+                next: r.take()?,
+            },
+            26 => Say::Forget(r.take()?),
+            27 => Say::LogOut {
+                everywhere: r.flag()?,
+            },
             14 => Say::Line(rest(r)),
             15 => Say::Swap(rest(r)),
             16 => Say::Join(Box::new(Card::read(r)?)),
@@ -571,6 +633,9 @@ impl Tell {
                 head(12).list(all, |w, c| w.raw(&c.key).text(&c.label).u64(c.seen))
             }
             Tell::Ticket(b) => head(20).bytes(b),
+            Tell::Session(t) => head(21).raw(t),
+            Tell::Kept { number, share } => head(22).raw(number).raw(share),
+            Tell::Resumed { share, token } => head(23).raw(share).raw(token),
             Tell::Line(b) => head(13).raw(b),
             Tell::Swap(b) => head(14).raw(b),
             Tell::Joined(c) => c.write(head(15)),
@@ -625,6 +690,15 @@ impl Tell {
                 })
             })?),
             20 => Tell::Ticket(r.bytes(crate::ticket::LONGEST)?),
+            21 => Tell::Session(r.take()?),
+            22 => Tell::Kept {
+                number: r.take()?,
+                share: r.take()?,
+            },
+            23 => Tell::Resumed {
+                share: r.take()?,
+                token: r.take()?,
+            },
             13 => Tell::Line(rest(r)),
             14 => Tell::Swap(rest(r)),
             15 => Tell::Joined(Box::new(Card::read(r)?)),

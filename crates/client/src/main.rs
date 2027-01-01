@@ -755,6 +755,16 @@ async fn main() {
         if std::mem::take(&mut chats.window.wants_pilot) {
             lan.open_pilots(lan::pilots::View::All);
         }
+        // (Nothing in front of the hangar; and no questions on pictures for the docs.)
+        let bare = matches!(&screen, Screen::Hangar(_))
+            && !settings.open
+            && bot_editor.is_none()
+            && ship_picker.is_none()
+            && mode_editor.is_none()
+            && arena_picker.is_none()
+            && add_zone.is_none()
+            && std::env::var("SSR_SCREENSHOT").is_err();
+        lan.see_to_names(bare);
         lan.look_online(
             zone_asked.is_some()
                 || matches!(&screen, Screen::Hangar(h) if h.online_open()
@@ -1467,6 +1477,13 @@ async fn main() {
                     let inside =
                         (0..h.layout.size.0).contains(&p.0) && (0..h.layout.size.1).contains(&p.1);
                     let click = !settings_was_open && is_mouse_button_pressed(MouseButton::Left);
+                    let on_plate =
+                        (menu.plate_rect(&lan.plate())).contains(Vec2::from(view::ui_mouse()));
+                    if click && on_plate && lan.dialog.is_none() {
+                        freeze_log::event("the pilot's plate clicked");
+                        lan.plate_clicked();
+                    }
+                    let click = click && !on_plate;
                     let input = hangar::HangarInput {
                         ticks,
                         // The player's own flying keys (not while a window
@@ -1645,6 +1662,7 @@ async fn main() {
                     h.draw_scene();
                     view::ui_layer();
                     h.draw_ui(&menu.font);
+                    menu.draw_plate(&lan.plate());
                     menu.draw(settings.open);
                     if let Some(ed) = &bot_editor {
                         ed.draw(&menu.font);

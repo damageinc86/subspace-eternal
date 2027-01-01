@@ -25,6 +25,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod seat;
+pub use crate::desk::sessions::{COPIED, LOGGED_OUT};
+#[doc(hidden)]
+pub use seat::close_game;
+
+/// What a saved login's file ends with.
+const SAVED: &str = "login";
+
 /// Longest wait for one answer.
 const ANSWER: Duration = Duration::from_secs(15);
 /// For a copy of all pilots, without anything new.
@@ -69,6 +77,8 @@ pub struct Talk {
     pub tickets: Option<Id>,
     /// Its clock when it answered.
     pub now: u64,
+    /// Whom this connection is logged in as.
+    shown: Option<Id>,
 }
 
 /// What answers at a directory.
@@ -130,6 +140,7 @@ impl Talk {
                     marks,
                     mail,
                     known,
+                    shown: None,
                 }))
             }
             Tell::Elsewhere(address) => {
@@ -244,10 +255,21 @@ impl Talk {
         &mut self,
         (mark, root, id): (&Id, &str, &Id),
         password: &str,
-    ) -> Result<(Key, Sealed), String> {
-        let s = stretch(mark, root, password)?;
+    ) -> Result<(Key, Seed, Sealed), String> {
         let master = new_seed()?;
-        let locked = s.lock_up(id, &master)?;
+        let sealed = self.lock_up((mark, root, id), password, &master)?;
+        Ok((Key::from_seed(&master), master, sealed))
+    }
+
+    /// This master key under this password.
+    fn lock_up(
+        &mut self,
+        (mark, root, id): (&Id, &str, &Id),
+        password: &str,
+        master: &Seed,
+    ) -> Result<Sealed, String> {
+        let s = stretch(mark, root, password)?;
+        let locked = s.lock_up(id, master)?;
         let (setting, request) = Setting::begin(&s.login).ok_or(ODD)?;
         let set = Say::Set {
             mark: *mark,
@@ -262,9 +284,7 @@ impl Talk {
             upload: keep(&upload).ok_or(ODD)?,
             locked,
         };
-        let k = Key::from_seed(&master);
-        let sealed = Sealed::new(id, &k, secret);
-        Ok((k, sealed))
+        Ok(Sealed::new(id, &Key::from_seed(master), secret))
     }
 
     /// The master key, with the password; locked too.
@@ -304,6 +324,10 @@ impl Drop for Talk {
 /// his group (the one he was made at was replaced; owner, 2026-12-28). A game
 /// keeps nothing about anybody else. `dir`: the folder of online play.
 pub fn bring(dir: &Path, a: &mut Account, t: &mut Talk) -> Result<(), String> {
+    if t.tickets.is_some() {
+        // (Nothing of his password is kept here.)
+        return a.refresh(t).map(|_| ());
+    }
     let to = dir.join("pilots");
     let kept = crate::desk::kept_lodges(&to);
     let has = kept.iter().any(|l| l.0 == a.book);
@@ -433,8 +457,14 @@ pub struct Account {
     pub book: Id,
     pub id: Id,
     pub name: String,
-    /// This computer's.
+    /// His hand here ([`seat`]); at a directory with pilots of its own, this
+    /// computer's key. (Anything, while he isn't logged in.)
     pub key: Key,
+    /// What he is logged in with.
+    seat: Option<std::sync::Arc<seat::Seat>>,
+    by_password: bool,
+    /// The last new password by email that was his own doing, here.
+    reset_here: Option<Hash>,
     /// Locked master keys, by what they open.
     locked: Vec<(Id, Vec<u8>)>,
     /// What his passwords are proven with: a directory may lose it.
@@ -520,6 +550,9 @@ impl Account {
             off: false,
             sure: false,
             unsent: None,
+            seat: None,
+            by_password: false,
+            reset_here: None,
         }
     }
 
@@ -527,7 +560,11 @@ impl Account {
     fn move_in(&mut self) -> Result<(), String> {
         let name = self.file.file_name().unwrap_or_default().to_string_lossy();
         let to = self.file.with_file_name(name.trim_start_matches(NEW));
-        for e in ["key", "pilot"] {
+        let all: &[&str] = match self.by_password {
+            true => &["pilot"],
+            false => &["key", "pilot"],
+        };
+        for e in all {
             std::fs::rename(self.file.with_extension(e), to.with_extension(e))
                 .map_err(|e| format!("{} can't be saved ({e})", to.display()))?;
         }
@@ -541,11 +578,18 @@ impl Account {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let w = W::new(6).raw(&self.book).raw(&self.id).text(&self.name);
+        let w = W::new(if self.by_password { 7 } else { 6 })
+            .raw(&self.book)
+            .raw(&self.id)
+            .text(&self.name);
         let w = w.list(&self.locked, |w, (m, l)| w.raw(m).bytes(l));
         let w = w.list(&self.sealed, |w, s| s.write(w));
         let w = w.u8(u8::from(self.clash));
         let w = w.u8(u8::from(self.off));
+        let w = match self.by_password {
+            true => w.raw(&self.reset_here.unwrap_or_default()),
+            false => w,
+        };
         // (It can be long.)
         match &self.story {
             Some(s) => s.told().write(w),
@@ -558,7 +602,10 @@ impl Account {
     pub fn save(&mut self) -> Result<(), String> {
         let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
         let at = self.file.with_extension("pilot");
-        if let Some(o) = Account::open(&at).filter(|o| o.key.id() == self.key.id()) {
+        if let Some(o) =
+            Account::open(&at).filter(|o| self.by_password || o.key.id() == self.key.id())
+        {
+            self.reset_here = self.reset_here.or(o.reset_here);
             match (&mut self.story, o.story) {
                 // (What the database says isn't undone by what we had.)
                 (Some(_), _) if self.sure => {}
@@ -584,6 +631,10 @@ impl Account {
         self.locked.drain(..old);
         let old = self.sealed.len().saturating_sub(MOST_LOCKED);
         self.sealed.drain(..old);
+        if self.by_password {
+            // (With these somebody could guess at the password in peace.)
+            (self.locked, self.sealed) = (Vec::new(), Vec::new());
+        }
         veil::write(&at, Lock::default(), &self.bytes())
     }
 
@@ -591,10 +642,14 @@ impl Account {
         let b = veil::read(file, Lock::default()).ok()?;
         let mut r = R(&b);
         // (Older ones were locked with a pilot code: the test network's.)
-        if r.u8()? != 6 {
-            return None;
-        }
-        let key = Key::read(&file.with_extension("key"))?;
+        let kind = r.u8()?;
+        let seat = seat::of(&file.with_extension(""));
+        let key = match (kind, &seat) {
+            (6, _) => Key::read(&file.with_extension("key"))?,
+            (7, Some(s)) => s.key(),
+            (7, None) => Key::from_seed(&*new_seed().ok()?),
+            _ => return None,
+        };
         let mut a = Account {
             file: file.with_extension(""),
             book: r.take()?,
@@ -608,10 +663,16 @@ impl Account {
             off: false,
             sure: false,
             unsent: None,
+            seat: seat.filter(|_| kind == 7),
+            by_password: kind == 7,
+            reset_here: None,
         };
         let now = unix();
         a.sealed = r.list(Sealed::read)?;
         (a.clash, a.off) = (r.flag()?, r.flag()?);
+        if a.by_password {
+            a.reset_here = Some(r.take()?).filter(|h| *h != [0; 32]);
+        }
         if !r.0.is_empty() {
             a.story = Some(Told::read(&mut r)?.story(now).ok()?.0);
         }
@@ -647,8 +708,9 @@ impl Account {
         };
         // (What makes him a pilot here goes last: should something fail, he
         // is still in the list, and it can be tried again.)
+        seat::leave(&self.file);
         gone(std::fs::remove_dir_all(self.chats()))?;
-        for e in ["box", "key", "pilot"] {
+        for e in [SAVED, "busy", "box", "key", "pilot"] {
             gone(std::fs::remove_file(self.file.with_extension(e)))?;
         }
         Ok(())
@@ -661,6 +723,16 @@ impl Account {
 
     /// And when it was made.
     pub fn letter_box(&self) -> Result<(x25519_dalek::StaticSecret, u64), String> {
+        match &self.seat {
+            // (The same wherever he logs in.)
+            Some(s) => Ok((s.letters(), 1)),
+            None if self.by_password => Err(LOGGED_OUT.into()),
+            None => self.box_here(),
+        }
+    }
+
+    /// Of this computer alone.
+    fn box_here(&self) -> Result<(x25519_dalek::StaticSecret, u64), String> {
         let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
         let at = self.file.with_extension("box");
         match veil::read(&at, Lock::default()) {
@@ -683,7 +755,7 @@ impl Account {
 
     /// What his files on this computer are locked with.
     pub fn file_lock(&self) -> Result<[u8; 32], String> {
-        let k = self.letter_key()?;
+        let k = self.box_here()?.0;
         Ok(net::cert::sha256(
             &[&b"subspace-eternal: my chats\0"[..], k.as_bytes()].concat(),
         ))
@@ -716,7 +788,7 @@ impl Account {
                 },
                 recovery: !f.vouch.is_empty(),
                 reset: (self.story.as_ref().and_then(Story::reset))
-                    .filter(|r| r.1 != self.key.id())
+                    .filter(|r| r.1 != self.key.id() && self.reset_here != Some(r.0))
                     .map(|r| (r.0, r.2)),
             },
         })
@@ -737,6 +809,9 @@ impl Account {
 
     /// Whether this computer may fly him, now.
     pub fn is_in(&self) -> bool {
+        if self.by_password && self.seat.is_none() {
+            return false;
+        }
         let me = self.key.id();
         self.face().is_some_and(|f| f.devices.contains(&me))
     }
@@ -818,7 +893,8 @@ impl Account {
         Ok(is != was)
     }
 
-    pub fn computers(&self, t: &mut Talk) -> Result<Vec<Computer>, String> {
+    pub fn computers(&mut self, t: &mut Talk) -> Result<Vec<Computer>, String> {
+        self.show(t)?;
         let c = t.link.connection().ok_or(ODD)?;
         let s = Say::Computers {
             device: self.key.id(),
@@ -833,11 +909,17 @@ impl Account {
     /// For the door of this zone ([`crate::ticket`]). What is new about him
     /// comes first: the zone must know his story as far as the ticket does.
     pub fn ticket(&mut self, t: &mut Talk, zone: &Fingerprint) -> Result<Vec<u8>, String> {
+        self.show(t)?;
         self.refresh(t)?;
         self.ask_ticket(t, zone)
     }
 
-    pub(crate) fn ask_ticket(&self, t: &mut Talk, zone: &Fingerprint) -> Result<Vec<u8>, String> {
+    pub(crate) fn ask_ticket(
+        &mut self,
+        t: &mut Talk,
+        zone: &Fingerprint,
+    ) -> Result<Vec<u8>, String> {
+        self.show(t)?;
         let c = t.link.connection().ok_or(ODD)?;
         let s = Say::Ticket {
             device: self.key.id(),
@@ -869,6 +951,10 @@ impl Account {
     /// the password was changed elsewhere, from the directory. (So nobody who
     /// guesses at it there can hold him up here.)
     fn master(&mut self, t: &mut Talk, password: &str) -> Result<Key, String> {
+        if t.tickets.is_some() {
+            self.show(t)?;
+            return self.prove(t, password).map(|p| Key::from_seed(&p.0));
+        }
         self.refresh(t)?;
         let now = self.face().ok_or(ODD)?.master;
         if self.locked.iter().any(|l| l.0 == now) {
@@ -972,6 +1058,9 @@ impl Account {
     /// Another password. The computers stay.
     pub fn change(&mut self, t: &mut Talk, old: &str, new: &str) -> Result<(), String> {
         good_password(new, &self.name)?;
+        if t.tickets.is_some() {
+            return self.change_by_password(t, old, new);
+        }
         let m = self.master(t, old)?;
         let keep = self.face().ok_or(ODD)?.devices;
         self.renew(t, &m, new, keep, None)
@@ -1005,7 +1094,7 @@ impl Account {
         code: Option<&str>,
     ) -> Result<(), String> {
         let who = (&self.book.clone(), &self.root()[..], &self.id.clone());
-        let (k, sealed) = t.new_secret(who, new)?;
+        let (k, _, sealed) = t.new_secret(who, new)?;
         let master = k.id();
         let deed = Deed::Renew { master, keep };
         self.act_anew(t, (&k, sealed), deed, &[m, &k], code)
@@ -1034,6 +1123,7 @@ impl Account {
         d: SquadDeed,
         gate: Option<&Key>,
     ) -> Result<(), String> {
+        self.show(t)?;
         let s = self.sign(Deed::Squad(d), gate.as_slice());
         self.act(t, vec![s], None, "")
     }
@@ -1057,6 +1147,7 @@ impl Account {
         m: &Key,
         (email, old): (&str, &str),
     ) -> Result<(), String> {
+        self.show(t)?;
         let c = t.link.connection().ok_or(ODD)?;
         let mark = mark_of(&self.id, email)?;
         let on = self.face().is_some_and(|f| !f.vouch.is_empty());
@@ -1078,6 +1169,7 @@ impl Account {
 
     /// The code came; and the other one, if one went to the old address.
     pub fn linked(&mut self, t: &mut Talk, (code, old): (&str, &str)) -> Result<(), String> {
+        self.show(t)?;
         let c = t.link.connection().ok_or(ODD)?;
         t.done(&Say::Linked {
             device: self.key.id(),
@@ -1129,6 +1221,9 @@ pub fn make(
     label: &str,
     first: Option<&Path>,
 ) -> Result<Account, String> {
+    if t.tickets.is_some() {
+        return seat::make(dir, t, who, first);
+    }
     match make_with(dir, t, who, label, first) {
         // (Some pilot has it, though none on this computer: made here once, say.)
         Err(e) if first.is_some() && e == crate::story::THAT_NUMBER => {
@@ -1172,7 +1267,7 @@ fn make_with(
     let made = (|| {
         // (A slip in it shows before anything is made.)
         to.map(|e| mark_of(&id, e)).transpose()?;
-        let (m, sealed) = t.new_secret((&mark, name, &id), password)?;
+        let (m, _, sealed) = t.new_secret((&mark, name, &id), password)?;
         let deed = Deed::Register {
             name: name.to_owned(),
             master: m.id(),
@@ -1225,6 +1320,9 @@ pub fn enter(
     (name, password): (&str, &str),
     label: &str,
 ) -> Result<Account, String> {
+    if t.tickets.is_some() {
+        return seat::enter(dir, t, (name, password));
+    }
     let all = t.who(name)?;
     let mut found = Err(WRONG.to_owned());
     // (Two may have one name, where groups of directories met.)
@@ -1305,6 +1403,9 @@ pub fn recover(
     others: bool,
     label: &str,
 ) -> Result<Account, String> {
+    if t.tickets.is_some() {
+        return seat::recover(dir, t, (name, code, new));
+    }
     good_password(new, name)?;
     let no = "That code isn't right, or it is too old.";
     let who = t.who(name)?.into_iter().next().ok_or(no)?;
@@ -1320,7 +1421,7 @@ pub fn recover(
         if f.vouch.is_empty() {
             return Err(no.to_owned());
         }
-        let (k, sealed) = t.new_secret((&who.mark, &who.root, &who.id), new)?;
+        let (k, _, sealed) = t.new_secret((&who.mark, &who.root, &who.id), new)?;
         a.keep(&k, sealed.clone());
         let me = a.key.again();
         let mut keep = f.devices;

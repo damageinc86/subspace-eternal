@@ -227,7 +227,7 @@ impl Roll {
         let i = self.inner();
         AboutPilots {
             pilots: i.mark,
-            guests: i.mark.is_none() || self.guests.load(Relaxed),
+            guests: i.mark.is_none() || self.guests.load(Relaxed) || !i.there,
             tickets: i.gate.database(),
         }
     }
@@ -421,7 +421,8 @@ impl Roll {
                  again in a minute."
                     .into(),
             ),
-            None if !self.guests.load(Relaxed) => Err(
+            // (While the database is away nobody can show his account: the owner's word waits.)
+            None if !self.guests.load(Relaxed) && i.there => Err(
                 "This zone is only for pilots with an account. In the hangar open Zones, \"Add Zone...\" beside Online Zones, \"Your pilot\", to make one."
                     .into(),
             ),
@@ -1288,5 +1289,23 @@ mod tests {
             assert_eq!(knows(), Some(real.face().last));
         }
         assert!(matches!(comes(&real, true, 6), Ok(Taken::Pilot { .. })));
+    }
+
+    /// The owner lets nobody in without an account; but without the database nobody can
+    /// show that he has one (owner, 2027-01-01).
+    #[test]
+    fn nobody_is_locked_out_while_the_database_is_away() {
+        let dir = std::env::temp_dir().join(format!("sse-roll-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let roll = Roll::open(&dir, false).0;
+        roll.follow([1; 32]).unwrap();
+        let zoe = |l| roll.take(&[5; 32], "Zoe", None, ([l; 32], std::sync::Weak::new()));
+        assert!(!roll.inner().there);
+        assert_eq!(zoe(1), Ok(Taken::Guest("^Zoe".into())));
+        assert!(roll.about().guests);
+        roll.inner().there = true;
+        assert!(zoe(2).unwrap_err().contains("only for pilots"));
+        assert!(!roll.about().guests);
     }
 }

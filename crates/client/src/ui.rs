@@ -39,6 +39,11 @@ const HANGAR_GLOW: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 const POPUP_FILL: Color = Color::new(5.0 / 255.0, 14.0 / 255.0, 5.0 / 255.0, 0.9);
 const BAR_TUBE_DIM: f32 = 0.7;
 const LABEL: Color = rgb(95, 219, 81);
+/// The plate with the pilot's name: where its text and the name begin, and how wide it is at
+/// least.
+const PLATE_X: f32 = 12.0;
+const PLATE_NAME: f32 = 70.0;
+const PLATE_LEAST: f32 = 200.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -1138,6 +1143,45 @@ impl MenuBar {
         if self.confirm_remove.is_some() {
             self.draw_confirm();
         }
+    }
+
+    /// The pilot's name at the top left of the hangar (owner, 2027-01-01). It is as wide as
+    /// what it says.
+    pub fn plate_rect(&self, p: &crate::lan::Plate) -> Rect {
+        let wide = |t: &str, size| measure_text(t, Some(&self.label_font), size, 1.0).width;
+        let w = (PLATE_NAME + wide(&p.name, 15)).max(PLATE_X + wide(&p.word, 12));
+        Rect::new(10.0, 10.0, (w + PLATE_X).ceil().max(PLATE_LEAST), 46.0)
+    }
+
+    pub fn draw_plate(&self, p: &crate::lan::Plate) {
+        let r = self.plate_rect(p);
+        let (mx, my) = view::ui_mouse();
+        if r.contains(vec2(mx, my)) {
+            for (grow, a) in [(6.0, 0.16), (4.0, 0.26), (2.0, 0.4)] {
+                draw_rectangle(
+                    r.x - grow,
+                    r.y - grow,
+                    r.w + 2.0 * grow,
+                    r.h + 2.0 * grow,
+                    Color { a, ..HANGAR_GLOW },
+                );
+            }
+        }
+        bar_frame_alpha(r, HANGAR_BAR_FILL, 1.0);
+        let text = |t: &str, x: f32, y: f32, font_size: u16, color: Color| {
+            let font = Some(&self.label_font);
+            let all = TextParams {
+                font,
+                font_size,
+                color,
+                ..Default::default()
+            };
+            draw_text_ex(t, r.x + x, r.y + y, all);
+        };
+        text("Pilot:", PLATE_X, 19.0, 15, rgb(165, 170, 165));
+        text(&p.name, PLATE_NAME, 19.0, 15, LABEL);
+        let word = if p.good { LABEL } else { rgb(255, 176, 64) };
+        text(&p.word, PLATE_X, 36.0, 12, word);
     }
 
     fn draw_button(&self, r: Rect, label: &str, lit: bool) {

@@ -64,9 +64,22 @@ pub enum Dialog {
         text: String,
         view: super::pilots::View,
     },
+    /// He has a pilot, but isn't logged in. `guests`: the zone lets him in all the same,
+    /// with ^ before his name.
+    LoggedOut {
+        name: String,
+        guests: bool,
+        book: net::player::Id,
+        then: Then,
+    },
+    /// The first name, for everything.
     Name {
         text: String,
         then: Then,
+    },
+    /// Another one for LAN games.
+    LanName {
+        text: String,
     },
     Address {
         text: String,
@@ -165,7 +178,9 @@ impl Dialog {
             Dialog::Pilot(_) => "",
             Dialog::NoPilot { .. } => "Your pilot",
             Dialog::Asked { .. } => "Was that you?",
-            Dialog::Name { .. } => "Your player name",
+            Dialog::LoggedOut { .. } => "You aren't logged in",
+            Dialog::Name { .. } => "What is your name?",
+            Dialog::LanName { .. } => "Your LAN name",
             Dialog::Address { .. } => "Enter a zone's address",
             Dialog::Directory { .. } => "Add a directory",
             Dialog::AboutDirectory { trust: false, .. } => "Remove this directory?",
@@ -195,9 +210,23 @@ impl Dialog {
             Dialog::NoPilot { zone, .. } => {
                 format!("{zone} is only for pilots with an account. Making one takes a minute.")
             }
-            Dialog::Name { .. } => {
-                "This is the name other players see. You can change it in Local VS.".to_owned()
-            }
+            Dialog::LoggedOut {
+                name, guests: true, ..
+            } => format!(
+                "Log in with your password to play as {name}. Without it you play as ^{name}, and \
+                 what you do doesn't count for your pilot."
+            ),
+            Dialog::LoggedOut { name, .. } => format!(
+                "Log in with your password to play as {name}. This zone is only for pilots with an \
+                 account."
+            ),
+            Dialog::Name { .. } => "This is the name other players see. You need no password and \
+                                    no internet for it. Online it has ^ in front of it until you \
+                                    make it a real pilot: click your name at the top left."
+                .to_owned(),
+            Dialog::LanName { .. } => "For LAN games only. Your name online stays as it is, and \
+                                       your scores here have nothing to do with those online."
+                .to_owned(),
             Dialog::Address { .. } => "For a zone that isn't in the list. Its owner sees the \
                                        address in Zone Host; who runs a LAN beacon, under \
                                        Deployment, \"Currently deployed LAN beacons\"."
@@ -247,7 +276,9 @@ impl Dialog {
     /// What is being typed, and its longest length.
     fn typing(&mut self) -> Option<(&mut String, usize)> {
         match self {
-            Dialog::Name { text, .. } => Some((text, server::name::LONGEST)),
+            Dialog::Name { text, .. } | Dialog::LanName { text } => {
+                Some((text, server::name::LONGEST))
+            }
             Dialog::Address { text } | Dialog::Directory { text } => Some((text, 120)),
             _ => None,
         }
@@ -260,6 +291,10 @@ impl Dialog {
                 (Answer::Yes, "[No, stop it...]"),
                 (Answer::No, "[Yes, that was me]"),
             ],
+            Dialog::LoggedOut { guests: true, .. } => {
+                &[(Answer::Yes, "[Log in...]"), (Answer::No, "[Play without]")]
+            }
+            Dialog::LoggedOut { .. } => &[(Answer::Yes, "[Log in...]"), (Answer::No, "[Cancel]")],
             Dialog::NoPilot { guests: true, .. } => &[
                 (Answer::Yes, "[Your pilot...]"),
                 (Answer::No, "[Play without]"),
