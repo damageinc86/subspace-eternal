@@ -423,7 +423,7 @@ impl Roll {
             ),
             // (While the database is away nobody can show his account: the owner's word waits.)
             None if !self.guests.load(Relaxed) && i.there => Err(
-                "This zone is only for pilots with an account. In the hangar open Zones, \"Add Zone...\" beside Online Zones, \"Your pilot\", to make one."
+                "This zone is only for pilots with an account. In the hangar click your name at the top left to make one."
                     .into(),
             ),
             None => {

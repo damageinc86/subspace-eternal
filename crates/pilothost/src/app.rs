@@ -202,13 +202,13 @@ impl App {
         let old = self.log.len().saturating_sub(LOG);
         self.log.drain(..old);
         if let Some(why) = failed {
-            self.say("The pilot database", why);
+            self.say("The PFRS", why);
         }
         if !alive {
             event("ERROR the database stopped by itself");
             self.put_down();
             self.say(
-                "The pilot database stopped",
+                "The PFRS stopped",
                 "A part of it failed, so it was shut down. You can start it again. Please keep the \
                  newest file in the \"logs\" folder: it says what happened.",
             );
@@ -236,7 +236,7 @@ impl App {
                     self.say(
                         "Another port",
                         format!(
-                            "Port {was} is in use by another program, so the pilot database took \
+                            "Port {was} is in use by another program, so the PFRS took \
                              {is}. Directories that point to port {was} don't find it.\n\nShut it \
                              down, close the other program (perhaps this one runs twice), and start \
                              it again."
@@ -247,7 +247,7 @@ impl App {
             }
             Err(e) => {
                 event(format_args!("ERROR the database doesn't start: {e}"));
-                self.say("The pilot database can't start", e);
+                self.say("The PFRS can't start", e);
             }
         }
     }
@@ -385,7 +385,7 @@ impl App {
                     m.send(
                         &m.address,
                         "Subspace Eternal: it works",
-                        "Your Pilot Database can send recovery codes.\n",
+                        "Your PFRS can send recovery codes.\n",
                     )
                 }));
             }
@@ -465,13 +465,10 @@ impl App {
         );
         out.push(Line::default());
         if !on {
-            out.push(Line::from(button("[Start the pilot database]", Hit::Start)));
+            out.push(Line::from(button("[Start the PFRS]", Hit::Start)));
             return out;
         }
-        out.push(Line::from(button(
-            "[Shut down the pilot database]",
-            Hit::Stop,
-        )));
+        out.push(Line::from(button("[Shut down the PFRS]", Hit::Stop)));
         out.push(Line::default());
         if let Some(p) = &self.shown.pilots {
             out.push(label("Pilots:").and(text(p.pilots.to_string())));
@@ -555,7 +552,7 @@ impl App {
 impl Pages for App {
     type Hit = Hit;
     fn title(&self) -> &'static str {
-        "Pilot Database"
+        "Pilot Flight Reporting System"
     }
     fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
         let mut all = vec![("Database", Page::Database), ("Emails", Page::Emails)];
@@ -588,7 +585,7 @@ impl Pages for App {
             Ask::Firewall => (
                 "Windows may ask you something now",
                 "Windows asks once whether this program may use your network. Press \"Allow \
-                 access\" (or \"Allow\"), or nobody can reach your pilot database. If it shows \
+                 access\" (or \"Allow\"), or nobody can reach your PFRS. If it shows \
                  boxes for Private and Public networks, tick both."
                     .into(),
                 vec![
@@ -597,13 +594,13 @@ impl Pages for App {
                 ],
             ),
             Ask::Stop => (
-                "Shut down the pilot database?",
+                "Shut down the PFRS?",
                 format!("{away}\n\nShut it down?"),
                 yes_no(),
             ),
             Ask::Quit => (
-                "Close Pilot Database?",
-                format!("The pilot database runs in this window and ends with it.\n\n{away}\n\nClose it?"),
+                "Close the PFRS?",
+                format!("The PFRS runs in this window and ends with it.\n\n{away}\n\nClose it?"),
                 yes_no(),
             ),
         };

@@ -37,8 +37,8 @@ const SAVED: &str = "login";
 const ANSWER: Duration = Duration::from_secs(15);
 /// For a copy of all pilots, without anything new.
 const QUIET: Duration = Duration::from_secs(15);
-const LATE: &str = "The pilot database doesn't answer. Try again later.";
-const ODD: &str = "The pilot database answered something this game can't read.";
+const LATE: &str = "The PFRS doesn't answer. Try again later.";
+const ODD: &str = "The PFRS answered something this game can't read.";
 /// What goes to a zone's door at most.
 const PASS: usize = 15_000;
 
@@ -1385,7 +1385,7 @@ fn finish(
 /// or not.
 pub fn mail(t: &mut Talk, name: &str, email: &str) -> Result<(), String> {
     if !t.mail {
-        return Err("This pilot database sends no emails.".into());
+        return Err("This PFRS sends no emails.".into());
     }
     if let Some(who) = t.who(name)?.into_iter().next() {
         let email = email.trim().to_owned();

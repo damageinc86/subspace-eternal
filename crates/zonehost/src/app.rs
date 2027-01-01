@@ -1441,7 +1441,7 @@ impl App {
             out.push(match (&p.state[..], p.knows) {
                 ("in use", _) => line.and(text(count)),
                 (_, true) => line.and(text(count)),
-                ("This directory has no pilot database.", _) => {
+                ("This directory has no PFRS.", _) => {
                     line.and(grey("your first directory keeps none"))
                 }
                 _ => line.and(bad("not reached yet")),
@@ -1457,7 +1457,7 @@ impl App {
         let (word, other) = if guests {
             ("may come in, with ^ before the name", false)
         } else {
-            ("can't come in", true)
+            ("can't come in, but while the PFRS is away", true)
         };
         out.push(
             Line::from(grey("  Players without an account: "))
@@ -2941,7 +2941,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         l.close("");
-        // The database is away: he was here lately; Ann never was.
+        // The PFRS is away: nobody can say who he is. He may play all the same, with ^.
         let mut ann = make(
             &base.join("pc"),
             &mut talk(db.port()),
@@ -2955,15 +2955,20 @@ mod tests {
         until(&mut a, |a| {
             all_text(a).contains("doesn't answer") || all_text(a).contains("shut down")
         });
-        assert_eq!(knock(port, &dave.key, with(&dave, None)).unwrap().0, "Dave");
-        let no = knock(port, &ann.key, with(&ann, None)).unwrap_err();
-        assert!(no.contains("can't be reached"), "{no}");
+        for p in [&dave, &ann] {
+            let no = knock(port, &p.key, with(p, None)).unwrap_err();
+            assert!(no.contains("can't be reached"), "{no}");
+        }
+        press(&mut a, Hit::Guests(false));
+        let eve = knock(port, &guest, Who::Guest("Dave".into()));
+        assert_eq!(eve.unwrap().0, "^Dave");
+        press(&mut a, Hit::Guests(true));
         // Another one in its place isn't taken before the owner says so.
         std::fs::remove_dir_all(base.join("db")).unwrap();
         let db = directory::start(&base.join("db"), &set).unwrap();
         // (It looks again after half a minute.)
         until_in(&mut a, 70, |a| {
-            all_text(a).contains("another pilot database than before")
+            all_text(a).contains("another PFRS than before")
         });
         let who = ("Carl", pw, "");
         let mut carl = make(&base.join("lap"), &mut talk(db.port()), who, "", None).unwrap();

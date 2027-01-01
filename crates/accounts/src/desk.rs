@@ -247,10 +247,7 @@ enum Did {
 
 fn letter(name: &str, digits: &str, what: What) -> String {
     let wants = match what {
-        What::Change => format!(
-            "wants a new password for the pilot {name} in Subspace Eternal, or takes a computer \
-             off his list"
-        ),
+        What::Change => format!("wants a new password for the pilot {name} in Subspace Eternal"),
         What::New => format!(
             "wants the codes for the pilot {name} in Subspace Eternal to come to this address"
         ),
@@ -927,7 +924,7 @@ impl Desk {
             Say::Join(_) if self.tickets.given() => {
                 // (He would get a copy of everybody, and a say in names.)
                 v.link
-                    .close("This is a pilot database: it can't be linked with directories.");
+                    .close("This is a PFRS: it can't be linked with directories.");
                 return false;
             }
             Say::Join(c) => return self.joined_by(v, *c, now),
@@ -1662,7 +1659,7 @@ impl Desk {
         }
         if now < self.mail_fails + MAIL_TROUBLE {
             return Err(
-                "The pilot database can't send emails at the moment: its owner has to see to that. \
+                "The PFRS can't send emails at the moment: its owner has to see to that. \
                  Try again in a few minutes."
                     .into(),
             );
@@ -1749,7 +1746,7 @@ impl Desk {
             None => him.vouch.contains(&me),
         };
         if !him.vouch.is_empty() && !him.vouch.contains(&me) {
-            return Err("This pilot's email address is linked at another pilot database.".into());
+            return Err("This pilot's email address is linked at another PFRS.".into());
         }
         if !good {
             return Err("Something changed meanwhile. Try again.".into());

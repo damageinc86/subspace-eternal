@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "subspace-eternal-pilot-database"
+name = "subspace-eternal-pfrs"
 path = "src/main.rs"
 
 [dependencies]

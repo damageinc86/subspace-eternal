@@ -671,15 +671,9 @@ fn a_database_is_made_and_runs() {
         }
     };
     let (m, d) = (Machine::start(&one), Machine::start(&two));
-    says(
-        &one,
-        "The pilot database \"Our pilots\" runs on port 29451.",
-    );
+    says(&one, "The PFRS \"Our pilots\" runs on port 29451.");
     says(&one, "Recovery emails: off");
-    says(
-        &two,
-        "Its pilots are those of the pilot database at 127.0.0.1:29451.",
-    );
+    says(&two, "Its pilots are those of the PFRS at 127.0.0.1:29451.");
     let talk = |port: u16| {
         let to = net::quic::Target::read("127.0.0.1", port).unwrap();
         Talk::begin(Box::new(net::quic::connect(to, None).unwrap())).unwrap()

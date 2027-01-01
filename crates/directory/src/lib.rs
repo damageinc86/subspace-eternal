@@ -109,7 +109,7 @@ impl Settings {
     /// Of a new pilot database.
     pub fn database() -> Settings {
         Settings {
-            name: "Pilot database".into(),
+            name: "Pilot Flight Reporting System".into(),
             port: DATABASE_PORT,
             pilots: Pilots::Here,
             begin: true,
@@ -380,7 +380,7 @@ fn written(
         let begins = |w: &str| l.to_ascii_lowercase().starts_with(w);
         // (A pilot database is nobody's to lead, or to give names with.)
         if !s.zones && !begins("new test network") && !begins("go back to ") {
-            log.push("ERROR directories.txt: that isn't for a pilot database".into());
+            log.push("ERROR directories.txt: that isn't for a PFRS".into());
             continue;
         }
         if begins("pilot database ") {

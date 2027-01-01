@@ -39,7 +39,7 @@ const LONGEST_NAME: usize = 24;
 /// Matches kept, should a directory lose them; and the longest one.
 const OWN_GAMES: usize = 200;
 const MOST_GAME: usize = 60_000;
-const NO_LINE: &str = "The pilot database can't be reached just now. Try again in a moment.";
+const NO_LINE: &str = "The PFRS can't be reached just now. Try again in a moment.";
 
 /// The pilot we play as online.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -500,7 +500,7 @@ impl Chats {
         self.wait = (self.wait * 2).clamp(5, 60);
         self.again = Instant::now() + Duration::from_secs(self.wait);
         event(format_args!(
-            "chats: no line to the pilot database ({}); again in {} s",
+            "chats: no line to the PFRS ({}); again in {} s",
             // (The words may hold an address.)
             match why {
                 "" => "cut off",
@@ -530,7 +530,7 @@ impl Chats {
     fn happened(&mut self, e: Event, chat: &mut Chat) {
         match e {
             Event::Ready => {
-                event("chats: the line to the pilot database stands");
+                event("chats: the line to the PFRS stands");
                 self.keepers = true;
                 self.wait = 0;
                 let zone = self.flown.as_ref().and_then(|f| f.zone);

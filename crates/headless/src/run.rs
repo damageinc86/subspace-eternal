@@ -277,7 +277,7 @@ pub fn new_database(root: &Path, name: &str) -> Result<String, String> {
         s.name = name.trim().to_owned();
     }
     zones::away::begin_directory(root, &s.name, |dir| directory::prepare(dir, &s))?;
-    Ok(format!("The pilot database \"{}\" is made.", s.name))
+    Ok(format!("The PFRS \"{}\" is made.", s.name))
 }
 
 /// The account recovery codes are sent from: `mail.txt` beside the program, with
@@ -335,7 +335,7 @@ fn how_database(s: &directory::Shown, mails: bool) -> String {
 fn how(s: &directory::Shown, pilots: &directory::Pilots) -> String {
     let mut out = format!("Zones: {}. Games: {}.", s.zones.len(), s.games);
     if let directory::Pilots::At(a) = pilots {
-        out += &format!("\nIts pilots are those of the pilot database at {a}.");
+        out += &format!("\nIts pilots are those of the PFRS at {a}.");
     }
     if let Some(p) = &s.pilots {
         out += &format!("\nPilots: {}, {} of them online.", p.pilots, p.online);
@@ -408,11 +408,7 @@ fn run_directory(root: &Path, m: &Made, quit: &AtomicBool) -> Result<String, Str
     }
     let first = format!(
         "The {} \"{}\" runs on port {}.",
-        if settings.zones {
-            "directory"
-        } else {
-            "pilot database"
-        },
+        if settings.zones { "directory" } else { "PFRS" },
         settings.name,
         d.port()
     );

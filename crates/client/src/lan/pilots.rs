@@ -324,7 +324,7 @@ pub fn database(dir: &Path, directories: &[String], key: &Id) -> Result<Talk, St
         }
     }
     Err(why.filter(|_| !another).unwrap_or_else(|| {
-        "None of your directories that answer leads to this zone's pilot database. Ask for the \
+        "None of your directories that answer leads to this zone's PFRS. Ask for the \
          address of the zone's directory, and add it under Zones, \"Add Zone...\" beside \
          Online Zones."
             .into()
@@ -1409,7 +1409,7 @@ const NO_EMAIL: &str = "If you do choose not to link an email address to this pi
 
 /// What a directory without a database says.
 fn directory_without() -> &'static str {
-    "This directory has no pilot database."
+    "This directory has no PFRS."
 }
 
 pub fn open(dir: &Path, w: Which) -> Result<Account, String> {

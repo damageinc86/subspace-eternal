@@ -369,7 +369,7 @@ impl App {
         if let Some(why) = failed {
             self.settings = r.settings();
             self.ask = Some(Ask::Note {
-                title: "The pilot database".into(),
+                title: "The PFRS".into(),
                 text: why,
             });
         }
@@ -1149,19 +1149,19 @@ impl App {
             ]);
         }
         out.extend([
-            head("Is there a pilot database? Then this directory only lists zones:"),
+            head("Is there a Pilot Flight Reporting System (PFRS)? Then this directory only lists zones:"),
             Line::default(),
             match &self.typing {
                 Some((Field::Database, _)) => {
                     Line::from(grey("  Address:  ")).and(self.value(Field::Database, String::new()))
                 }
                 _ => Line::from(button(
-                    "[Use a pilot database, at this address...]",
+                    "[Use a PFRS, at this address...]",
                     Hit::Type(Field::Database),
                 )),
             },
             Line::from(grey(
-                "  It looks like 203.0.113.7:7701. The window of Pilot Database says it.",
+                "  It looks like 203.0.113.7:7701. The window of the PFRS says it.",
             )),
             Line::default(),
             head("Or, as until now, without one:"),
@@ -1260,7 +1260,7 @@ impl App {
                 out.push(Line::from(text("  ")).and(button("[This is the copy]", Hit::IsCopy)));
             }
         } else if let Pilots::At(a) = &self.settings.pilots {
-            out.push(label("Pilots:").and(text(format!("those of the pilot database at {a}"))));
+            out.push(label("Pilots:").and(text(format!("those of the PFRS at {a}"))));
         }
         out.push(Line::default());
         out.push(Line::from(match on {
@@ -1380,7 +1380,7 @@ impl App {
         let label = |t: &str| Line::from(grey(format!("{t:<18}")));
         let mut out = vec![
             Line::from(grey(
-                "A pilot database gives names to their owners: with a pilot, a player has the same \
+                "The Pilot Flight Reporting System (PFRS) gives names to their owners: with a pilot, a player has the same \
                  name and record in every zone of this directory, and nobody else can take it.",
             )),
             Line::default(),
@@ -1388,9 +1388,9 @@ impl App {
         match &self.settings.pilots {
             Pilots::Off => {
                 out.extend([
-                    label("Pilot database:").and(text("none yet")),
+                    label("PFRS:").and(text("none yet")),
                     Line::from(button(
-                        "[Use a pilot database, at this address...]",
+                        "[Use a PFRS, at this address...]",
                         Hit::Type(Field::Database),
                     )),
                     Line::default(),
@@ -1406,7 +1406,7 @@ impl App {
                     .end(button("[Turn off]", Hit::Database(false))),
             ),
             Pilots::At(a) => out.push(
-                label("Pilot database:")
+                label("PFRS:")
                     .and(text(format!("at {a}")))
                     .end(button("[Change]", Hit::Type(Field::Database)))
                     .end(button("[Turn off]", Hit::Database(false))),
@@ -1806,7 +1806,7 @@ impl Pages for App {
                 yes_no(),
             ),
             Ask::NoPilots => (
-                "Turn off the pilot database?",
+                "Turn off the PFRS?",
                 "New pilots can't be made, and nobody can enter from another computer. Zones that \
                  know your pilots still let them in. Everything is kept, and you can turn it on \
                  again. Turn it off?"
@@ -2229,7 +2229,7 @@ mod tests {
         write(&mut a, Field::Database, "203.0.113.7");
         assert_eq!(a.settings.pilots, Pilots::At("203.0.113.7:7701".into()));
         let t = all_text(&a);
-        assert!(t.contains("the pilot database at 203.0.113.7:7701"), "{t}");
+        assert!(t.contains("the PFRS at 203.0.113.7:7701"), "{t}");
         assert!(t.contains("[Start the directory]"), "{t}");
     }
 

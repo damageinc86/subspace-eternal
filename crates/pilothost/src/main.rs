@@ -11,7 +11,7 @@ use macroquad::window::Conf;
 use zones::freeze_log::event;
 
 fn window_conf() -> Conf {
-    look::panel::conf("Pilot Database - Subspace Eternal")
+    look::panel::conf("Pilot Flight Reporting System - Subspace Eternal")
 }
 
 /// Developer options for screenshots: SSR_HOST_START=1 starts it,
@@ -33,7 +33,7 @@ fn dev(app: &mut App) {
 
 fn main() {
     // (Before the window: it may be what doesn't work.)
-    let _log = zones::freeze_log::Log::plain("pilot-database");
+    let _log = zones::freeze_log::Log::plain("pfrs");
     look::panel::open(window_conf(), run());
 }
 
@@ -44,5 +44,5 @@ async fn run() {
     let mut app = App::new(data);
     dev(&mut app);
     look::panel::run(&mut app).await;
-    event("Pilot Database closed");
+    event("PFRS closed");
 }

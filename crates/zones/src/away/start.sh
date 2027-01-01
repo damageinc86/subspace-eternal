@@ -25,9 +25,9 @@ fi
 # The download for a pilot database: one question, once.
 if [ -f new-database.txt ] && [ ! -f made.txt ]; then
     echo
-    printf 'This makes a new pilot database here. What is it called? (Enter: Pilot database) '
+    printf 'This makes a new PFRS here. What is it called? (Enter: PFRS) '
     read -r called || called=
-    ./"$program" --new-database "${called:-Pilot database}" || exit 1
+    ./"$program" --new-database "${called:-PFRS}" || exit 1
     [ "$(id -u)" != 0 ] || chown -R "$(stat -c %u:%g "$program")" made.txt data
     echo
 fi
@@ -36,7 +36,7 @@ fi
 if [ -f new-directory.txt ] && [ ! -f made.txt ]; then
     echo
     echo "This makes a new directory here. Two questions:"
-    echo "Who knows its pilots? For a pilot database type db and its address, such as:"
+    echo "Who knows its pilots? For a PFRS type db and its address, such as:"
     echo "  db 203.0.113.7:7701"
     echo "Without one, type the address of any directory of the network: this one backs it up."
     printf '(Only for trying things out: type TEST for a network of its own.) '

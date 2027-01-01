@@ -40,10 +40,10 @@ const CLOSED: &str = "Players can't reach your zone from the internet. Its port 
                       closed on your router: press [How?] on the Zone page.";
 
 /// To who asks a pilot database for zones.
-pub const NO_ZONES: &str = "This is a pilot database. It has no list of zones: type the address \
+pub const NO_ZONES: &str = "This is a PFRS. It has no list of zones: type the address \
                             of a directory.";
 /// To who asks a directory that knows none.
-pub const NO_PILOTS: &str = "This directory has no pilot database.";
+pub const NO_PILOTS: &str = "This directory has no PFRS.";
 
 struct Check {
     link: Box<dyn Link>,

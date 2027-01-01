@@ -22,10 +22,10 @@ const FILE: &str = "gate.bin";
 /// What a pilot without a good ticket reads.
 const STALE: &str = "Your ticket for this zone is no longer good. Join again.";
 const OTHER: &str = "Your game's ticket isn't for this zone. Join again.";
-const NONE: &str = "Your game got no ticket from the pilot database. Try again in a moment.";
-const AWAY: &str = "The pilot database can't be reached, so nobody can say that this is you.";
+const NONE: &str = "Your game got no ticket from the PFRS. Try again in a moment.";
+const AWAY: &str = "The PFRS can't be reached, so nobody can say that this is you.";
 /// And what the zone's owner reads.
-pub const ANOTHER: &str = "This is another pilot database than before. If you don't know why, ask \
+pub const ANOTHER: &str = "This is another PFRS than before. If you don't know why, ask \
                            its owner.";
 
 /// Now: by this computer's clock, which somebody may set, and by seconds since
@@ -48,7 +48,7 @@ impl Time {
 
 pub const NO_TICKETS: &str =
     "This directory has pilots of its own and gives no tickets. The zone stays \
-                              with its pilot database.";
+                              with its PFRS.";
 
 /// A pilot at the door, who proved that he sits at `device`.
 pub struct Knock<'a> {
