@@ -551,8 +551,8 @@ pub enum ToClient {
         /// without an account may come in.
         pilots: Option<crate::player::Id>,
         guests: bool,
-        /// Pilots need a ticket of its pilot database.
-        tickets: bool,
+        /// Pilots need a ticket of the pilot database with this key.
+        tickets: Option<crate::player::Id>,
     },
     /// Some of the files, in order. The first of all is the crate.
     Files(Vec<FileInfo>),
@@ -1450,7 +1450,8 @@ impl ToClient {
                 .u8(u8::from(pilots.is_some()))
                 .raw(&pilots.unwrap_or_default())
                 .u8(u8::from(*guests))
-                .u8(u8::from(*tickets)),
+                .u8(u8::from(tickets.is_some()))
+                .raw(&tickets.unwrap_or_default()),
             ToClient::Files(f) => W::new(25).list(f, |w, f| {
                 let mut w = w.text(cut(&f.path, MAX_PATH)).u32(f.size);
                 w.0.extend(f.sha);
@@ -1628,7 +1629,11 @@ impl ToClient {
                     has.then_some(id)
                 },
                 guests: r.flag()?,
-                tickets: r.flag()?,
+                tickets: {
+                    let has = r.flag()?;
+                    let id = r.take()?;
+                    has.then_some(id)
+                },
             },
             25 => ToClient::Files(r.list(|r| {
                 Some(FileInfo {
@@ -2090,7 +2095,7 @@ mod tests {
                 public: true,
                 pilots: Some([6; 32]),
                 guests: true,
-                tickets: true,
+                tickets: Some([7; 32]),
             },
             ToClient::Files(vec![FileInfo {
                 path: "maps/red/redstar.lvl".into(),

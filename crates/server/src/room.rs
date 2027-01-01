@@ -1491,6 +1491,7 @@ impl Room {
     /// `waited`: another arena was asked to let his old connection go.
     fn admit(&mut self, mut link: Box<dyn Link>, hello: &[u8], now: u32, waited: bool) {
         let connection = link.connection().unwrap_or_default();
+        let life = link.life();
         let home = bans::Who::home_of(link.from());
         let mut refuse = |why: String| {
             self.log.push(format!("refused somebody: {why}"));
@@ -1531,7 +1532,7 @@ impl Room {
             return refuse("Too many are coming in at once. Try again in a moment.".into());
         }
         let taken = match &self.config.roll {
-            Some(r) => match r.take(&key, &wanted, pass.as_ref(), &connection) {
+            Some(r) => match r.take(&key, &wanted, pass.as_ref(), (connection, life)) {
                 Ok(t) => t,
                 Err(why) => return refuse(why),
             },

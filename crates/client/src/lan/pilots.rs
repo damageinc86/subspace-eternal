@@ -170,6 +170,11 @@ pub fn is_command(line: &str) -> bool {
 
 /// A directory, or the one it sends us to.
 fn talk_by(directory: &str, first: Reach) -> Result<Talk, String> {
+    talk_at(directory, first).map(|t| t.0)
+}
+
+/// And at which address it was in the end.
+fn talk_at(directory: &str, first: Reach) -> Result<(Talk, String), String> {
     let to = Target::read(directory, PORT)?;
     // A stranger's word must not lead us into our own home.
     let reach = if super::is_home(&to) {
@@ -179,11 +184,11 @@ fn talk_by(directory: &str, first: Reach) -> Result<Talk, String> {
     };
     let link = connect_to(to, None, first)?;
     match Talk::begin(Box::new(link))? {
-        Found::Here(t) => Ok(t),
+        Found::Here(t) => Ok((t, directory.to_owned())),
         Found::Elsewhere(a) => {
             let link = connect_to(Target::read(&a, PORT)?, None, reach)?;
             match Talk::begin(Box::new(link))? {
-                Found::Here(t) => Ok(t),
+                Found::Here(t) => Ok((t, a)),
                 Found::Elsewhere(_) => Err("That directory leads nowhere.".into()),
             }
         }
@@ -277,6 +282,61 @@ pub fn talk(dir: &Path, directories: &[String], book: &Id) -> Result<Talk, Strin
         }
     }
     all_talks(dir, directories, book).map(|mut all| all.swap_remove(0))
+}
+
+/// Where pilot databases were found: a line for each, its key and address.
+fn found_file(dir: &Path) -> PathBuf {
+    dir.join("pilots").join("databases.txt")
+}
+
+/// The pilot database with this key, which gives tickets: wherever one of the
+/// player's directories leads to it, or where it was last. All are asked at the
+/// same time, and the first that is it will do: one that is off, or has pilots
+/// of its own, holds nobody up.
+pub fn database(dir: &Path, directories: &[String], key: &Id) -> Result<Talk, String> {
+    let key_text: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let text = veil::read_text(&found_file(dir), Lock::default()).unwrap_or_default();
+    let before = text.lines().filter_map(|l| l.split_once(' '));
+    let before = before.filter(|l| l.0 == key_text).map(|l| l.1.to_owned());
+    let own = directories.iter().map(|d| (d.clone(), Reach::Anywhere));
+    let mut all: Vec<(String, Reach)> = own.collect();
+    for a in before.chain(places(dir)) {
+        if !all.iter().any(|(d, _)| *d == a) {
+            all.push((a, reach(directories)));
+        }
+    }
+    let (tell, answers) = std::sync::mpsc::channel();
+    for (d, reach) in all {
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            // (Nobody may be listening any more.)
+            let _ = tell.send(talk_at(&d, reach));
+        });
+    }
+    drop(tell);
+    let (mut why, mut another) = (None, false);
+    for answer in answers {
+        match answer {
+            Ok((t, at)) if t.key == *key && t.tickets.is_some() => {
+                let line = format!("{key_text} {at}");
+                if !text.lines().any(|l| l == line) {
+                    let old = text.lines().filter(|l| !l.starts_with(&key_text));
+                    let new: Vec<&str> = std::iter::once(&line[..]).chain(old).take(20).collect();
+                    let new = new.join("\n");
+                    let _ = veil::write(&found_file(dir), Lock::default(), new.as_bytes());
+                }
+                return Ok(t);
+            }
+            Ok(_) => another = true,
+            Err(e) => why = Some(e),
+        }
+    }
+    Err(why.filter(|_| !another).unwrap_or_else(|| {
+        "None of your directories that answer leads to this zone's pilot database. Ask for the \
+         address of the zone's directory, and add it under Zones, \"Add Zone...\" beside \
+         Online Zones."
+            .into()
+    }))
 }
 
 /// Whichever directory answers, whatever pilots it has: ours first.

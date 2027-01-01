@@ -124,8 +124,8 @@ struct Joining {
     agreed: Option<bool>,
     /// The same once more, after a question.
     again: Then,
-    /// The zone wants tickets of pilots.
-    tickets: bool,
+    /// The zone wants tickets of pilots, of the database with this key.
+    tickets: Option<net::player::Id>,
     /// Why we have none.
     without: Option<String>,
 }
@@ -1605,7 +1605,7 @@ impl Lan {
             home,
             agreed: None,
             again,
-            tickets: false,
+            tickets: None,
             without: None,
         });
         Ok(())
@@ -1673,11 +1673,11 @@ impl Lan {
     /// Everything is ready: in, or first a ticket for our pilot.
     fn at_the_door(&mut self, j: &mut Joining) -> Stage {
         let who = self.account.as_ref().map(|a| (a.book, a.id));
-        let who = who.filter(|_| j.tickets && self.online && !j.own);
-        match who.zip(j.link.server()) {
-            Some((who, zone)) => {
+        let who = who.filter(|_| self.online && !j.own);
+        match who.zip(j.link.server()).zip(j.tickets) {
+            Some((who, db)) => {
                 let all = self.directories.addresses();
-                Stage::Ticket(ticket::fetch(&self.folder(), all, who, zone))
+                Stage::Ticket(ticket::fetch(&self.folder(), all, who, db))
             }
             None => self.say_hello(j, None),
         }
@@ -1710,7 +1710,7 @@ impl Lan {
             home: !self.online,
             agreed: None,
             again: Then::Nothing,
-            tickets: false,
+            tickets: None,
             without: None,
         });
         true
@@ -2294,7 +2294,7 @@ mod tests {
             home: true,
             agreed: None,
             again: Then::Nothing,
-            tickets: false,
+            tickets: None,
             without: None,
         });
         for id in [0, 5] {
@@ -2326,7 +2326,7 @@ mod tests {
             home: true,
             agreed: None,
             again: Then::Nothing,
-            tickets: false,
+            tickets: None,
             without: None,
         });
         beacon.send(true, vec![250, 1]);
@@ -2637,14 +2637,14 @@ mod tests {
                 home: true,
                 agreed: None,
                 again: Then::Nothing,
-                tickets: false,
+                tickets: None,
                 without: None,
             });
             let mut host = net.acceptor().accept().unwrap();
             let zone = ToClient::Zone {
                 pilots: None,
                 guests: true,
-                tickets: false,
+                tickets: None,
                 zone: "x".into(),
                 zone_name: "X".into(),
                 host: "Eve".into(),
@@ -2915,13 +2915,13 @@ mod tests {
                 home,
                 agreed: None,
                 again: Then::Nothing,
-                tickets: false,
+                tickets: None,
                 without: None,
             });
             let zone = ToClient::Zone {
                 pilots: None,
                 guests: true,
-                tickets: false,
+                tickets: None,
                 zone: "svs".into(),
                 zone_name: "SVS".into(),
                 host: "Eve".into(),
@@ -3178,7 +3178,7 @@ mod tests {
         let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
         wait(|| roll.about().pilots);
         wait(|| (roll.now().state == "in use").then_some(()));
-        assert!(roll.about().tickets);
+        assert!(roll.about().tickets.is_some());
         let player = |name: &str| {
             let mut g = lan(name);
             g.directories.add(&at).unwrap();
@@ -3222,6 +3222,73 @@ mod tests {
         });
         assert_eq!(&w.name[..], "Bob");
         drop((db, d));
+    }
+
+    /// The player's other directories: one is off, one has pilots of its own and
+    /// was told ours. Neither keeps him out. Nor does his directory, once he
+    /// knows where the database is.
+    #[test]
+    fn other_directories_do_not_keep_a_pilot_out() {
+        accounts::lock::light_work();
+        let _alone = alone();
+        let h = lan("severalhost");
+        let set = directory::Settings {
+            port: 47560,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let to_it = directory::Settings {
+            port: 47570,
+            pilots: directory::Pilots::At(format!("127.0.0.1:{}", db.port())),
+            ..Default::default()
+        };
+        let d = directory::start(&h.base.join("dir"), &to_it).unwrap();
+        let old = directory::Settings {
+            port: 47580,
+            pilots: directory::Pilots::Here,
+            ..Default::default()
+        };
+        let old = directory::start(&h.base.join("old"), &old).unwrap();
+        let at = |port: u16| format!("127.0.0.1:{port}");
+        let good = at(d.port());
+        let (b, roll) = night(&h, &good, 47590);
+        let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
+        wait(|| (roll.now().state == "in use").then_some(()));
+        let key = roll.about().tickets.unwrap();
+        // (Nobody answers there.)
+        let hole = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let off = at(hole.local_addr().unwrap().port());
+        let mut ann = lan("Several");
+        let folder = ann.dir.join(ONLINE);
+        let mut t = pilots::any(&folder, std::slice::from_ref(&good)).unwrap();
+        assert_eq!(t.key, key);
+        let who = ("Ann", "seven red tigers", "");
+        accounts::pilot::make(&folder, &mut t, who, "", None).unwrap();
+        let of_old = at(old.port());
+        // (As the game does while it runs.)
+        for _ in 0..2 {
+            pilots::bring(&folder, &[good.clone(), of_old.clone()]);
+        }
+        let t = pilots::any(&folder, std::slice::from_ref(&of_old)).unwrap();
+        assert!(t.marks.contains(&roll.about().pilots.unwrap()));
+        let ship = ShipKind::Warbird;
+        let mut comes = |all: &[&String]| {
+            for a in ann.directories.addresses() {
+                ann.directories.remove(&a);
+            }
+            for a in all {
+                ann.directories.add(a).unwrap();
+            }
+            ann.join(to.into(), None, Way::Typed, ship).unwrap();
+            let r = wait(|| ann.poll_joining());
+            ann.leave();
+            r.map(|w| w.name)
+        };
+        assert_eq!(comes(&[&off, &good]), Ok("Ann".into()));
+        assert_eq!(comes(&[&of_old, &good]), Ok("Ann".into()));
+        drop(d);
+        assert_eq!(comes(&[&off, &good]), Ok("Ann".into()));
+        drop((db, old, hole));
     }
 
     /// A pilot is made in the window, flies in a zone, is asked for by a

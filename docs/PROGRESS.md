@@ -2591,4 +2591,6 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - **Network version 25**, directory messages 12: everybody needs this build, servers too.
 - Measured: a ticket has about 750 bytes; signing 500 takes 23 ms, checking 500 takes 19 ms.
 - Found while building: a message's list holds 2000 entries, so the door's file counts for itself; two of our test programs took minutes for the work of a new name without `light_work`.
+- An independent review found no way in without a ticket, and five ways an honest player was kept out or an owner misled (a dead or an old directory first in the list; a clock set while running; `?go` after
+  2000 others came; [Take the new one] could end tickets). All fixed, each with a test.
 - Next: the owner's test (`docs/PILOT-DATABASE-TEST-GUIDE.md`), then step 2 (recovery by email at once; codes, words and the 7 days go).

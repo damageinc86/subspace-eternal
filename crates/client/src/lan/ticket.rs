@@ -1,8 +1,9 @@
 //! A ticket for a zone's door ([`accounts::ticket`]), got while joining.
 
-use super::pilots::{open, talk, Which};
+use super::pilots::{database, open, Which};
 use accounts::pilot::Pass;
 use net::cert::Fingerprint;
+use net::player::Id;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -17,20 +18,31 @@ pub struct Fetching {
 }
 
 /// What a pilot shows at this zone's door, with a ticket in it.
-fn get(dir: &Path, directories: &[String], who: Which, zone: &Fingerprint) -> Result<Pass, String> {
+fn get(
+    dir: &Path,
+    directories: &[String],
+    who: Which,
+    (zone, db): (&Fingerprint, &Id),
+) -> Result<Pass, String> {
     let mut a = open(dir, who)?;
-    let mut t = talk(dir, directories, &who.0)?;
+    let mut t = database(dir, directories, db)?;
     let ticket = Some(a.ticket(&mut t, zone)?);
     // (His story, as it is now: the ticket says how far it goes.)
     Ok(Pass { ticket, ..a.pass() })
 }
 
 /// From the pilot database of the player's directories, for pilot `who`.
-pub fn fetch(dir: &Path, directories: Vec<String>, who: Which, zone: Fingerprint) -> Fetching {
+/// `db`: whose tickets the zone takes.
+pub fn fetch(
+    dir: &Path,
+    directories: Vec<String>,
+    (who, zone): (Which, Fingerprint),
+    db: Id,
+) -> Fetching {
     let (tell, answer) = channel();
     let dir = dir.to_owned();
     std::thread::spawn(move || {
-        let _ = tell.send(get(&dir, &directories, who, &zone));
+        let _ = tell.send(get(&dir, &directories, who, (&zone, &db)));
     });
     Fetching {
         began: Instant::now(),

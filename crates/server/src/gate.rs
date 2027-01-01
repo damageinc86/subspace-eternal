@@ -13,14 +13,15 @@ use net::player::Id;
 use net::veil::{self, Lock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, Weak};
+use std::time::Instant;
 
 const FILE: &str = "gate.bin";
 /// Who came in with a ticket may come in without one for so long, while the
 /// database is away.
 pub const REMEMBERS: u64 = 30 * 24 * 3600;
-/// Pilots at their computers, and connections, kept at most: the newest.
+/// Pilots at their computers kept at most: the newest.
 const KNOWN: usize = 20_000;
-const INSIDE: usize = 2000;
 
 /// What a pilot without a good ticket reads.
 const STALE: &str = "Your ticket for this zone is no longer good. Join again.";
@@ -32,6 +33,28 @@ const AWAY: &str = "The pilot database can't be reached, and you haven't been in
 pub const ANOTHER: &str = "This is another pilot database than before. If you don't know why, ask \
                            its owner.";
 
+/// Now: by this computer's clock, which somebody may set, and by seconds since
+/// the program began, which nobody can.
+#[derive(Clone, Copy)]
+pub struct Time {
+    pub clock: u64,
+    pub up: u64,
+}
+
+impl Time {
+    pub fn now() -> Time {
+        static BEGAN: OnceLock<Instant> = OnceLock::new();
+        Time {
+            clock: accounts::pilot::unix(),
+            up: BEGAN.get_or_init(Instant::now).elapsed().as_secs(),
+        }
+    }
+}
+
+pub const NO_TICKETS: &str =
+    "This directory has pilots of its own and gives no tickets. The zone stays \
+                              with its pilot database.";
+
 /// A pilot at the door, who proved that he sits at `device`.
 pub struct Knock<'a> {
     pub pilot: Id,
@@ -41,6 +64,8 @@ pub struct Knock<'a> {
     pub ticket: Option<&'a [u8]>,
     /// Zeros: it has no number.
     pub connection: [u8; 32],
+    /// Gone when the connection is.
+    pub life: Weak<()>,
     /// The zone's line to the database stands.
     pub there: bool,
 }
@@ -60,14 +85,15 @@ pub struct Gate {
     pub zone: Fingerprint,
     asks: bool,
     met: Option<Met>,
+    /// The database's time when it told us last, and ours then (`Time::up`).
+    told: Option<(u64, u64)>,
     /// (pilot, device): when he came in with a ticket last, by the
     /// database's clock.
     entered: HashMap<(Id, Id), u64>,
     /// Tickets that were used, until they are over.
     used: HashMap<[u8; 16], u64>,
-    /// Who came in on which connection, and the how manieth he was.
-    inside: HashMap<[u8; 32], (Id, Id, u64)>,
-    came: u64,
+    /// Who came in on which connection, while it lasts.
+    inside: HashMap<[u8; 32], (Id, Id, Weak<()>)>,
     changed: bool,
     /// The file couldn't be read.
     pub wrong: Option<String>,
@@ -96,10 +122,10 @@ impl Gate {
             zone: [0; 32],
             asks: false,
             met: None,
+            told: None,
             entered: HashMap::new(),
             used: HashMap::new(),
             inside: HashMap::new(),
-            came: 0,
             changed: false,
             wrong: None,
         };
@@ -175,14 +201,26 @@ impl Gate {
         self.asks
     }
 
+    /// Whose tickets are good here, if pilots need one. (Zeros: of one we have
+    /// yet to meet.)
+    pub fn database(&self) -> Option<Id> {
+        self.asks.then(|| self.met.map_or([0; 32], |m| m.key))
+    }
+
     /// It knows which database is the zone's.
     pub fn has_met(&self) -> bool {
         self.met.is_some()
     }
 
     /// The database's time.
-    fn its_time(&self, now: u64) -> u64 {
-        now.saturating_add_signed(self.met.map_or(0, |m| m.ahead))
+    pub(crate) fn its_time(&self, now: Time) -> u64 {
+        match self.told {
+            Some((its, up)) => its.saturating_add(now.up.saturating_sub(up)),
+            // (Not since this start: by the clock, then.)
+            None => now
+                .clock
+                .saturating_add_signed(self.met.map_or(0, |m| m.ahead)),
+        }
     }
 
     /// A database says who it is (and proved it), and which key checks its
@@ -192,18 +230,24 @@ impl Gate {
         key: &Id,
         tickets: Option<&Id>,
         its_now: u64,
-        now: u64,
+        now: impl Into<Time>,
     ) -> Result<(), String> {
+        let now = now.into();
         if let Some(m) = &self.met {
-            if m.key != *key || tickets.is_none() {
+            if m.key != *key && tickets.is_some() {
                 return Err(ANOTHER.into());
             }
+        }
+        // (Once it asks for tickets nothing makes it stop, nor the owner's word
+        // for another database.)
+        if self.asks && tickets.is_none() {
+            return Err(NO_TICKETS.into());
         }
         let asks = tickets.is_some();
         let met = tickets.map(|t| Met {
             key: *key,
             tickets: *t,
-            ahead: its_now.wrapping_sub(now) as i64,
+            ahead: its_now.wrapping_sub(now.clock) as i64,
         });
         // (A second more or less is nothing to write down.)
         let same = |a: &Met, b: &Met| {
@@ -214,19 +258,20 @@ impl Gate {
             self.changed = true;
         }
         (self.asks, self.met) = (asks, met);
+        self.told = Some((its_now, now.up));
         Ok(())
     }
 
-    /// The owner's word: whichever we meet next is the zone's database.
+    /// The owner's word: whichever we meet next, if it gives tickets, is the zone's database.
     pub fn take_new_one(&mut self) {
-        self.met = None;
+        (self.met, self.told) = (None, None);
         self.entered.clear();
         self.used.clear();
         self.changed = true;
     }
 
     /// `Err`: what he reads.
-    pub fn lets_in(&mut self, k: &Knock, now: u64) -> Result<(), &'static str> {
+    pub fn lets_in(&mut self, k: &Knock, now: impl Into<Time>) -> Result<(), &'static str> {
         if !self.asks {
             return Ok(());
         }
@@ -235,10 +280,11 @@ impl Gate {
         if in_already.is_some_and(|(p, d, _)| (*p, *d) == (k.pilot, k.device)) {
             return Ok(());
         }
-        let now = self.its_time(now);
+        let now = self.its_time(now.into());
         let why = match k.ticket.map(|t| self.look_at(k, t, now)) {
             Some(Ok(t)) => {
-                self.remember(&k.pilot, &k.device, now, &k.connection, t.number, t.until);
+                let line = (&k.connection, &k.life);
+                self.remember(&k.pilot, &k.device, now, line, t.number, t.until);
                 return Ok(());
             }
             Some(Err(why)) => why,
@@ -250,7 +296,7 @@ impl Gate {
         if k.there || !lately {
             return Err(why);
         }
-        self.comes_in(k.pilot, k.device, &k.connection);
+        self.comes_in(k.pilot, k.device, (&k.connection, &k.life));
         Ok(())
     }
 
@@ -273,7 +319,7 @@ impl Gate {
         pilot: &Id,
         device: &Id,
         now: u64,
-        connection: &[u8; 32],
+        line: (&[u8; 32], &Weak<()>),
         number: [u8; 16],
         until: u64,
     ) {
@@ -281,17 +327,26 @@ impl Gate {
         self.used.insert(number, until);
         self.entered.insert((*pilot, *device), now);
         thin(&mut self.entered, KNOWN, |t| *t);
-        self.comes_in(*pilot, *device, connection);
+        self.comes_in(*pilot, *device, line);
         self.changed = true;
     }
 
-    fn comes_in(&mut self, pilot: Id, device: Id, connection: &[u8; 32]) {
+    fn comes_in(&mut self, pilot: Id, device: Id, (connection, life): (&[u8; 32], &Weak<()>)) {
         if *connection == [0; 32] {
             return;
         }
-        self.came += 1;
-        self.inside.insert(*connection, (pilot, device, self.came));
-        thin(&mut self.inside, INSIDE, |v| v.2);
+        // (Whose connection is gone needs nothing any more.)
+        self.inside.retain(|_, v| v.2.strong_count() > 0);
+        let him = (pilot, device, life.clone());
+        self.inside.insert(*connection, him);
+    }
+}
+
+/// A clock nobody sets.
+#[cfg(test)]
+impl From<u64> for Time {
+    fn from(t: u64) -> Time {
+        Time { clock: t, up: t }
     }
 }
 
@@ -342,6 +397,12 @@ mod tests {
         t.sign(&SEED).unwrap()
     }
 
+    /// A connection that stands until the tests are over.
+    fn stands() -> Weak<()> {
+        static LIFE: OnceLock<std::sync::Arc<()>> = OnceLock::new();
+        std::sync::Arc::downgrade(LIFE.get_or_init(Default::default))
+    }
+
     /// Dave at his PC.
     fn dave<'a>(ticket: Option<&'a [u8]>, connection: u8, there: bool) -> Knock<'a> {
         Knock {
@@ -350,6 +411,7 @@ mod tests {
             last: LAST,
             ticket,
             connection: [connection; 32],
+            life: stands(),
             there,
         }
     }
@@ -467,6 +529,52 @@ mod tests {
         assert_eq!(g.lets_in(&dave(Some(&t), 1, true), NOW + DAY), Ok(()));
     }
 
+    /// Somebody sets this computer's clock while the line stands.
+    #[test]
+    fn our_clock_is_set() {
+        for step in [-(DAY as i64), -3600, -120, 120, 3600, DAY as i64] {
+            let mut g = gate("set");
+            let t = signed(&ticket(1, NOW + 100));
+            let now = Time {
+                clock: (NOW + 101).saturating_add_signed(step),
+                up: NOW + 101,
+            };
+            let k = dave(Some(&t), 1, true);
+            assert_eq!(g.lets_in(&k, now), Ok(()), "{step}");
+        }
+    }
+
+    /// Who stays is known however many come and go.
+    #[test]
+    fn who_stays_goes_to_another_arena() {
+        let mut g = gate("stays");
+        let t = signed(&ticket(1, NOW));
+        g.lets_in(&dave(Some(&t), 1, true), NOW).unwrap();
+        for i in 0..3000u32 {
+            let (mut id, mut number) = ([9; 32], [9; 16]);
+            id[..4].copy_from_slice(&i.to_be_bytes());
+            number[..4].copy_from_slice(&i.to_be_bytes());
+            let life = std::sync::Arc::new(());
+            let line = (&id, &std::sync::Arc::downgrade(&life));
+            g.remember(&id, &PC, NOW, line, number, NOW + 9);
+        }
+        assert_eq!(g.lets_in(&dave(None, 1, true), NOW + 9999), Ok(()));
+        assert!(g.inside.len() < 10, "{}", g.inside.len());
+    }
+
+    #[test]
+    fn the_owners_word_never_turns_tickets_off() {
+        let mut g = gate("never-off");
+        let old = [9; 32];
+        // (That isn't "another database": nothing to take.)
+        assert_eq!(g.met(&old, None, NOW, NOW), Err(NO_TICKETS.to_owned()));
+        g.take_new_one();
+        assert_eq!(g.met(&old, None, NOW, NOW), Err(NO_TICKETS.to_owned()));
+        assert!(g.asks());
+        g.met(&old, Some(&public_of(&SEED)), NOW, NOW).unwrap();
+        assert_eq!(g.database(), Some(old));
+    }
+
     #[test]
     fn thirty_days() {
         let mut g = gate("days");
@@ -519,8 +627,8 @@ mod tests {
     #[test]
     fn it_can_not_be_talked_out_of_tickets() {
         let mut g = gate("talked");
-        assert_eq!(g.met(&DB, None, NOW, NOW), Err(ANOTHER.to_owned()));
-        assert_eq!(g.met(&[9; 32], None, NOW, NOW), Err(ANOTHER.to_owned()));
+        assert!(g.met(&DB, None, NOW, NOW).is_err());
+        assert!(g.met(&[9; 32], None, NOW, NOW).is_err());
         assert!(g.asks());
         assert_eq!(g.lets_in(&dave(None, 1, true), NOW), Err(NONE));
     }
@@ -555,7 +663,7 @@ mod tests {
             let (mut id, mut number) = ([0; 32], [0; 16]);
             id[..4].copy_from_slice(&i.to_be_bytes());
             number[..4].copy_from_slice(&i.to_be_bytes());
-            g.remember(&id, &PC, NOW, &id, number, NOW + 9);
+            g.remember(&id, &PC, NOW, (&id, &stands()), number, NOW + 9);
         }
         g.save().unwrap();
         let g = Gate::open(&d);
@@ -570,9 +678,9 @@ mod tests {
             id[..4].copy_from_slice(&i.to_be_bytes());
             let mut number = [0; 16];
             number[..4].copy_from_slice(&i.to_be_bytes());
-            g.remember(&id, &PC, u64::from(i), &id, number, NOW + 9);
+            g.remember(&id, &PC, u64::from(i), (&id, &Weak::new()), number, NOW + 9);
         }
-        assert!(g.entered.len() <= KNOWN && g.inside.len() <= INSIDE);
+        assert!(g.entered.len() <= KNOWN && g.inside.len() <= 1);
         // The oldest went.
         assert!(!g.entered.contains_key(&([0; 32], PC)));
     }

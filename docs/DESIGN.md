@@ -3187,6 +3187,9 @@ power as can be managed.
 - **Tickets** (`accounts::ticket`): a JWT signed with Ed25519, for one pilot, computer and zone, 5 minutes, used once. `jsonwebtoken` runs on `ring`; what the header says chooses nothing.
 - **The door** (`server::gate`): the first database a zone meets is remembered; another one only if the owner clicks [Take the new one]. Times are the database's. Once in, the same connection goes to other
   arenas without a ticket. While the database is away, who entered with a ticket in the last 30 days on that computer gets in.
+- **Several directories:** the zone says which database it means (its key), and the game asks all the player's directories at once, and the address where that database was last. One that is off, or has
+  pilots of its own, keeps nobody out. A zone that asks for tickets never stops asking because of a directory without them.
+- **Clocks:** the zone counts on from what the database said, not by its own clock, and asks again every minute.
 - **Directories with pilots of their own** give no tickets and work as before, until step 4.
 - Decided on the way: email address optional, with his red warning; no address and a forgotten password means the pilot is lost. Names of unused pilots becoming free again: put off. Zone files stay scrambled;
   a live statistics website is a later project.

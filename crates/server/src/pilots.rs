@@ -3,7 +3,7 @@
 
 use crate::arena::House;
 use crate::book::Book;
-use crate::gate::{Gate, Knock, ANOTHER};
+use crate::gate::{Gate, Knock, Time, ANOTHER, NO_TICKETS};
 use crate::played::Played;
 use accounts::board::zone_line;
 use accounts::book::{Deed, WAIT};
@@ -22,7 +22,7 @@ use net::veil::{self, Lock};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, Weak};
 
 /// A directory without an answer is tried again.
 const AGAIN: u32 = 3000;
@@ -31,6 +31,8 @@ const PATIENCE: u32 = 1500;
 const SILENT: u32 = 40_000;
 /// Between two directories.
 const NEXT: u32 = 200;
+/// How often the database is asked what time it is: somebody may set its clock.
+const CLOCK: u32 = 6000;
 /// How often it is written down that we are on.
 const STAMP: u32 = 6000;
 /// Longest story a game is handed.
@@ -96,8 +98,8 @@ pub struct AboutPilots {
     pub pilots: Option<Id>,
     /// Whether guests may come in.
     pub guests: bool,
-    /// Pilots need tickets ([`crate::gate`]).
-    pub tickets: bool,
+    /// Pilots need tickets ([`crate::gate`]) of the database with this key.
+    pub tickets: Option<Id>,
 }
 
 /// Somebody at the door, as the zone takes him.
@@ -227,7 +229,7 @@ impl Roll {
         AboutPilots {
             pilots: i.mark,
             guests: i.mark.is_none() || self.guests.load(Relaxed),
-            tickets: i.gate.asks(),
+            tickets: i.gate.database(),
         }
     }
 
@@ -260,7 +262,7 @@ impl Roll {
         key: &Id,
         name: &str,
         pass: Option<&Pass>,
-        connection: &[u8; 32],
+        (connection, life): ([u8; 32], Weak<()>),
     ) -> Result<Taken, String> {
         // ("^" in front is the zone's to give.)
         let typed = crate::name::clean(name.trim_start_matches(['^', ' ']));
@@ -297,10 +299,11 @@ impl Roll {
                     device: *key,
                     last: s.face().last,
                     ticket: pass.and_then(|p| p.ticket.as_deref()),
-                    connection: *connection,
+                    connection,
+                    life,
                     there: i.there,
                 };
-                i.gate.lets_in(&knock, now)?;
+                i.gate.lets_in(&knock, Time::now())?;
                 let p = &i.people;
                 let s = p.story(&id).ok_or("?")?;
                 let f = s.view(now);
@@ -403,12 +406,13 @@ impl Roll {
     fn meet(&self, own: bool, key: &Id, tickets: Option<&Id>, its: u64) -> Result<(), String> {
         let mut i = self.inner();
         if !own && !i.gate.has_met() {
-            return match i.gate.asks() || tickets.is_some() {
-                true => Err(ANOTHER.into()),
-                false => Ok(()),
+            return match (tickets.is_some(), i.gate.asks()) {
+                (true, _) => Err(ANOTHER.into()),
+                (false, true) => Err(NO_TICKETS.into()),
+                (false, false) => Ok(()),
             };
         }
-        i.gate.met(key, tickets, its, unix())?;
+        i.gate.met(key, tickets, its, Time::now())?;
         i.now.other = false;
         Ok(())
     }
@@ -551,6 +555,11 @@ impl Clerk {
             }
             self.begin(now);
             return;
+        }
+        if now.is_multiple_of(CLOCK) && matches!(self.step, Step::Swap(_)) {
+            if let Some(l) = &mut self.link {
+                l.send(true, Say::Which.encode());
+            }
         }
         if let Err(why) = self.hear(now) {
             self.hang_up();
@@ -902,7 +911,7 @@ impl Clerk {
                 }
                 self.roll
                     .meet(own, &key, gives.then_some(&tickets), now)
-                    .inspect_err(|_| self.roll.inner().now.other = true)?;
+                    .inspect_err(|e| self.roll.inner().now.other = e == ANOTHER)?;
                 // (Another group's directory changes nothing for the games
                 // while one of our own is only away.)
                 if own || self.roll.about().pilots.is_none() {
@@ -927,6 +936,29 @@ impl Clerk {
                 let hello = zone_line(&self.id, &c, &self.name)?;
                 self.say(&hello);
             }
+            // (What time it is there now.)
+            (
+                Some(Tell::Here {
+                    key,
+                    proof,
+                    now,
+                    tickets,
+                    tickets_sig,
+                    ..
+                }),
+                Step::Swap(_),
+            ) => {
+                let c = l.connection().unwrap_or_default();
+                let gives = tickets != NOBODY;
+                if !proven_directory(&key, &c, &proof)
+                    || gives && !signed_words(&key, &ticket_words(&tickets), &tickets_sig)
+                {
+                    return Err("The directory couldn't prove which one it is.".into());
+                }
+                let all = self.places();
+                let own = self.directories.contains(&all[self.turn % all.len()]);
+                self.roll.meet(own, &key, gives.then_some(&tickets), now)?;
+            }
             (Some(Tell::Elsewhere(a)), Step::Which) if self.sent.is_none() => {
                 self.hang_up();
                 self.sent = Some(a);
@@ -947,5 +979,72 @@ mod tests {
         assert_eq!(day(0), "1 January");
         assert_eq!(day(1_798_270_000), "26 December");
         assert_eq!(day(951_782_400), "29 February");
+    }
+
+    /// A database at the other end, whose clock says `now`.
+    struct Base {
+        key: net::player::Key,
+        now: std::sync::Arc<Mutex<u64>>,
+        out: VecDeque<Vec<u8>>,
+    }
+
+    const LINE: [u8; 32] = [5; 32];
+
+    impl Link for Base {
+        fn send(&mut self, _: bool, m: Vec<u8>) {
+            if let Some(Say::Which) = Say::decode(&m) {
+                let tickets = accounts::ticket::public_of(&[7; 32]);
+                let here = Tell::Here {
+                    key: self.key.id(),
+                    proof: accounts::say::prove_directory(&self.key, &LINE),
+                    mark: [1; 32],
+                    marks: vec![[1; 32]],
+                    mail: false,
+                    pilots: 0,
+                    known: Vec::new(),
+                    now: *self.now.lock().unwrap(),
+                    tickets,
+                    tickets_sig: self.key.sign_words(&ticket_words(&tickets)),
+                };
+                self.out.push_back(here.encode());
+            }
+        }
+        fn poll(&mut self) -> Option<LinkEvent> {
+            self.out.pop_front().map(LinkEvent::Message)
+        }
+        fn close(&mut self, _: &str) {}
+        fn connection(&self) -> Option<[u8; 32]> {
+            Some(LINE)
+        }
+    }
+
+    /// Somebody sets the database's clock while the line stands.
+    #[test]
+    fn it_asks_again_what_time_it_is() {
+        let dir = std::env::temp_dir().join(format!("sse-clerk-clock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let roll = std::sync::Arc::new(Roll::open(&dir, true).0);
+        let me = Identity::make().unwrap();
+        let mut c = Clerk::new(roll.clone(), Default::default(), (&me, "Night"));
+        let all = ["127.0.0.1:9".to_owned()];
+        c.directories = all.to_vec();
+        let clock = std::sync::Arc::new(Mutex::new(1000));
+        let mut base = Base {
+            key: net::player::Key::from_seed(&[3; 32]),
+            now: clock.clone(),
+            out: VecDeque::new(),
+        };
+        base.send(true, Say::Which.encode());
+        c.link = Some(Box::new(base));
+        c.tick(1, &all);
+        let its = || roll.inner().gate.its_time(Time::now());
+        assert!((1000..1100).contains(&its()), "{}", its());
+        *clock.lock().unwrap() = 900_000;
+        c.tick(CLOCK - 1, &all);
+        assert!(its() < 1100);
+        c.tick(CLOCK, &all);
+        assert!((900_000..900_100).contains(&its()), "{}", its());
+        assert!(c.link.is_some(), "{:?}", c.log);
     }
 }
