@@ -2,7 +2,7 @@
 //! does with them. Each of these waits for a directory's answers and for
 //! slow arithmetic, so they belong on a thread of their own.
 
-use crate::book::{good_name, Deed, NAME_TAKEN};
+use crate::book::{good_name, Deed, Hash, NAME_TAKEN};
 use crate::desk::effort_for;
 use crate::lock::{new_seed, stretch, weak, work, Seed};
 use crate::login::{keep, Proving, Setting};
@@ -412,9 +412,9 @@ pub struct State {
     pub devices: Vec<Id>,
     /// An email address is linked.
     pub recovery: bool,
-    /// When his password was last changed with a code by email, as far as known
-    /// here.
-    pub reset: Option<u64>,
+    /// His last new password by email: which step, and when it was known here.
+    /// (Not one of this computer's own.)
+    pub reset: Option<(Hash, u64)>,
 }
 
 /// How he stands.
@@ -709,7 +709,9 @@ impl Account {
                     false => f.devices,
                 },
                 recovery: !f.vouch.is_empty(),
-                reset: self.story.as_ref().and_then(Story::reset_at),
+                reset: (self.story.as_ref().and_then(Story::reset))
+                    .filter(|r| r.1 != self.key.id())
+                    .map(|r| (r.0, r.2)),
             },
         })
     }

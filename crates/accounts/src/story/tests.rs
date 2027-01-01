@@ -178,7 +178,8 @@ fn a_code_by_email_counts_at_once() {
     let out = more(&s, &r, T + 1);
     assert_eq!(out.face().master, new.id());
     assert_eq!(out.face().devices, [pc.id()], "the others are off");
-    assert_eq!((s.reset_at(), out.reset_at()), (None, Some(T + 1)));
+    assert_eq!(s.reset(), None);
+    assert_eq!(out.reset(), Some((r.link(), pc.id(), T + 1)));
     let both = more(&s, &reset(&s, &db, (&pc, &new), vec![me.pc.id()]), T);
     assert_eq!(both.face().devices, [me.pc.id(), pc.id()]);
     // On a computer of his: it stays where it is in the list.

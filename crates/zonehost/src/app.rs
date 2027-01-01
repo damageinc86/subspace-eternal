@@ -2729,7 +2729,7 @@ mod tests {
             _ => panic!(),
         };
         let who = ("Dave", "seven red tigers", "");
-        let mut dave = make(&base.join("home"), &mut talk(), who, "", None).unwrap();
+        let dave = make(&base.join("home"), &mut talk(), who, "", None).unwrap();
         // The zone hasn't fetched that yet: he brings it along.
         let port = a.port();
         let as_dave = |d: &accounts::pilot::Account| {
@@ -2740,15 +2740,6 @@ mod tests {
         // account.
         assert_eq!(knock(port, &guest, g("dave")).unwrap().0, "^dave");
         assert_eq!(knock(port, &guest, g("^^ Eve")).unwrap().0, "^Eve");
-        // A pilot is asked for: his computers warn him, and so does the zone.
-        dave.ask_here(&mut talk(), "eight blue whales").unwrap();
-        let said = knock(port, &dave.key, Who::Pass(dave.pass().encode()))
-            .unwrap()
-            .1;
-        assert!(
-            said.contains("WARNING") && said.contains("[Stop this]"),
-            "{said}"
-        );
         // He may change the bots, if he is chosen; whoever only has his name
         // may not, nor may anybody be chosen who isn't known.
         until(&mut a, |a| all_text(a).contains("1 known"));

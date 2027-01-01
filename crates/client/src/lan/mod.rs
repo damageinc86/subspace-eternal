@@ -192,8 +192,6 @@ fn move_in(old: &Path, dir: &Path) {
 
 /// How often we look whether somebody wants one of our pilots.
 const PILOT_NEWS: std::time::Duration = std::time::Duration::from_secs(3600);
-/// The same while the database has to hear of something.
-const PILOT_MUST: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A line of the "Reset zone scores" window.
 struct Kept {
@@ -224,8 +222,6 @@ pub struct Lan {
     flown: Option<(net::player::Id, net::player::Id)>,
     /// The book of pilots the zone we're in uses.
     zone_book: Option<net::player::Id>,
-    /// Those he was told of.
-    told: HashSet<[u8; 32]>,
     /// Books open in this game, also those of beacons still closing.
     books: Vec<(PathBuf, std::sync::Weak<Book>)>,
     /// The books there are, as last looked up and shown.
@@ -360,7 +356,6 @@ impl Lan {
             news_wait: PILOT_NEWS,
             flown: None,
             zone_book: None,
-            told: HashSet::new(),
             key: None,
             books: Vec::new(),
             kept: Vec::new(),
@@ -1218,16 +1213,8 @@ impl Lan {
         self.news_at = None;
     }
 
-    /// Every frame: does anybody else want one of our pilots? `now`: he may
-    /// be told.
+    /// Every frame: did somebody change the password of one of our pilots?
     fn watch_pilots(&mut self) {
-        // What a zone told of him.
-        let asks = self.session.as_mut().and_then(|s| s.pilot_asks.take());
-        if let (Some(b), Some(w)) = (asks, self.flown) {
-            if pilots::heard(&self.dir.join(ONLINE), w, &b) {
-                self.news_at = None;
-            }
-        }
         let due = self.news_at.is_none_or(|t| t.elapsed() >= self.news_wait);
         if due && self.news.is_none() && !self.pilots.is_empty() {
             self.news_at = Some(Instant::now());
@@ -1243,23 +1230,12 @@ impl Lan {
             return;
         };
         self.directories.also(&news.places);
-        self.news_wait = if news.must { PILOT_MUST } else { PILOT_NEWS };
-        for (which, name, o) in news.asks {
-            if self.told.insert(o.ask) {
-                event("online: a request about a pilot of ours is open");
-                self.dialog = Some(Dialog::Asked {
-                    text: server::pilots::warning(&name, &o.deed, o.due)
-                        .split(" If this wasn't you")
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned()
-                        + " Was that you?",
-                    view: pilots::View::Stop(which, o.ask),
-                });
-                // (Others the next time.)
-                self.news_at = None;
-                return;
-            }
+        if let Some((book, name, when)) = news.reset {
+            event("online: the password of a pilot of ours was changed by email");
+            self.dialog = Some(Dialog::Asked {
+                text: format!("{} Was that you?", server::pilots::warning(&name, when)),
+                view: pilots::View::Forgot(book),
+            });
         }
     }
 
@@ -3084,6 +3060,12 @@ mod tests {
 
     /// Types into the window about pilots, field by field, and does it.
     fn fill(w: &mut pilots::Window, all: &[(pilots::Field, &str)]) {
+        fill_only(w, all);
+        w.press(pilots::Hit::Do);
+        settle(w);
+    }
+
+    fn fill_only(w: &mut pilots::Window, all: &[(pilots::Field, &str)]) {
         use look::panel::{Input, Pages};
         for (f, t) in all {
             w.press(pilots::Hit::Type(*f));
@@ -3096,8 +3078,6 @@ mod tests {
                 },
             );
         }
-        w.press(pilots::Hit::Do);
-        settle(w);
     }
 
     fn settle(w: &mut pilots::Window) {
@@ -3291,8 +3271,120 @@ mod tests {
         drop((db, old, hole));
     }
 
-    /// A pilot is made in the window, flies in a zone, is asked for by a
-    /// thief, and stopped; each through the real network code.
+    /// From the first email to the last, as a player sees it: the address is linked with
+    /// a code, the password is forgotten, and he is back at once. His other computer
+    /// hears of it.
+    #[test]
+    fn a_forgotten_password() {
+        accounts::lock::light_work();
+        use pilots::{Field, Hit, View};
+        let _alone = alone();
+        let letters = accounts::mail::keep_letters();
+        let code = |n: usize| {
+            let text = wait(|| letters.lock().unwrap().get(n).map(|l| l.1.clone()));
+            let at = text.find("code is: ").unwrap() + 9;
+            text[at..at + 9].to_owned()
+        };
+        let h = lan("mailhost");
+        let set = directory::Settings {
+            port: 47610,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        db.set_mail(accounts::mail::Sender {
+            server: "mail.example".into(),
+            port: 465,
+            address: "db@mail.example".into(),
+            password: "x".into(),
+        })
+        .unwrap();
+        let at = format!("127.0.0.1:{}", db.port());
+        let folder = |n: &str| h.base.join(n);
+        let open = |n: &str, v: View| {
+            let mut w = pilots::Window::new(&folder(n), vec![at.clone()], "Ann", v);
+            settle(&mut w);
+            w
+        };
+        let book = pilots::any(&folder("pc"), std::slice::from_ref(&at))
+            .unwrap()
+            .mark;
+        let (old, new) = ("seven red tigers", "eight blue whales");
+        let mut w = open("pc", View::Make(book));
+        assert!(text_of(&w).contains("will not be able to receive a password reset code"));
+        fill(
+            &mut w,
+            &[
+                (Field::Name, "Ann"),
+                (Field::New, old),
+                (Field::Again, old),
+                (Field::Email, "ann@mail.com"),
+            ],
+        );
+        assert!(
+            text_of(&w).contains("[Link this address]"),
+            "{}",
+            text_of(&w)
+        );
+        fill(&mut w, &[(Field::Code, &code(0))]);
+        let t = text_of(&w);
+        assert!(
+            t.contains("linked") && t.contains("[I forgot it...]"),
+            "{t}"
+        );
+        // On another computer, without the password.
+        let mut l = open("lap", View::Enter(book));
+        l.press(Hit::Go(View::Forgot(book)));
+        fill(
+            &mut l,
+            &[(Field::Name, "Ann"), (Field::Email, "ann@mail.com")],
+        );
+        let t = text_of(&l);
+        assert!(
+            t.contains("Send again in") && t.contains("signed out"),
+            "{t}"
+        );
+        l.press(Hit::Others(false));
+        assert!(text_of(&l).contains("stay on your list"));
+        let got = code(1);
+        fill(
+            &mut l,
+            &[(Field::Code, &got), (Field::New, new), (Field::Again, new)],
+        );
+        let t = text_of(&l);
+        assert!(t.contains("Computers he is on"), "{t}");
+        assert!(
+            !t.contains("was changed with a code"),
+            "he did it himself: {t}"
+        );
+        // The first one stays on the list, and is told, once.
+        let n = pilots::news(&folder("pc"), std::slice::from_ref(&at));
+        assert_eq!(n.reset.map(|r| (r.0, r.1)), Some((book, "Ann".into())));
+        let n = pilots::news(&folder("pc"), std::slice::from_ref(&at));
+        assert_eq!(n.reset, None);
+        let which = (book, accounts::pilot::Account::all(&folder("pc"))[0].id);
+        let t = text_of(&open("pc", View::One(which)));
+        assert!(
+            t.contains("was changed with a code") && t.contains("[Change]"),
+            "{t}"
+        );
+        // From the laptop the first one goes only with a code.
+        let first = accounts::pilot::Account::all(&folder("pc"))[0].key.id();
+        l.press(Hit::Go(View::Remove(which, first)));
+        fill_only(&mut l, &[(Field::Email, "ann@mail.com")]);
+        l.press(Hit::Mail);
+        settle(&mut l);
+        let got = code(2);
+        fill(&mut l, &[(Field::Code, &got), (Field::Password, new)]);
+        let t = text_of(&l);
+        assert!(
+            t.contains("Computers he is on") && !t.contains("[Remove...]"),
+            "{t}"
+        );
+        drop(db);
+    }
+
+    /// A pilot is made in the window, and flies in a zone, also from a second
+    /// computer; each through the real network code.
     #[test]
     fn a_pilot_of_his_own() {
         accounts::lock::light_work();
@@ -3515,9 +3607,6 @@ mod tests {
             &mut w,
             &[(Field::Name, "ann"), (Field::Password, "seven red tigers")],
         );
-        assert!(text_of(&w).contains("pilot code"), "{}", text_of(&w));
-        w.press(Hit::Ok);
-        fill(&mut w, &[(Field::Pilot, &a.code().to_lowercase())]);
         assert!(
             text_of(&w).contains("Computers he is on"),
             "{}",
@@ -3565,52 +3654,51 @@ mod tests {
             );
             assert!(on().is_empty() && !chats.exists());
             w.press(Hit::Go(View::Enter(known)));
-            let code = a.code().to_owned();
-            let who = [
-                (Field::Name, "Ann"),
-                (Field::Password, "seven red tigers"),
-                (Field::Pilot, &code[..]),
-            ];
+            let who = [(Field::Name, "Ann"), (Field::Password, "seven red tigers")];
             fill(&mut w, &who);
             assert_eq!(on().len(), 1, "{}", text_of(&w));
         }
-        // Somebody at the laptop wants a new password: the first is warned.
+        // The first computer goes off the list only with a code, if there is an address;
+        // here is none, and the page says what that means.
         let which = (known, a.id);
         let all = l.directories.addresses();
-        let mut w = pilots::Window::new(&l.dir.join(ONLINE), all, "", View::Here(which));
-        let p = "eight blue whales";
-        fill(&mut w, &[(Field::New, p), (Field::Again, p)]);
-        assert!(
-            text_of(&w).contains("You asked for a new password"),
-            "{}",
-            text_of(&w)
-        );
-        g.news_at = None;
-        let d2 = wait(|| {
-            g.watch_pilots();
-            g.dialog.clone()
-        });
-        assert!(matches!(&d2, Dialog::Asked { text, .. } if text.contains("Was that you?")));
-        g.answered(Answer::Yes, ship);
-        let Some(Dialog::Pilot(w)) = g.dialog.clone() else {
-            panic!()
-        };
-        let mut w = w.0.borrow_mut();
+        let mut w = pilots::Window::new(&l.dir.join(ONLINE), all, "", View::One(which));
         settle(&mut w);
-        fill(&mut w, &[(Field::Password, "seven red tigers")]);
-        assert!(!text_of(&w).contains("Somebody asked"), "{}", text_of(&w));
+        let t = text_of(&w);
+        assert!(
+            t.contains("will not be able to receive a password reset code"),
+            "{t}"
+        );
+        assert!(!t.contains("[I forgot it...]"), "{t}");
         // Every page fits and can be drawn with the longest name.
         for v in [
             View::All,
-            View::Words(which),
-            View::Coded(which),
             View::Email(which),
-            View::ByWords(known),
+            View::Linked(which, false),
+            View::Linked(which, true),
+            View::Forgot(known),
+            View::Code(known),
+            View::Remove(which, a.id),
         ] {
             w.press(Hit::Go(v));
             settle(&mut w);
             assert!(!text_of(&w).is_empty());
         }
+        let p = "eight blue whales";
+        w.press(Hit::Go(View::Change(which)));
+        fill(
+            &mut w,
+            &[
+                (Field::Password, "seven red tigers"),
+                (Field::New, p),
+                (Field::Again, p),
+            ],
+        );
+        assert!(
+            text_of(&w).contains("Computers he is on"),
+            "{}",
+            text_of(&w)
+        );
         drop(w);
         // Nothing of all this lies in the clear on the disk.
         for (name, bytes) in testzone::tree(&g.dir) {

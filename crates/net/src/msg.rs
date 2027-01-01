@@ -8,8 +8,8 @@ use crate::player::Note;
 /// Raised whenever the messages change, or the rules every player's game
 /// must share (20: walls as solid as they look; 21: King of the Hill; 22:
 /// Killer Wasp; 23: its numbers, and Team versus; 24: several of its matches
-/// at once; 25: tickets of a pilot database); other versions are refused.
-pub const PROTOCOL: u16 = 25;
+/// at once; 25: tickets of a pilot database; 26: no requests about pilots any more); other versions are refused.
+pub const PROTOCOL: u16 = 26;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -535,8 +535,6 @@ pub enum ToClient {
     },
     /// Your ship blows up: the game mode's doing.
     Doom,
-    /// Requests about your pilot this zone knows of (`accounts::book`).
-    PilotAsks(Vec<u8>),
     /// The answer to a look; `files` of them are listed next.
     Zone {
         /// A built-in zone's key, or the crate's file name.
@@ -1429,7 +1427,6 @@ impl ToServer {
 impl ToClient {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            ToClient::PilotAsks(b) => W::new(38).bytes(b),
             ToClient::Zone {
                 zone,
                 zone_name,
@@ -1615,7 +1612,6 @@ impl ToClient {
                 host: r.flag()?,
                 pilot: r.flag()?,
             },
-            38 => ToClient::PilotAsks(r.bytes(16 * 1024)?),
             24 => ToClient::Zone {
                 zone: r.text(MAX_NAME)?,
                 zone_name: r.text(MAX_NAME)?,
@@ -2085,7 +2081,6 @@ mod tests {
                 already: false,
                 bot: true,
             },
-            ToClient::PilotAsks(vec![7; 300]),
             ToClient::Zone {
                 zone: "warzone night".into(),
                 zone_name: "Warzone Night".into(),

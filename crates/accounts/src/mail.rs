@@ -4,6 +4,7 @@
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The account it sends from.
@@ -45,6 +46,11 @@ impl Sender {
 
     /// Send it now; waits until it is out. `Err`: what the mail server says.
     pub fn send(&self, to: &str, subject: &str, text: &str) -> Result<(), String> {
+        if let Some(all) = KEPT.get() {
+            let mut all = all.lock().unwrap_or_else(|e| e.into_inner());
+            all.push((to.to_owned(), text.to_owned()));
+            return Ok(());
+        }
         let bad = "That isn't an email address.";
         let from: Mailbox = format!("Subspace Eternal <{}>", self.address)
             .parse()
@@ -83,6 +89,15 @@ impl Sender {
             }
         })
     }
+}
+
+static KEPT: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
+
+/// For tests of other parts: from now on nothing is sent by this program; what would
+/// be is here.
+#[doc(hidden)]
+pub fn keep_letters() -> &'static Mutex<Vec<(String, String)>> {
+    KEPT.get_or_init(Mutex::default)
 }
 
 #[cfg(test)]

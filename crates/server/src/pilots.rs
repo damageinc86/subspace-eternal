@@ -6,7 +6,6 @@ use crate::book::Book;
 use crate::gate::{Gate, Knock, Time, ANOTHER, NO_TICKETS};
 use crate::played::Played;
 use accounts::board::zone_line;
-use accounts::book::{Deed, WAIT};
 use accounts::people::{Parcel, People, Word};
 use accounts::pilot::{unix, Pass};
 use accounts::say::{proven_directory, ticket_words, Say, Tell};
@@ -15,7 +14,7 @@ use accounts::talk::{Down, Up, MOST_OFFERED};
 use net::cert::Identity;
 use net::directory::PORT;
 use net::link::{Link, LinkEvent};
-use net::msg::{ToServer, Who, PROTOCOL, W};
+use net::msg::{ToServer, Who, PROTOCOL};
 use net::player::{proven, signed_words, Id, NOBODY};
 use net::quic::{connect_to, is_home, Reach, Target};
 use net::veil::{self, Lock};
@@ -35,8 +34,6 @@ const NEXT: u32 = 200;
 const CLOCK: u32 = 6000;
 /// How often it is written down that we are on.
 const STAMP: u32 = 6000;
-/// Longest story a game is handed.
-const STORY: usize = 15_000;
 
 /// How often the zone is looked at for who is in it.
 const LOOK: u32 = 100;
@@ -126,8 +123,6 @@ pub enum Taken {
         id: Id,
         name: String,
         warnings: Vec<String>,
-        /// With requests in it, his story: his directory may not tell him.
-        story: Vec<u8>,
     },
 }
 
@@ -158,17 +153,14 @@ pub fn day(unix: u64) -> String {
     format!("{d} {}", months[(m - 1) as usize])
 }
 
-/// A request in words, for the pilot it is about.
-pub fn warning(name: &str, deed: &Deed, due: u64) -> String {
-    let what = match deed {
-        Deed::Words(_) => "Recovery words were set",
-        _ => "Somebody asked for a new password",
-    };
+/// So long a pilot is told that his password was changed by email.
+pub const TELLS: u64 = 7 * 24 * 3600;
+
+/// That, in words.
+pub fn warning(name: &str, when: u64) -> String {
     format!(
-        "WARNING: {what} for {name} on {}. It counts on {}. If this wasn't you, type ?password, open \
-         your pilot and press [Stop this].",
-        day(due.saturating_sub(WAIT)),
-        day(due)
+        "The password of {name} was changed with a code from his email on {}.",
+        day(when)
     )
 }
 
@@ -187,7 +179,6 @@ impl Roll {
             t.and_then(|t| read_id(&t))
         };
         let at = dir.join("people.bin");
-        let old = id("database.txt").filter(|_| !at.exists());
         let people = People::open_copy(&at).map(|(p, wrong)| {
             log.extend(wrong);
             p
@@ -196,13 +187,7 @@ impl Roll {
             log.push(format!("ERROR {e}"));
             People::new()
         });
-        let mut mark = id("mark.txt");
-        if let Some(old) = old {
-            // (Kept beside it: from before directories were equals.)
-            accounts::old::take_over(&dir.join("pilots.bin"), old, &mut people, now);
-            mark = Some(old);
-            let _ = veil::write(&dir.join("mark.txt"), Lock::default(), hex(&old).as_bytes());
-        }
+        let mark = id("mark.txt");
         people.home = mark;
         let last = veil::read_text(&dir.join("on.txt"), Lock::default());
         // (Unknown: then nobody's word counts for the time before.)
@@ -370,39 +355,25 @@ impl Roll {
                 i.gate.lets_in(&knock, Time::now())?;
                 let p = &i.people;
                 let s = p.story(&id).ok_or("?")?;
-                let f = s.view(now);
-                let story = match f.open.is_empty() {
-                    true => Vec::new(),
-                    false => {
-                        let mut t = s.told();
-                        t.seen = None;
-                        t.write(W(Vec::new())).0
-                    }
-                };
+                // (Not to the computer that did it.)
+                let reset = s.reset().filter(|r| r.1 != *key && now < r.2 + TELLS);
                 let name = p.shown(&id).unwrap_or_default();
                 Ok(Taken::Pilot {
-                    warnings: (f.open.iter())
-                        .map(|o| warning(&name, &o.deed, s.due(o)))
+                    warnings: (reset.iter())
+                        .map(|r| {
+                            let what = warning(&name, r.2);
+                            format!(
+                                "WARNING: {what} If that wasn't you: ?password, and then \
+                                 [I forgot it...]."
+                            )
+                        })
                         .collect(),
-                    story: if story.len() > STORY { Vec::new() } else { story },
                     id,
                     name,
                 })
             }
             Some((id, false)) => {
-                let s = p.story(&id).ok_or("?")?;
-                let own = |o: &&accounts::story::Asked| {
-                    matches!(&o.deed, Deed::Ask { device, .. } if device == key)
-                };
                 let name = name(&id);
-                // His own request, but younger here than at the directory.
-                if let Some(o) = s.view(now).open.iter().find(own) {
-                    return Err(format!(
-                        "This zone heard of {name}'s new password only lately, so it counts here \
-                         from {} on. Until then it takes his old computers.",
-                        day(s.due(o))
-                    ));
-                }
                 Err(format!(
                     "This computer isn't on {name}'s list of computers. In the hangar open Zones, \
                      \"Add Zone...\" beside Online Zones, \"Your pilot\", and enter name and password again."

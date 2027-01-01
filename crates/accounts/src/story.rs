@@ -490,12 +490,14 @@ impl Story {
         worked(&self.what_work(), self.work)
     }
 
-    /// When his password was last changed with a code by email, as far as known
-    /// here.
-    pub fn reset_at(&self) -> Option<u64> {
-        let all = self.steps.iter().zip(&self.seen).rev();
-        let mut all = all.filter(|(s, _)| matches!(s.signed.deed, Deed::Reset { .. }));
-        all.next().map(|(_, t)| *t)
+    /// His last new password by a code from his email: that step, for which computer,
+    /// and when it was first known here.
+    pub fn reset(&self) -> Option<(Hash, Id, u64)> {
+        let mut all = self.steps.iter().zip(&self.seen).rev();
+        all.find_map(|(s, t)| match s.signed.deed {
+            Deed::Reset { device, .. } => Some((s.link(), device, *t)),
+            _ => None,
+        })
     }
 
     fn go_on(&mut self, steps: &[Step], told: Option<&[u64]>, now: u64) -> Took {

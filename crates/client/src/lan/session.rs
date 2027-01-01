@@ -142,8 +142,6 @@ pub struct Session {
     pub rights: BotRights,
     /// The zone sends us to this arena: our match is there.
     pub go: Option<usize>,
-    /// Requests about our pilot the zone told of, not looked at yet.
-    pub pilot_asks: Option<Vec<u8>>,
     /// Came before we could read the server's clock.
     waiting: Vec<ToClient>,
     next_sync: u32,
@@ -185,7 +183,6 @@ impl Session {
             orders: 0,
             rights: BotRights::None,
             go: None,
-            pilot_asks: None,
             waiting: Vec::new(),
             next_sync: now,
             asked: 0,
@@ -425,7 +422,6 @@ impl Session {
         let clock = clock.unwrap_or(0);
         match m {
             // Said on the way in.
-            ToClient::PilotAsks(b) => self.pilot_asks = Some(b),
             ToClient::Welcome { .. }
             | ToClient::Zone { .. }
             | ToClient::Files(_)

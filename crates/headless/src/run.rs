@@ -296,11 +296,22 @@ fn take_mail(root: &Path, d: &directory::Running) {
     let mut s = directory::read_mail(&t, gmail);
     let address = accounts::mail::clean_address(&s.address);
     s.address = address.unwrap_or_default();
+    if !s.is_set() {
+        // (Somebody may still be writing it: two lines, two commands.)
+        let new = std::fs::metadata(&at).and_then(|m| m.modified()).ok();
+        let new = new.and_then(|t| t.elapsed().ok());
+        if new.is_some_and(|t| t.as_secs() < 60) {
+            return;
+        }
+        // (What was set before stays.)
+        let _ = std::fs::remove_file(&at);
+        event("ERROR mail.txt: address or password is missing; nothing was changed");
+        return;
+    }
     // (A password must not lie about, whatever is wrong with the rest.)
     let done = std::fs::remove_file(&at).map_err(|e| e.to_string());
     match done.and_then(|()| d.set_mail(s)) {
-        Ok(()) if d.mail().is_set() => event("recovery emails are on"),
-        Ok(()) => event("ERROR mail.txt: address or password is missing; recovery emails are off"),
+        Ok(()) => event("recovery emails are on"),
         Err(e) => event(format_args!("ERROR mail.txt: {e}")),
     }
 }

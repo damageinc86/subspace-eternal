@@ -2027,8 +2027,7 @@ mod tests {
         assert!(!t.mail);
         let who = ("Dave", "seven red tigers");
         let (home, other) = (a.data.join("home"), a.data.join("other"));
-        let d = make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
-        let who = (who.0, who.1, d.code());
+        make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
         enter(&other, &mut t, who, "Laptop").unwrap();
         std::thread::sleep(Duration::from_millis(60));
         a.update(Input::default());
@@ -2123,7 +2122,7 @@ mod tests {
         }
         let password = "seven red tigers";
         let home = a.data.join("online");
-        let d = make(&home, &mut here(29471), ("Dave", password, ""), "PC", None).unwrap();
+        make(&home, &mut here(29471), ("Dave", password, ""), "PC", None).unwrap();
         // The other has pilots too, from a test: he may put them aside.
         let who = ("Old", password, "");
         make(&b.data.join("x"), &mut here(29472), who, "PC", None).unwrap();
@@ -2142,7 +2141,7 @@ mod tests {
         until(&mut [&mut a, &mut b], 1, "   the same pilots");
         until(&mut [&mut a, &mut b], 0, "   the same pilots");
         assert!(all_text(&b).contains("[Remove]") && !all_text(&a).contains("[Remove]"));
-        let who = ("Dave", password, d.code());
+        let who = ("Dave", password);
         enter(&a.data.join("other"), &mut here(29472), who, "Laptop").unwrap();
         // The first is gone, its folder too; then all are.
         let copy = home.join("zone/pilots/people.bin");
@@ -2164,7 +2163,7 @@ mod tests {
         // His password works as before, from a zone's copy, once his game brought what it is proven with.
         let mut dave = Account::all(&c.data.join("online")).remove(0);
         dave.refresh(&mut here(29473)).unwrap();
-        let who = ("Dave", password, d.code());
+        let who = ("Dave", password);
         enter(&c.data.join("again"), &mut here(29473), who, "").unwrap();
     }
 

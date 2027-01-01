@@ -709,7 +709,7 @@ fn a_database_is_made_and_runs() {
     let m = Machine::start(&one);
     says(&one, "Pilots: 1");
     says(&one, "Recovery emails: on");
-    let who = ("Davefirst", "seven red tigers", dave.code());
+    let who = ("Davefirst", "seven red tigers");
     let lap = enter(&base.join("laptop"), &mut there(29451), who, "").unwrap();
     assert_eq!((lap.id, &lap.name[..]), (dave.id, "Davefirst"));
     m.pull_the_plug().unwrap();

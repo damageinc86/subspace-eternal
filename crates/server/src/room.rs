@@ -1556,17 +1556,12 @@ impl Room {
             (Some(r), Taken::Pilot { id, .. }) => r.since(id),
             _ => 0,
         };
-        let mut told = (Vec::new(), Vec::new());
+        let mut told = Vec::new();
         let (key, name, pilot, guest) = match taken {
             Taken::AsTyped(n) => (key, n, false, false),
             Taken::Guest(n) => (key, n, false, true),
-            Taken::Pilot {
-                id,
-                name,
-                warnings,
-                story,
-            } => {
-                told = (warnings, story);
+            Taken::Pilot { id, name, warnings } => {
+                told = warnings;
                 (id, name, true, false)
             }
         };
@@ -1739,12 +1734,7 @@ impl Room {
         }
         self.players.push(new);
         self.tell_book(self.players.len() - 1);
-        if !told.1.is_empty() {
-            let last = self.players.len() - 1;
-            let m = ToClient::PilotAsks(told.1).encode();
-            self.players[last].link.send(true, m);
-        }
-        for w in told.0 {
+        for w in told {
             self.say(self.players.len() - 1, &w);
         }
         if key != NOBODY && !mine {
