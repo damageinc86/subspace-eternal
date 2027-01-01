@@ -46,8 +46,9 @@ fn numbers(t: &str) -> Stats {
 fn won_lost(s: &Stats) -> (u64, u64) {
     let sum = |a, b, c| s.get(a) + s.get(b) + s.get(c);
     (
-        sum(Number::MatchesWon, Number::RoundsWon, Number::GamesWon),
-        sum(Number::MatchesLost, Number::RoundsLost, Number::GamesLost),
+        sum(Number::MatchesWon, Number::RoundsWon, Number::GamesWon) + s.get(Number::TvMatchesWon),
+        sum(Number::MatchesLost, Number::RoundsLost, Number::GamesLost)
+            + s.get(Number::TvMatchesLost),
     )
 }
 
@@ -152,7 +153,8 @@ pub fn pilot_lines(t: &Told, season: bool) -> Vec<Line> {
     out
 }
 
-pub fn game_lines(p: &Played) -> Vec<Line> {
+/// `open`: whose numbers show in full.
+pub fn game_lines(p: &Played, open: Option<&str>) -> Vec<Line> {
     let g = &p.game.it;
     let mut out = vec![
         line(format!(
@@ -199,7 +201,7 @@ pub fn game_lines(p: &Played) -> Vec<Line> {
             stats: numbers(&e.numbers),
         })
         .collect();
-    out.extend(table(&g.kind, all.iter().collect()));
+    out.extend(table(&g.kind, all.iter().collect(), open));
     out
 }
 

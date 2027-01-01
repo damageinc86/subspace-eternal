@@ -20,6 +20,7 @@ mod combat;
 mod commands;
 mod controls;
 mod counter_digits;
+mod dev_script;
 mod display;
 mod extended;
 mod fullscreen;
@@ -34,6 +35,7 @@ mod message_words;
 mod mode_builder;
 mod mode_details;
 mod mode_editor;
+mod notes;
 mod options;
 mod radar;
 mod raptor_sheet;
@@ -47,6 +49,7 @@ mod sound_pack;
 mod statbox;
 mod stats_window;
 mod ui;
+mod wasp;
 mod world_records;
 mod zone_admin;
 
@@ -135,8 +138,8 @@ const SPECTATE_INFO_Y: f32 = 72.0;
 
 /// A new local game (the local test zone) in this ship.
 /// The zone crates for the zone list: file name and the crate, or why it
-/// can't be entered. The SVS, Trench Wars, King of the Hill and Team versus
-/// crates first.
+/// can't be entered. The SVS, Trench Wars, King of the Hill, Killer Wasp and
+/// Team versus crates first.
 fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCrate, String>)> {
     // Old text crates and zones of several arenas (Add Zone) together.
     let mut files: Vec<(&String, bool)> = lib
@@ -152,19 +155,22 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
         // "Remove Zone" took these off the list (their files stay).
         .filter(|(f, _)| {
             !lib.removed.contains(*f)
-                && (matches!(f.as_str(), "svs" | "trench" | "king" | "versus")
-                    || lib
-                        .deployed
-                        .as_ref()
-                        .is_none_or(|deployed| deployed.contains(*f)))
+                && (matches!(
+                    f.as_str(),
+                    "svs" | "trench" | "king" | "killer-wasp" | "versus"
+                ) || lib
+                    .deployed
+                    .as_ref()
+                    .is_none_or(|deployed| deployed.contains(*f)))
         })
         .collect();
     let rank = |f: &str| match f {
         "svs" => 0,
         "trench" => 1,
         "king" => 2,
-        "versus" => 3,
-        _ => 4,
+        "killer-wasp" => 3,
+        "versus" => 4,
+        _ => 5,
     };
     files.sort_by_key(|(f, _)| (rank(f), f.to_string()));
     files
@@ -632,6 +638,9 @@ async fn main() {
     let mut sniper_bonus_tex: Option<Texture2D> = None;
     let mut graphics_pack = graphics_pack::Picker::default();
     let mut sound_pack = sound_pack::Picker::default();
+    let mut wasp = wasp::Screen::default();
+    let mut script = dev_script::Script::load();
+    let mut notes = notes::Notes::default();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
     // Seconds not yet counted by the hangar's 100 Hz clock.
@@ -730,6 +739,9 @@ async fn main() {
             zone_index = zone_index_of(&zones, &game, zone_index);
             menu.state.zones = zone_entries(&zones);
         }
+        if !matches!(screen, Screen::Playing) {
+            sounds.hold_at(sound::Sfx::KwRumble, 0.0);
+        }
         if lan.session.is_some() && !matches!(screen, Screen::Playing) {
             lan.leave();
             chat.me = None;
@@ -780,6 +792,7 @@ async fn main() {
                 sniper_art_backup = Some(backup);
                 ships_tex = texture(&art.ships);
                 nightwasp_tex = texture(&art.nightwasp);
+                wasp.forget_pictures();
             } else {
                 game.bot_notices.push(
                     "Sniper: optional shipset missing or invalid; add shipsets/Sniper/ships.bmp."
@@ -795,6 +808,7 @@ async fn main() {
                 art.ships_source = source;
                 ships_tex = texture(&art.ships);
                 nightwasp_tex = texture(&art.nightwasp);
+                wasp.forget_pictures();
                 if let Screen::Hangar(h) = &mut screen {
                     h.refresh_shipset(&art);
                 }
@@ -1077,6 +1091,7 @@ async fn main() {
                 if shipset.update(&mut art, &default_nightwasp, &graphics_base) {
                     ships_tex = texture(&art.ships);
                     nightwasp_tex = texture(&art.nightwasp);
+                    wasp.forget_pictures();
                     h.refresh_shipset(&art);
                 }
             } else {
@@ -1156,7 +1171,11 @@ async fn main() {
         if std::mem::take(&mut settings.banner_requested) || banner_shortcut {
             match banner.request(screen.can_set_banner(game.spectating())) {
                 Ok(()) => menu.open = None,
-                Err(message) => chat.add(chat::Kind::Notice, "", message),
+                Err(message) => chat.place(
+                    commands::Place::Middle,
+                    message.into(),
+                    ui::TextColour::Yellow,
+                ),
             }
             actions = controls::Actions::default();
         }
@@ -1305,6 +1324,9 @@ async fn main() {
                 bots_window.open = false;
                 chats.window.open = false;
             }
+        }
+        if let Some(s) = &script {
+            input = s.held();
         }
         if dev.autopilot {
             input = autopilot(game.tick);
@@ -1755,13 +1777,21 @@ async fn main() {
                                         if let Some((f, m)) = map.split_once('/') {
                                             // Base Duel: nothing is chosen on
                                             // opening.
-                                            b.choose_mode(0);
+                                            b.choose_mode(if sn == "Team versus" { 2 } else { 0 });
                                             let fi = b.folders.iter().position(|x| x.name == f);
                                             let mi = fi.and_then(|fi| {
                                                 b.folders[fi].maps.iter().position(|x| x.name == m)
                                             });
                                             if let (Some(fi), Some(mi)) = (fi, mi) {
                                                 b.choose_map(fi, mi);
+                                                // The mode the map is for.
+                                                if b.scan
+                                                    .as_ref()
+                                                    .is_some_and(|s| s.bases.is_empty())
+                                                    && sn != "Team versus"
+                                                {
+                                                    b.choose_mode(1);
+                                                }
                                                 b.request_preview();
                                             }
                                         }
@@ -1994,6 +2024,24 @@ async fn main() {
                 editor_leave = chosen.take();
             }
         }
+        // Killer Wasp's window where roles are picked goes before what is
+        // under it.
+        let picking = wasp.takes_mouse(view::ui_mouse())
+            && mode_builder::draw::takes_mouse(
+                matches!(screen, Screen::Playing),
+                settings_was_open || settings.open,
+                menu.selectable(),
+                stats_window.open || details.open || records.open || bots_window.open,
+            );
+        if picking && is_mouse_button_pressed(MouseButton::Left) {
+            if let Some(line) = wasp.click(view::ui_mouse()) {
+                // (In somebody's beacon the match is there.)
+                match &mut lan.session {
+                    Some(s) => s.command(&line),
+                    None => drop(game.mode_command(&line)),
+                }
+            }
+        }
         // Input and flying preview for the active mode workspace.
         if let Some(b) = &mut mode_builder {
             // Leaving a test arena (Back to the columns) wipes its chat
@@ -2023,7 +2071,7 @@ async fn main() {
                 matches!(screen, Screen::Playing),
                 settings_was_open || settings.open,
                 menu.selectable(),
-                stats_window.open || details.open || records.open || bots_window.open,
+                stats_window.open || details.open || records.open || bots_window.open || picking,
             );
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && mouse_ok {
@@ -2061,6 +2109,25 @@ async fn main() {
                     }
                 ));
                 mode_builder::apply_bot_request(request, &mut game.bots, &mut game.world, game.me);
+            }
+            // Team versus: changed rules count at once (a match that is on
+            // goes on by its own), and a start spot can be looked at.
+            if let (false, Some(v)) = (b.choosing, game.mode.versus_mut()) {
+                if let Some(r) = b.versus.take_rules() {
+                    v.set_rules(r);
+                }
+                if let Some((x, y)) = b.versus.take_look() {
+                    if v.on() {
+                        chat.add(
+                            chat::Kind::Arena,
+                            "",
+                            "A match is on: look at the start spots after it.",
+                        );
+                    } else {
+                        let me = game.me;
+                        game.world.warp_to_tile(me, x, y, false);
+                    }
+                }
             }
             // Graphics saved into a pack: zone crates holding it are read
             // again, so they show the new graphics at once.
@@ -2310,6 +2377,16 @@ async fn main() {
                 }
                 continue;
             }
+            // Killer Wasp: the places of the match that is on.
+            if line.kind == chat::Kind::Public
+                && wasp::is_join(&line.text)
+                && game.mode.wasp().is_some()
+            {
+                if let Some(e) = wasp.join(&mut game) {
+                    chat.add(chat::Kind::Notice, "", e);
+                }
+                continue;
+            }
             if let Some(s) = &mut lan.session {
                 // Between pilots it goes over the database, whatever zone
                 // they are in, and is kept in Chats.
@@ -2382,11 +2459,7 @@ async fn main() {
             // Team versus: `?next` and the like.
             if modes::versus::Versus::is_command(&command) && game.mode.versus().is_some() {
                 freeze_log::event(format_args!("command {command}"));
-                if game.lan {
-                    chat.add(chat::Kind::Arena, "", commands::VERSUS_ALONE);
-                } else {
-                    game.mode_command(&command);
-                }
+                game.mode_command(&command);
                 continue;
             }
             // (What follows may be a password, as the original wanted it.)
@@ -2525,6 +2598,11 @@ async fn main() {
             s.screen = (px(view::world_w()), px(view::world_h()));
             s.after_ticks(&mut game, now);
         }
+        // Team versus: our match is in another copy of the arena.
+        if let Some(i) = lan.session.as_mut().and_then(|s| s.go.take()) {
+            sounds.hold(sound::Sfx::Thrust, false);
+            screen = Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None);
+        }
         // A region's auto-warp to another arena of this zone: go there, as
         // `?go` (ASSS `autowarp.c`); other names are logged and ignored.
         if let Some((name, x, y)) = game.pending_arena_warp.take() {
@@ -2562,10 +2640,6 @@ async fn main() {
                 let name = game.bots.name_of(id).unwrap_or("Bot");
                 chat.add(chat::Kind::Team, name, &text);
             }
-        }
-        // ?kill: kill messages in the chat.
-        if session.kill_messages {
-            kill_messages(&game, &mut chat);
         }
         // What the game mode says: messages (with their sounds) and the
         // countdown before a round.
@@ -2633,7 +2707,8 @@ async fn main() {
                         chat.add(chat::Kind::Arena, "", &text);
                     }
                 }
-                modes::Out::Tag { .. }
+                modes::Out::Go { .. }
+                | modes::Out::Tag { .. }
                 | modes::Out::CrownsGiven { .. }
                 | modes::Out::Crown { .. }
                 | modes::Out::KingWon { .. } => {}
@@ -2692,6 +2767,7 @@ async fn main() {
             );
         }
         freeze_log.stage("combat_effects", game.tick);
+        notes.see(&game, session.kills, &mut chat, get_time());
         effects.on_events(&mut game, &mut sounds, &mut chat);
         effects.exhaust(&game, input, ticks);
         // Engine sounds (zubspace's rules). The low-energy alarm is off: the
@@ -2717,6 +2793,10 @@ async fn main() {
                 perf_start.elapsed().as_secs_f64() * 1000.0
             );
         }
+        if std::mem::take(&mut game.wants_role) {
+            wasp.join(&mut game);
+        }
+        wasp.update(&game, &art, &mut sounds);
         freeze_log.stage("render", game.tick);
         // Picture.
         clear_background(BLACK);
@@ -2789,6 +2869,7 @@ async fn main() {
             ed.targets
                 .draw(&game, &menu.font, |x, y| to_screen(cam, x, y));
         }
+        wasp.draw_under(&game, &menu.font, cam);
         draw_flags(&game, &art, &object_tex, cam);
         combat::draw_bricks(&game, &art, &effect_tex, cam);
         combat::draw_greens(&game, &art, &effect_tex, cam, sniper_bonus_tex.as_ref());
@@ -2808,7 +2889,9 @@ async fn main() {
             (shake.0 - panel_shift, shake.1),
             options.names,
             banner.active.as_ref(),
+            &wasp,
         );
+        wasp.draw_over(&game, cam);
         effects.draw(&game, &art, &effect_tex, cam, true);
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
         view::ui_layer();
@@ -2832,6 +2915,7 @@ async fn main() {
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         draw_flag_timer(&game, &art, &effect_tex, &menu.font);
+        wasp.draw_hud(&game, &menu.font);
         // Team versus: score, pilots left and time, where the countdown was.
         if let Some(lines) = game.mode.versus().and_then(|v| v.board()) {
             for (i, l) in lines.iter().enumerate() {
@@ -2897,6 +2981,8 @@ async fn main() {
         records.draw(&menu.font, game.lan);
         let (rights, bots) = lan.bots_here(&game);
         bots_window.draw(&menu.font, &rights, &bots);
+        // Who killed whom, and other short messages.
+        notes.draw(&menu.font, (view::ui_w(), view::ui_h()), get_time());
         // Dead: the red countdown to coming back, in the middle.
         if let Some(t) = game.respawn_countdown() {
             menu.font.draw(
@@ -2959,7 +3045,9 @@ async fn main() {
         radar.update(game.map(), options.radar_size, options.radar_zoom);
         let full_map = actions.held(A::BigRadar) || std::env::var("SSR_FULLMAP").is_ok();
         let clock = chrono::Local::now().format("%-I:%M%P").to_string();
-        let marks = combat::radar_marks(&game, &art, session.target, &effects.blasts(game.tick));
+        let mut marks =
+            combat::radar_marks(&game, &art, session.target, &effects.blasts(game.tick));
+        marks.extend(wasp.radar_marks(&game));
         radar.draw(
             &menu.font,
             game.view_ship().pixel_pos(),
@@ -3031,6 +3119,40 @@ async fn main() {
         if let Some((path, at)) = &dev.screenshot {
             if frame >= *at {
                 get_screen_data().export_png(path);
+                break;
+            }
+        }
+        if let Some(s) = &mut script {
+            let asked = s.run(&mut game);
+            if let Some((tab, page, who)) = asked.stats {
+                stats_window.show(tab, page, who);
+            }
+            if let Some(i) = asked.arena {
+                screen = Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None);
+            }
+            for line in asked.say {
+                if wasp::is_join(&line) {
+                    wasp.join(&mut game);
+                    continue;
+                }
+                if let Some((x, y)) = line.strip_prefix("click ").and_then(|p| p.split_once(' ')) {
+                    let at = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+                    let Some(line) = wasp.click(at) else { continue };
+                    match &mut lan.session {
+                        Some(s) => s.command(&line),
+                        None => drop(game.mode_command(&line)),
+                    }
+                    continue;
+                }
+                match &mut lan.session {
+                    Some(s) if !line.starts_with('?') => s.command(&line),
+                    _ => drop(game.mode_command(&line)),
+                }
+            }
+            if let Some(path) = asked.shot {
+                get_screen_data().export_png(&path);
+            }
+            if asked.quit {
                 break;
             }
         }
@@ -3993,23 +4115,6 @@ fn bots_hear(
     }
 }
 
-/// `?kill`: a line in the chat for each kill this frame.
-fn kill_messages(game: &Game, chat: &mut chat::Chat) {
-    let name = |id: u16| {
-        if id == game.me {
-            "You".to_owned()
-        } else {
-            game.player_name(id)
-        }
-    };
-    for e in &game.events {
-        if let sim::world::Event::Killed { player, killer } = e {
-            let line = format!("{} killed by {}", name(*player), name(*killer));
-            chat.add(chat::Kind::Arena, "", &line);
-        }
-    }
-}
-
 /// Temporary test commands typed in chat, until the server and prize
 /// pickups exist: `?kill` blows up your ship, `?shutdown` shuts its engines
 /// down as an Engine Shutdown prize would, `?prize` gives a random prize
@@ -4406,6 +4511,7 @@ fn draw_ship(
     shake: (f32, f32),
     names: options::Names,
     banner: Option<&Texture2D>,
+    wasp: &wasp::Screen,
 ) {
     // The ship stays put in the world; a camera shake moves it on screen.
     let (cx, cy) = (
@@ -4413,7 +4519,17 @@ fn draw_ship(
         view::world_h() / 2.0 - shake.1,
     );
     let p = game.player();
-    draw_others(game, art, ships, nightwasp, effects, font, (cx, cy), names);
+    draw_others(
+        game,
+        art,
+        ships,
+        nightwasp,
+        effects,
+        font,
+        (cx, cy),
+        names,
+        wasp,
+    );
     if game.view_ship().x != p.ship.x || game.view_ship().y != p.ship.y {
         // Watching someone else: our own (parked) ship isn't on screen.
         return;
@@ -4442,16 +4558,18 @@ fn draw_ship(
     };
     let (x, y, w, h) = art::ship_rect(frame, index, game.ship().direction());
     let half = frame as f32 / 2.0;
-    draw_texture_ex(
-        ships,
-        (cx - half).round(),
-        (cy - half).round(),
-        WHITE,
-        DrawTextureParams {
-            source: Some(Rect::new(x as f32, y as f32, w as f32, h as f32)),
-            ..Default::default()
-        },
-    );
+    if !wasp.draw_ship(game, p.id, cx, cy) {
+        draw_texture_ex(
+            ships,
+            (cx - half).round(),
+            (cy - half).round(),
+            WHITE,
+            DrawTextureParams {
+                source: Some(Rect::new(x as f32, y as f32, w as f32, h as f32)),
+                ..Default::default()
+            },
+        );
+    }
     if p.flash_ticks > 0 {
         let sheet = art.effect(Effect::Flash);
         let f = one_shot_frame(sheet, sim::player::FLASH_TICKS, p.flash_ticks);
@@ -4460,6 +4578,9 @@ fn draw_ship(
     draw_turrets(game, art, effects, p.id, cx, cy);
     // Settings > HUD > Names on ships: "Name(bounty)", "Name(bounty:flags)"
     // while carrying flags, in Continuum's own font (owner, 2026-11-29).
+    if wasp.hides(p.id) {
+        return;
+    }
     let me = game.my_name.as_deref().unwrap_or("You");
     let Some(label) = names.tag(me, p.ship.bounty, p.ship.flags) else {
         return;
@@ -4573,6 +4694,7 @@ fn draw_others(
     font: &ui::BitmapFont,
     (cx, cy): (f32, f32),
     names: options::Names,
+    wasp: &wasp::Screen,
 ) {
     let me = game.player();
     let frame = art.ship_frame();
@@ -4619,21 +4741,26 @@ fn draw_others(
             (ships, p.kind.index() as u32)
         };
         let (sx, sy, w, h) = art::ship_rect(frame, index, p.ship.direction());
-        draw_texture_ex(
-            tex,
-            (x - half).round(),
-            (y - half).round(),
-            WHITE,
-            DrawTextureParams {
-                source: Some(Rect::new(sx as f32, sy as f32, w as f32, h as f32)),
-                ..Default::default()
-            },
-        );
+        if !wasp.draw_ship(game, p.id, x, y) {
+            draw_texture_ex(
+                tex,
+                (x - half).round(),
+                (y - half).round(),
+                WHITE,
+                DrawTextureParams {
+                    source: Some(Rect::new(sx as f32, sy as f32, w as f32, h as f32)),
+                    ..Default::default()
+                },
+            );
+        }
         draw_turrets(game, art, effects, p.id, x, y);
         if p.flash_ticks > 0 {
             let sheet = art.effect(Effect::Flash);
             let f = one_shot_frame(sheet, sim::player::FLASH_TICKS, p.flash_ticks);
             draw_effect(art, effects, Effect::Flash, f, x, y);
+        }
+        if wasp.hides(p.id) {
+            continue;
         }
         let name = game.player_name(p.id);
         if let Some(label) = names.tag(&name, p.ship.bounty, p.ship.flags) {
@@ -4953,14 +5080,15 @@ mod tests {
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone, King of the Hill, \
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, King of the Hill, Killer Wasp, \
              Team versus test zone, Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
         assert_eq!(find_zone(&zones, "king"), Some(2));
-        assert_eq!(find_zone(&zones, "versus"), Some(3));
-        assert_eq!(find_zone(&zones, "sniper"), Some(4));
+        assert_eq!(find_zone(&zones, "wasp"), Some(3));
+        assert_eq!(find_zone(&zones, "versus"), Some(4));
+        assert_eq!(find_zone(&zones, "sniper"), Some(5));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -4971,10 +5099,12 @@ mod tests {
             ZoneArena {
                 name: "SVS".into(),
                 source: ArenaSource::Builtin("svs".into()),
+                copy_of: None,
             },
             ZoneArena {
                 name: "Mine".into(),
                 source: ArenaSource::Pack(arena_builder::pack::sample_bytes("Mine")),
+                copy_of: None,
             },
         ];
         lib.zone_files
@@ -4994,7 +5124,8 @@ mod tests {
         assert_eq!(welcome_for(&zones, 1), Some(WELCOME));
         assert_eq!(welcome_for(&zones, 2), Some(WELCOME));
         assert_eq!(welcome_for(&zones, 3), Some(WELCOME));
-        assert_eq!(welcome_for(&zones, 4), None, "a zone the player made");
+        assert_eq!(welcome_for(&zones, 4), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 5), None, "a zone the player made");
         assert_eq!(welcome_for(&zones, 9), None);
         assert_eq!(
             WELCOME,
@@ -5007,11 +5138,21 @@ mod tests {
         let mut lib = zone_lib();
         lib.removed.insert("aaa".into());
         let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
-        assert_eq!(names, ["svs", "trench", "king", "versus", "sniper-1996"]);
+        assert_eq!(
+            names,
+            [
+                "svs",
+                "trench",
+                "king",
+                "killer-wasp",
+                "versus",
+                "sniper-1996"
+            ]
+        );
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, false, false, true, true],
+            [false, false, false, false, false, true, true],
             "the original built-in zones always stay; Sniper is removable"
         );
     }
@@ -5023,11 +5164,19 @@ mod tests {
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(
             names,
-            ["svs", "trench", "king", "versus", "aaa", "sniper-1996"]
+            [
+                "svs",
+                "trench",
+                "king",
+                "killer-wasp",
+                "versus",
+                "aaa",
+                "sniper-1996"
+            ]
         );
-        let c = zones[4].1.as_ref().unwrap();
+        let c = zones[5].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
-        let g = new_game(&zones, 4, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 5, 1, &lib, ShipKind::Warbird, None);
         assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
     }
 
@@ -5041,23 +5190,23 @@ mod tests {
         assert_eq!(bar.open, Some(ui::Menu::Zones));
         assert!(bar.zones_open);
         assert_eq!(
-            bar.zone_line, 5,
-            "the group line, SVS, Trench Wars, King of the Hill, Team versus, then it"
+            bar.zone_line, 6,
+            "the group line, SVS, Trench Wars, King of the Hill, Killer Wasp, Team versus, then it"
         );
-        assert!(bar.visible_zone_rows().contains(&5));
+        assert!(bar.visible_zone_rows().contains(&6));
     }
 
     #[test]
     fn the_zone_we_are_in_is_found_again_after_a_reload() {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
-        let g = new_game(&zones, 4, 1, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 5, 1, &lib, ShipKind::Warbird, None);
         let mut lib2 = zone_lib();
         lib2.zone_files
             .insert("aa0".into(), lib2.zone_files["aaa"].clone());
         let reloaded = zone_crates(&lib2);
-        assert_eq!(reloaded[4].0, "aa0", "a new zone sorts in before ours");
-        assert_eq!(zone_index_of(&reloaded, &g, 4), 5);
+        assert_eq!(reloaded[5].0, "aa0", "a new zone sorts in before ours");
+        assert_eq!(zone_index_of(&reloaded, &g, 5), 6);
         let plain = new_game(&zones, 1, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(zone_index_of(&reloaded, &plain, 0), 1, "Trench Wars");
     }
@@ -5067,7 +5216,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let entries = zone_entries(&zones);
-        let g = new_game(&zones, 4, 0, &lib, ShipKind::Warbird, None);
+        let g = new_game(&zones, 5, 0, &lib, ShipKind::Warbird, None);
         let n = g.world.players.len();
         assert_eq!(arena_list_text(&g), format!("Arenas: svs ({n}), mine (0)"));
         assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
@@ -5083,7 +5232,7 @@ mod tests {
         let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(
             go_target(&plain, &entries, "mine"),
-            Some(GoTo::Zone(4)),
+            Some(GoTo::Zone(5)),
             "no arenas here: the zone \"All mine\""
         );
     }

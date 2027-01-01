@@ -73,6 +73,19 @@ pub enum Sfx {
     Gun3,
     Gun4,
     Hum,
+    /// Killer Wasp's own: the roster is complete, the sword, the mace.
+    KwStart,
+    KwSword,
+    KwMace,
+    KwDash,
+    KwLaser,
+    KwRound,
+    KwGo,
+    KwBell,
+    KwRumble,
+    KwGate,
+    KwPick,
+    KwForge,
     Mine1,
     Mine2,
     Mine3,
@@ -178,6 +191,18 @@ sounds! {
     Gun3 => "gun3.wa2",
     Gun4 => "gun4.wa2",
     Hum => "hum.wa2",
+    KwStart => "kwstart.wav",
+    KwSword => "kwsword.wav",
+    KwMace => "kwmace.wav",
+    KwDash => "kwdash.wav",
+    KwLaser => "kwlaser.wav",
+    KwRound => "kwround.wav",
+    KwGo => "kwgo.wav",
+    KwBell => "kwbell.wav",
+    KwRumble => "kwrumble.wav",
+    KwGate => "kwgate.wav",
+    KwPick => "kwpick.wav",
+    KwForge => "kwforge.wav",
     Mine1 => "mine1.wa2",
     Mine2 => "mine2.wa2",
     Mine3 => "mine3.wa2",
@@ -435,6 +460,17 @@ impl Sounds {
         }
     }
 
+    /// Keep `sfx` playing in a loop this loud (0.0-1.0), or not at all at 0.
+    /// Call every frame.
+    pub fn hold_at(&mut self, sfx: Sfx, volume: f32) {
+        self.hold(sfx, volume > 0.004);
+        if self.looping.contains(&sfx) {
+            if let Some(sound) = self.get(sfx) {
+                set_sound_volume(sound, self.volume * volume.min(1.0));
+            }
+        }
+    }
+
     /// Play once.
     pub fn play(&self, sfx: Sfx) {
         self.play_at(sfx, 1.0);
@@ -485,7 +521,7 @@ mod tests {
 
     #[test]
     fn every_original_sound_decodes() {
-        assert_eq!(Sfx::ALL.len(), 76);
+        assert_eq!(Sfx::ALL.len(), 88);
         for &sfx in Sfx::ALL {
             let pcm = decode_wav(sfx.built_in()).unwrap_or_else(|| panic!("{sfx:?}"));
             // All 22 050 Hz mono, except a few chat "bongs" at 11 025 Hz.
@@ -497,6 +533,8 @@ mod tests {
                 | Sfx::Bong7
                 | Sfx::Bong8
                 | Sfx::Bong24 => 11_025,
+                // Killer Wasp's, from a chip that sounds as bright as it does.
+                _ if sfx.stem().starts_with("kw") => 44_100,
                 _ => 22_050,
             };
             assert_eq!((pcm.rate, pcm.channels), (rate, 1), "{sfx:?}");

@@ -2384,6 +2384,71 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 
 - The owner wants to talk about more game modes in a new chat. `docs/HANDOFF.md` is new, for that; the old one is `docs/HANDOFF-internet.md`.
 
+## 2026-12-29, late evening — A new mode: Killer Wasp, designed and planned
+
+- Brainstorm of game modes with the owner. All 86 ideas are kept in `docs/GAME-MODE-IDEAS.md` (he wants it for the far future).
+- He picked a top-down take on Killer Queen Black first: `docs/superpowers/specs/2026-12-29-killer-wasp-design.md`, with pictures in
+  `docs/mockups/killer-wasp-*`. His last addition: the laser sword turns on a mount on top of the hull, always visible.
+- Branch `possible-game-mode-killer-wasp`, from `main` as he asked. Downloads for it are switched on in `ci.yml`. The game mode hand-off notes were
+  copied from `internet-multiplayer` to `main` the same evening (he asked), and are in this branch, too.
+- He named the mode and approved `.startkw`. Region names are his: `freighter track`, `freq0 finish line`, `freq0_cb_01` ... The rest follows that style.
+- Plan for step 1, playable alone: `docs/superpowers/plans/2026-12-29-killer-wasp-stage1.md`. Nothing built yet; waiting for his go-ahead.
+
+## 2026-12-30, after midnight — Killer Wasp, step 1: playable alone
+
+- The owner gave the go-ahead for everything and will look at it himself at the end. Built on `possible-game-mode-killer-wasp` (a plain branch of
+  `main`; `main` is only merged in when he asks): rules, map scan, first map and settings (both "Built-in"), Killer Wasp in the Game mode builder.
+- While it was being built he asked for the role window as in Killer Queen Black, 5 a side, guitar and sword clang, and hives closed by doors until the
+  countdown is over. In.
+- Tried in the real program by script, with pictures: roles, countdown and doors, all five upgrades, dash, blocking until he burns up, Ctrl to let go,
+  a round won with cargo. Test list for him: `docs/KILLER-WASP-TEST-GUIDE.md`.
+- Next: his test and what he wants changed; then step 2, bots for the four jobs (hauler, pusher, fighter, queen); then LAN and internet.
+
+## 2026-12-30, morning — Killer Wasp, the owner's first notes
+
+- All eight built, see section 12 of the design. Three new sounds and the molasses are placeholders made here. Pictures checked in the real program.
+- To ask him: should the laser go through walls? (KQB: no. One line in the mode's file.)
+
+## 2026-12-30, later that morning — Killer Wasp: freighter and station
+
+- He is happy with the first notes; walls stop the laser (settled). On his phone, so he looks at moving previews (GIFs) until he can play.
+- Stations now work like KQB's gates: shut in, a short left or right, the sign blazes, out as the warrior. New pictures for station, freighter, docks.
+- He finds both "absolutely perfect": the style for our own graphics everywhere from now on. Written down in `docs/DESIGN.md` and `CLAUDE.md`.
+
+## 2026-12-30, noon — Killer Wasp: pictures that fit any map
+
+- He wants all sorts of maps to be possible. Bays, finish lines, molasses, cargo fields and rails are now laid from pieces that fit any painted shape;
+  nuggets are new, too. Checked on a second map with odd shapes. The scan warns of stations of the wrong size or with a wall in them.
+- He is on his phone: previews sent as GIFs. Next: his test at the computer, then bots (step 2).
+
+## 2026-12-30, noon (2) — Killer Wasp: nugget like the powerball, stations from one rectangle
+
+- Nugget: size, place on the ship, pace, dim flight and sparks are the original ball's. Stations: `station 1 laser & mace`, 8 x 4 or 4 x 8 tiles.
+- Asked him: should a thrown nugget also roll out and be caught like the original's ball? (leftovers)
+- Molasses is now a drifting cloud of amber gas instead of syrup (his wish).
+
+## 2026-12-30, afternoon — Killer Wasp: catching and deflecting
+
+- Throws roll out like the original's ball; teammates catch, enemies knock away, then nobody has it until it lies still (his rules). `.kw friend` is new.
+- The queen dashes once, then pauses 0.3 s; a kill cancels the pause (his pick of three ideas). Hull stays open (his decision). Engines with the original's
+  exhaust, slowly, and smoke. Molasses as slight fog.
+- The first map is open now: platforms instead of rooms. Workers' afterburner: more thrust, same top speed, no energy. Freighter lights and radar slower.
+- Fixed: the queen was thrown backwards or sideways after a dash (she got her old drift back). It ends forward now, easing out.
+- A dash into a wall bounces off softly, along a wall it slides (his wish).
+- Speed upgrade +2.5%, a real mace with a slower swing (picture only), our own sound when a round begins (metal guitar on the note of the original shout, a dive at the end).
+- Round start sound: **chosen**, the AdLib one like Raptor's time (`scripts/make_round_start_opl.py`).
+- Match-end bell **chosen**: his mix (`kwbell.wav`); kept with the DOS one alone in `docs/sound-ideas/`. The other Killer Wasp sounds are being redone in the DOS style for him to hear.
+- The nine other sounds in the DOS style are **in the game** (he took all).
+- Freighter: no jet flames any more, faint smoke from underneath; an engine roar with faint scrapes of steel while it is pushed ("great, use that for now").
+- Killer Wasp's sounds are as loud as the original's now, measured against the green's pickup (`scripts/loudness.py`).
+- Sword: "a tesla coil mixed with a lightsaber, but low-pitched", a slow electrical buzz, fainter than the rest, as long as the swoop. His mix is in the game (`sword`): the one with more coil at full volume, the one with more sabre at 10% under it.
+- **Step 2, bots: built** ("I'd like for you to still design the killer wasp bot set so that I can play against them locally first"). `crates/bots/src/wasp`, a Bots
+  section in the Game mode builder, set "Killer Wasp bots". `cargo run --release -p zones --example wasp_match -- 40` plays bots against bots and counts the wins.
+  Push time 75 -> 45 s and matched starting spots came out of that (section 20 of the design). Next: his notes from playing against them; then step 3 when he says so.
+- **Queens' pods built** (his idea and design notes, same evening): three over each hive, one a life; section 21 of the design. The map's border went up 12 tiles.
+- **He played two full matches against the bots** (2026-12-30, build d580828): "that worked perfectly in the game mode builder! ... phenomenal work". Step 2 is done unless he
+  brings notes (skill levels, the 45-second push). Next is step 3, LAN and internet, only when he says so.
+
 ## 2026-12-30 — King of the Hill (branch `legacy-mode-king-of-the-hill`)
 
 - The original mode with the disc's KING map and settings, the Crowns switch in every arena, bots who know about
@@ -2393,6 +2458,16 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - After his question about smooth play: the King bots' route searches are rationed. The SVS bots stay as they are (his
   decision, L53 in the leftovers).
 - He tested the build of run 52877116490: "that worked great". Next: his squash-merge into `main`.
+
+## 2026-12-30, night — King of the Hill merged into the Killer Wasp branch (he asked)
+
+- Normal merge of `main` (a0333cc), both sides kept. State before it: branch `backup-killer-wasp-before-king`. Killer Wasp's network messages moved to
+  numbers `main` doesn't use (to the server 32 to 34, to the players 42 to 45); network version 22. The SVS bots are exactly `main`'s.
+- Crowns can be switched on beside Killer Wasp, as in any arena.
+- Then on with step 3, LAN and internet: whole matches in the tests, on a good and a bad connection, end alike on every computer, with the same stats.
+- **Step 3 is built** (2026-12-31): roles, strikes, shields, pods, stations and freighter between computers; bots make room for people; stats window; records; arena packs;
+  the zone "Killer Wasp" ready to deploy. Tried with two real programs on one computer. Test list for him: `docs/KILLER-WASP-TEST-GUIDE.md`, "With friends".
+  Next: his test with friends, then step 4 (polish) and the merge, when he says so.
 
 ## 2026-12-30 — Team versus (K4): questions answered, design written
 
@@ -2453,3 +2528,57 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
 - Pull request #33. Its checks found an older fault, also on `main`: when a zone closed, its door cut the connections after 0.7 s though
   the arena may wait 0.8 s for the last signatures, so players could read "Connection to server lost" instead of why. The door now
   waits for the arenas (`ARENAS_END`; test `a_slow_arena_still_says_goodbye`).
+
+## 2026-12-31 — Team versus merged into the Killer Wasp branch; no ship changes and `.join` (owner)
+
+- He tested the online build: "it works". Normal merge of `main` (34e6b4f), both sides kept; before it: branch `backup-killer-wasp-before-versus`. Network version 22.
+  The stats window has one list of whose stats it shows (`stats_window::Source`): Base Duel, Killer Wasp, Team versus. SVS, King and Team versus bots: files as on `main`.
+- His decision: the full-energy rule isn't for Killer Wasp. Then: no ship changes there at all, newcomers watch, `.join` (`modes::wasp::join`).
+- The state of a match as told has a new form (`VERSION` 2 in `modes/wasp/net.rs`) while the network version stays 22 as he wants: everybody needs this build.
+- Next: his test; the merge into `main` is his.
+
+## 2026-12-31 — The final build of the branch: `.join` at once, all numbers, Team versus online (owner)
+
+- His words: "never have to wait for the bot", stats with "a thorough drill-down", and "a 100% complete status, including the networking for the team versus and king of
+  the hill modes".
+- `.join`: at once, whatever the bot does (`wasp/join.rs`); no more waiting line. A queen starts just outside the first pod.
+- Killer Wasp keeps 78 numbers (`wasp/stats.rs`, `wasp/score.rs`), in the window (five pages, a sheet for each pilot), the records and `?stats`.
+- Team versus over LAN and internet, in the list of ready-made zones: seats, substitutes, `?return`, groups, waits, ratings, records. Tests: `a_team_versus_match`, also over a
+  bad connection; two real programs on one machine.
+- King of the Hill was online already (its tests: `king_of_the_hill`, also over a bad connection); crowns beside Killer Wasp and Team versus are tested now.
+- **Network version 23.** Directories and Zone Hosts must be of this build: a pilot's numbers can be longer than older ones take.
+- Not built, from Team versus' design: several matches at once (L63), its numbers in the Game mode editor (L64).
+- Not tried: two separate computers, and a Killer Wasp or Team versus match over the real internet. That is his test.
+- Next: his test; the squash-merge into `main` is his.
+
+## 2026-12-31 — Team versus: several matches at once, any map, rules to click on (owner)
+
+- His words: "let's get several team versus matches at once from one queue", "this game mode will need to be able to be paired with a user's map", and start spots that a scan finds
+  "in an appropriate coordinate and radius automatically". Built: design sections 11 to 13; leftovers L62 to L64 settled, L65 to L67 new.
+- `?return` before the match begins: he remembered it so; now it is so.
+- Tests: copies in `versus_tests.rs`, `two_versus_matches_from_one_queue` (real connections: two matches, a broken connection, back to the seat in the other arena),
+  `team_versus_is_paired_with_a_map` (builder, flying, saving). Scan tried on 16 maps of the reference folder.
+- **Network version 24**: everybody needs this build, directories and Zone Hosts too.
+- Not tried: two separate computers, and the real internet. Next: his test; the squash-merge into `main` is his.
+
+## 2026-12-31 — "Indigo killing masterofpuppets, which didn't happen" (owner's test)
+
+- First test over the real internet: his Zone Host at home behind a play.gg tunnel, Killer Wasp with bots. His game refused to sign the host's record.
+- Cause: the recorder kept the name of a bot by its number. When a bot left and another came in the same tick (balancing, a new line-up), the second one got the first one's number;
+  everybody was told his name, the record had the old one's, and his numbers went on from the old one's. Now the recorder looks at `Player::stay` and begins anew.
+- Also: word of a death on its way while the bots change places is no fault (`witness.rs`, `one_by_one`).
+- Test: `a_bot_in_the_place_of_another_kills_by_his_own_name`, both ways. No new network version: the fix is mostly the host's, so the Zone Host needs the new build.
+- His Linux server said "kind must be none, carry, warzone, turf flags, turf or base duel" about his Team versus zone: its program was older than the newer modes; a beacon alone
+  doesn't bring a newer one. The message now says that a newer version is needed. Test: `the_newer_modes_run_on_a_server`.
+- Owner: "Enter an address..." is out of Local VS. (his friend was confused; LAN beacons show there by themselves). It stays in Zones, Online Zones, for zones in no directory,
+  behind a tunnel or a VPN.
+- Owner: "Directories..." beside Online Zones is called "Add Zone..." now and opens the same window (directories, or a zone's address).
+- Owner: kill messages in the middle of the screen as SubSpace/Continuum, ours in yellow (`kill_notes.rs`; "Kill messages over the game" in DESIGN).
+- Owner said yes: short game notices are over the game like the kill messages, not in the chat. `?kill`, `?enter` and `?leave` really choose the place now (before, `?enter` and
+  `?leave` only said so). Noticed and asked: Continuum says "AntiWarp engaged by: NAME" when a warp is stopped; ours says nothing.
+- Owner said yes: "AntiWarp engaged by: NAME" is there, for warp, portal and attaching (`Event::AntiwarpEngaged`; test `who_is_stopped_by_antiwarp_is_told_by_whom`). No new network
+  version. Noticed and asked: how far an antiwarp reaches (L69).
+- Owner said yes to that too: a circle round the enemy's ship, and only if he is in the part of the map our radar shows (`antiwarp_reaches_in_a_circle_and_on_the_radar`).
+  No new network version, but each pilot's own game decides whether he may warp, so everybody should take this build.
+- Owner: differences noticed in the reference folders are saved for now, not asked one by one (C7 to C9 in the leftovers); he wants sweeps through those folders in the future.
+- Next: the squash-merge into `main` is his.

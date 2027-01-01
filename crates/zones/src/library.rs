@@ -15,13 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The built-in game modes, in the order the Game mode editor lists them.
-pub const BUILTIN_MODES: [&str; 8] = [
+pub const BUILTIN_MODES: [&str; 9] = [
     "none",
     "vie-flags",
     "warzone",
     "vie-turf",
     "trench-turf",
     "king",
+    "killer-wasp",
     "team-versus",
     "sniper-1996",
 ];
@@ -280,6 +281,10 @@ impl Library {
             ),
             ("king", include_str!("../../../assets/modes/king.mode")),
             (
+                "killer-wasp",
+                include_str!("../../../assets/modes/killer-wasp.mode"),
+            ),
+            (
                 "team-versus",
                 include_str!("../../../assets/modes/team-versus.mode"),
             ),
@@ -330,13 +335,32 @@ impl Library {
             "king".into(),
             include_str!("../../../assets/crates/king.crate").into(),
         );
+        l.maps.insert(
+            "killer-wasp".into(),
+            include_bytes!("../../../assets/maps/killer-wasp.lvl").to_vec(),
+        );
+        l.ships.insert(
+            "killer-wasp".into(),
+            include_str!("../../../assets/ships/killer-wasp.conf").into(),
+        );
+        l.crates.insert(
+            "killer-wasp".into(),
+            include_str!("../../../assets/crates/killer-wasp.crate").into(),
+        );
         l.packs.insert("trench".into(), builtin_trench_pack());
         l
     }
 
     /// The crates that come with the game.
-    pub fn builtin_crates() -> [&'static str; 5] {
-        ["svs", "trench", "king", "versus", "sniper-1996"]
+    pub fn builtin_crates() -> [&'static str; 6] {
+        [
+            "svs",
+            "trench",
+            "king",
+            "killer-wasp",
+            "versus",
+            "sniper-1996",
+        ]
     }
 
     /// Built-ins plus the files next to the program (messages for files
@@ -543,7 +567,7 @@ mod tests {
     #[test]
     fn builtin_library_has_svs_and_trench() {
         let l = Library::builtin();
-        for k in ["svs", "trench", "king", "versus"] {
+        for k in ["svs", "trench", "king", "killer-wasp", "versus"] {
             assert!(
                 l.maps.contains_key(k) && l.ships.contains_key(k) && l.crates.contains_key(k),
                 "{k}"
@@ -568,6 +592,7 @@ mod tests {
                 "VIE turf",
                 "Trench Wars turf",
                 "King of the Hill",
+                "Killer Wasp",
                 "Team versus (4v4)",
                 "Sniper 1996"
             ]

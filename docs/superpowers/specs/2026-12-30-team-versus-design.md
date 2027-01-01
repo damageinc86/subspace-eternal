@@ -211,3 +211,49 @@ substitute over a bad connection; two matches at once with sixteen simulated pla
 mode give the very same results as before; ratings against the published method's worked examples.
 
 **Session log**: queue, teams with ratings, every change of a seat, ship changes, the end and its reason, penalties.
+
+## 10. Over a network (2026-12-31, on the Killer Wasp branch: the owner wants "the networking for the team versus and king of the hill modes" in the final build)
+
+- The host runs the match; everybody else shows it (`Versus::told` and `hear`). Commands and the wish for a ship go to him as quiet lines (".tv next").
+- In a match a player's own computer changes neither ship nor team; the host puts it right if it does. Who comes into the arena watches.
+- Who leaves the arena finds his seat again by his name: `?return`. A connection that broke is given up after 30 s; his own 30 s begin then.
+- Limited items: his computer is told what his ship may have. Hits and damage are counted from what each player's game says it took.
+- **Records**: 23 numbers ("tv-...") in `versus_stats::NUMBERS`; matches as "Freq 1 won 12 - 9" or "Draw 5 - 5". Won and lost count for everybody who kept his seat, out of lives or not.
+- **Ratings** (`modes::rating`) are built more simply than section 5 says [call]: each kill between people moves both at once by the same points (Elo's rule, larger while
+  they are new) instead of Weng and Lin's method at the end of the match. So a rating is 1500 plus the points won less those lost: two sums, like every other number in the
+  signed record, and nobody dodges a loss by leaving. Who meets whom counts as the owner decided: never bots, never the result.
+- **Groups** and the **wait** after spoiling a match are as in sections 2 and 5; alone with bots there is no wait.
+- Several matches at once and the rules in the Game mode builder: sections 11 to 13.
+
+## 11. Several matches at once from one queue (owner, 2026-12-31)
+
+- `matches at once` (1 to 10, usually 3). When a zone runs, each of its Team versus arenas gets that many copies less one, after all other arenas and named after the
+  first ("versus2"). They are never written into the zone's files (`ZoneArena::copy_of`, `lan::zone::Zone::with_copies`), and host and guests make the same ones.
+- The copies share a **hall** (`modes::versus_hall`): who is where, queue, groups, ratings, waits. Each copy has its own thread; the first one makes the matches. An arena alone has
+  a hall of its own, so there is one way of doing it.
+- A match is played in the free copy where most of its pilots are. The others are sent there (`ToClient::Go`, network version 24) with the connection they have. They have 45
+  seconds; who doesn't come is treated as one who left before the beginning.
+- **Bots fill only one match at a time**: else two friends who queue one after the other would each get a match full of bots. Matches of people only are always made.
+- `?next`, `?group`, `?rating` work the same in every copy. `?sub` and `?return` lead to the copy that has the seat; who comes into the zone is told where his seat waits.
+- A pilot who comes back while his broken connection still sits in another arena: that arena is asked to let it go (`House::elsewhere`), after 7 silent seconds as within one arena.
+- `?stats` adds up the copies, `?scorereset` clears them all; the rating counts every Team versus arena of the zone.
+
+## 12. Leaving before the match begins (owner, 2026-12-31)
+
+- His impression was that there is a short time to `?return` before a match, too. Now there is: the same "time to come back" (30 s), and the match waits. Only then a bot takes
+  the seat (or the match is called off) and the wait of five minutes begins. Times out during it don't count for the match.
+
+## 13. Any map: start spots by a scan, and the rules in the Game mode builder (owner, 2026-12-31)
+
+- `modes::versus_spots`. The room that is the arena: the biggest closed one near the middle where ships appear, as the biggest ship sees it with all doors shut. In it four pairs:
+  upper left and lower right, upper right and lower left, left and right, top and bottom. Each spot is the open ground nearest to its corner or side (10 tiles of
+  room if there are, else 7, 5, 3) and has a radius of up to 12 tiles in which most of the ground is free. A pair needs both.
+- One pair is picked by chance for each match, and which team has which side. Ships of a team stand spread out within the radius, never on each other or in a wall.
+- Regions `tv0_1` and `tv1_1`, `tv0_2` and `tv1_2`, ... come first; same numbers belong together. "Where teams start: settings" takes Team0 and Team1 under `[Spawn]`.
+- Only the start of a match is moved. After a death ships appear as the settings say, as in Continuum, unless the mode says "After a death: start spot".
+- Tried on 16 maps of the reference folder (the 4v4 maps of Trench Wars and SVS leagues, Gigamon's `teamversus.lvl`, elim and duel maps):
+  `cargo run --release -p modes --example start_spots -- OUT map.lvl ...` draws them.
+- **Game mode builder**: Team versus is the third mode. Settings file and map are picked and saved with the mode as for Base Duel, and the arena builder locks them in. Beside
+  the arena flown: the spots (a click shows one), all 19 rules with `<` and `>` (`modes::versus_rules::KNOBS`, one table for file and window), rules taken over from
+  a saved mode. Changes count at once, or from the next match while one is on. Alone, bots come without waiting.
+- "Team versus" is among the built-in settings files.

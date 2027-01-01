@@ -1,5 +1,5 @@
 //! Engineering > Game mode builder (owner, 2026-12-10): pick a buildable
-//! kind of mode (Base Duel for now) and a map, scan the map's regions,
+//! kind of mode (Base Duel, Killer Wasp, Team versus) and a map, scan the map's regions,
 //! fly the map with the mode running, and save the mode for that map.
 //! The Arena Extended graphics editor shares the arena picker and flying
 //! preview so graphics can be assigned and tested against the mode's events.
@@ -7,6 +7,7 @@
 pub mod bots;
 pub mod draw;
 pub(crate) mod graphics;
+mod versus;
 
 use crate::arena_builder::maps::{self, MapFolder};
 use crate::arena_builder::picker::SetRef;
@@ -73,7 +74,13 @@ pub fn apply_bot_request(
 /// The kinds of mode the builder makes.
 const BASE_DUEL_LABEL: &str = "Base Duel";
 
+const KILLER_WASP_LABEL: &str = "Killer Wasp";
+
 const BASE_DUEL: usize = 0;
+const TEAM_VERSUS_LABEL: &str = "Team versus";
+
+const KILLER_WASP: usize = 1;
+const TEAM_VERSUS: usize = 2;
 const SCAN_ANIMATION_TIME: Duration = Duration::from_millis(650);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +170,11 @@ pub struct ModeBuilder {
     pub map_folder_open: bool,
     pub map: Option<usize>,
     pub scan: Option<Scan>,
+    /// What the map's regions say about Killer Wasp, when that is the mode
+    /// (`scan` then only says that the map was read).
+    pub wasp: Option<modes::wasp::scan::Scan>,
+    /// Team versus: its match rules and the map's start spots.
+    pub versus: versus::Match,
     scan_animation_started: Option<Instant>,
     pub preview_declined: bool,
     preview_requested: bool,
@@ -226,6 +238,8 @@ impl ModeBuilder {
             map_folder_open: false,
             map: None,
             scan: None,
+            wasp: None,
+            versus: versus::Match::new(base),
             scan_animation_started: None,
             preview_declined: false,
             preview_requested: false,
@@ -311,6 +325,10 @@ impl ModeBuilder {
             }
             self.set = Some(i);
             self.status = None;
+            if self.is_team_versus() {
+                // (Ships and start positions are the settings'.)
+                self.find_spots();
+            }
         }
     }
 
@@ -344,14 +362,45 @@ impl ModeBuilder {
         self.scan_selected_mode();
     }
 
-    /// The Game mode builder's modes: Base Duel (owner, as in #15).
+    /// The Game mode builder's modes: Base Duel (owner, as in #15), Killer
+    /// Wasp (owner, 2026-12-29) and Team versus (owner, 2026-12-31).
     fn mode_names(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(BASE_DUEL_LABEL)
+        [BASE_DUEL_LABEL, KILLER_WASP_LABEL, TEAM_VERSUS_LABEL].into_iter()
     }
 
-    /// The chosen pack's mode in the graphics editor; else Base Duel.
+    /// The chosen pack's mode in the graphics editor; else the picked kind.
     fn mode_name(&self) -> &str {
-        self.pack_mode.as_ref().map_or(BASE_DUEL_LABEL, |m| &m.name)
+        match &self.pack_mode {
+            Some(m) => &m.name,
+            None if self.kind == KILLER_WASP => KILLER_WASP_LABEL,
+            None if self.kind == TEAM_VERSUS => TEAM_VERSUS_LABEL,
+            None => BASE_DUEL_LABEL,
+        }
+    }
+
+    pub(super) fn is_killer_wasp(&self) -> bool {
+        self.pack_mode.is_none() && self.mode_picked && self.kind == KILLER_WASP
+    }
+
+    pub(super) fn is_team_versus(&self) -> bool {
+        self.pack_mode.is_none() && self.mode_picked && self.kind == TEAM_VERSUS
+    }
+
+    /// Why the scanned map can't be saved as a game mode.
+    pub(super) fn not_ready(&self) -> Option<&'static str> {
+        let Some(scan) = &self.scan else {
+            return Some("Scan a map first.");
+        };
+        if self.is_base_duel() && scan.bases.is_empty() {
+            return Some(NO_BASES);
+        }
+        if self.wasp.as_ref().is_some_and(|w| w.layout.is_none()) {
+            return Some(WASP_PROBLEMS);
+        }
+        if self.is_team_versus() && !matches!(self.versus.starts, Some(Ok(_))) {
+            return Some(VERSUS_PROBLEMS);
+        }
+        None
     }
 
     pub(super) fn is_base_duel(&self) -> bool {
@@ -416,7 +465,7 @@ impl ModeBuilder {
     }
 
     pub fn choose_mode(&mut self, index: usize) {
-        if index != BASE_DUEL {
+        if index > TEAM_VERSUS {
             return;
         }
         let saved = self.saved && self.mode_picked && self.kind == index;
@@ -451,7 +500,8 @@ impl ModeBuilder {
     pub fn follow_owner(&mut self, freq: u16) {
         let before = self.bots.specs();
         self.bots.set_owner(freq);
-        if self.bots.specs() != before {
+        // (A Killer Wasp match moves its bots itself.)
+        if self.bots.specs() != before && !self.bots.wasp {
             self.bots_changed();
         }
     }
@@ -483,6 +533,9 @@ impl ModeBuilder {
         self.unsaved = false;
         self.live_dirty = false;
         self.scan = None;
+        self.bots.for_mode(self.is_killer_wasp());
+        self.wasp = None;
+        self.versus.starts = None;
         self.scan_animation_started = None;
         self.preview_declined = false;
         self.preview_requested = false;
@@ -510,7 +563,13 @@ impl ModeBuilder {
             self.graphic_slots.clear();
             return;
         }
-        self.graphic_slots = modes::baseduel::graphic_slots();
+        self.graphic_slots = if self.is_killer_wasp() {
+            modes::ModeKind::KillerWasp(Default::default()).graphic_slots()
+        } else if self.is_team_versus() {
+            modes::ModeKind::TeamVersus(Default::default()).graphic_slots()
+        } else {
+            modes::baseduel::graphic_slots()
+        };
         crate::freeze_log::event(format_args!(
             "mode builder discovered {} graphics events for {} (arena map: {})",
             self.graphic_slots.len(),
@@ -528,6 +587,33 @@ impl ModeBuilder {
             self.status = Some(format!("{}: This map can't be read.", m.name));
             return;
         };
+        if self.is_killer_wasp() {
+            let found = modes::wasp::scan::scan(&map);
+            crate::freeze_log::event(format_args!(
+                "mode builder scan {} on {}: {}, {} problems",
+                self.mode_name(),
+                m.file,
+                if found.layout.is_some() {
+                    "complete"
+                } else {
+                    "not complete"
+                },
+                found.problems.len()
+            ));
+            for w in found.problems.iter().chain(&found.warnings) {
+                crate::freeze_log::event(format_args!("mode builder scan: {w}"));
+            }
+            self.wasp = Some(found);
+            self.scan = Some(Scan::default());
+            self.scan_animation_started = Some(Instant::now());
+            return;
+        }
+        if self.is_team_versus() {
+            self.scan = Some(Scan::default());
+            self.find_spots();
+            self.scan_animation_started = Some(Instant::now());
+            return;
+        }
         let result = modes::bdscan::scan(&map);
         crate::freeze_log::event(format_args!(
             "mode builder scan {} on {}: {} graphics slots, {} bases",
@@ -685,6 +771,10 @@ impl ModeBuilder {
         if self.scan.is_none() {
             self.status
                 .get_or_insert_with(|| "Choose a readable map first.".into());
+        } else if self.is_killer_wasp() && self.not_ready().is_some() {
+            self.status = Some(WASP_PROBLEMS.into());
+        } else if self.is_team_versus() && self.not_ready().is_some() {
+            self.status = Some(VERSUS_PROBLEMS.into());
         } else if self.set.is_none() && self.pack_start.is_none() {
             self.status = Some("Choose a settings file to fly the map.".into());
         } else {
@@ -872,11 +962,38 @@ impl ModeBuilder {
     pub fn mode_text(&self, name: &str) -> Option<String> {
         let scan = self.scan.as_ref()?;
         let m = self.chosen()?;
+        let map_folder = self.folders.get(self.folder).map(|f| f.name.clone());
+        let set = self.set.and_then(|i| self.sets.get(i));
+        if self.is_killer_wasp() {
+            self.wasp.as_ref()?.layout.as_ref()?;
+            let rules = modes::wasp::rules::WaspRules {
+                map: m.file.clone(),
+                map_size: m.bytes.len() as u64,
+                map_check: modes::baseduel::crc32(&m.bytes),
+                map_folder,
+                settings_folder: set.map(|s| s.folder.clone()),
+                settings_file: set.map(|s| s.file_name.clone()),
+                ..Default::default()
+            };
+            return Some(modes::wasp::rules::mode_text(name, &rules));
+        }
+        if self.is_team_versus() {
+            let rules = modes::versus::VersusRules {
+                map: m.file.clone(),
+                map_size: m.bytes.len() as u64,
+                map_check: modes::baseduel::crc32(&m.bytes),
+                map_folder,
+                settings_folder: set.map(|s| s.folder.clone()),
+                settings_file: set.map(|s| s.file_name.clone()),
+                ..self.versus.rules.clone()
+            };
+            return Some(modes::versus_rules::mode_text(name, &rules));
+        }
         let mut rules = base_duel_rules(m, scan);
         // The settings file and maps folder go with the mode: the arena
         // builder locks them in (owner, 2026-12-15).
-        rules.map_folder = self.folders.get(self.folder).map(|f| f.name.clone());
-        if let Some(set) = self.set.and_then(|i| self.sets.get(i)) {
+        rules.map_folder = map_folder;
+        if let Some(set) = set {
             rules.settings_folder = Some(set.folder.clone());
             rules.settings_file = Some(set.file_name.clone());
         }
@@ -885,11 +1002,8 @@ impl ModeBuilder {
 
     /// Save the scanned mode as `name` in `library/modes` of `base`.
     pub fn save(&mut self, base: &Path, name: &str) -> Result<PathBuf, String> {
-        let Some(scan) = &self.scan else {
-            return Err("Scan a map first.".into());
-        };
-        if self.is_base_duel() && scan.bases.is_empty() {
-            return Err(NO_BASES.into());
+        if let Some(why) = self.not_ready() {
+            return Err(why.into());
         }
         let text = self.mode_text(name).ok_or("Scan a map first.")?;
         let file = crate::mode_editor::files::create(base, &text, name)?;
@@ -908,11 +1022,8 @@ impl ModeBuilder {
     /// Overwrite saved mode `name` with the scanned mode, and update every
     /// arena pack holding it (owner, 2026-12-15).
     pub fn save_over(&mut self, name: &str) -> Result<PathBuf, String> {
-        let Some(scan) = &self.scan else {
-            return Err("Scan a map first.".into());
-        };
-        if self.is_base_duel() && scan.bases.is_empty() {
-            return Err(NO_BASES.into());
+        if let Some(why) = self.not_ready() {
+            return Err(why.into());
         }
         // Graphics live in arena packs, not in modes (owner, 2026-12-16).
         let text = self.mode_text(name).ok_or("Scan a map first.")?;
@@ -949,12 +1060,20 @@ fn base_duel_rules(map: &maps::MapEntry, scan: &Scan) -> modes::baseduel::BaseDu
     }
 }
 
+/// What the builder says when a map lacks regions Killer Wasp needs (they
+/// are listed).
+pub const WASP_PROBLEMS: &str = "This map isn't ready for Killer Wasp yet: see the red lines.";
+
+/// The same for Team versus.
+pub const VERSUS_PROBLEMS: &str = "Team versus can't be played on this map: see the red line.";
+
 /// What the builder says when a map has no Base Duel points.
 pub const NO_BASES: &str = "No base duel warp-in/tag points found on this map.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim::settings::ShipKind;
 
     #[test]
     fn edits_keep_unchanged_bots_in_play() {
@@ -1515,6 +1634,139 @@ mod tests {
             b.status.as_deref(),
             Some("Choose a settings file to fly the map.")
         );
+    }
+
+    #[test]
+    fn killer_wasp_is_built_from_its_map() {
+        let d = base("wasp");
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        assert_eq!(
+            b.mode_names().collect::<Vec<_>>(),
+            ["Base Duel", "Killer Wasp", "Team versus"]
+        );
+        b.choose_mode(1);
+        pick_set(&mut b, "Built-in", "Killer Wasp");
+        // A map without its regions: said, and neither flown nor saved.
+        pick(&mut b, "bd", "bdeg");
+        assert!(b.wasp.as_ref().is_some_and(|w| !w.problems.is_empty()));
+        b.request_preview();
+        assert!(b.take_preview().is_none());
+        assert_eq!(b.status.as_deref(), Some(WASP_PROBLEMS));
+        assert!(b.save(&d, "Wasps").is_err());
+        // The game's own map: everything is there.
+        pick(&mut b, "Built-in", "killer-wasp");
+        assert_eq!(b.not_ready(), None);
+        b.request_preview();
+        let start = b.take_preview().expect("the arena to fly");
+        assert_eq!(start.settings_name, "killer-wasp.conf");
+        let file = b.save(&d, "Wasps").unwrap();
+        let saved = modes::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let modes::ModeKind::KillerWasp(r) = saved.kind else {
+            panic!("not Killer Wasp")
+        };
+        assert!(r.fits_map("killer-wasp.lvl", &start.map));
+        assert_eq!(r.settings_file.as_deref(), Some("killer-wasp.conf"));
+        // Back to Base Duel: nothing of it is left.
+        b.choose_mode(0);
+        assert!(b.wasp.is_none() && b.is_base_duel());
+        let (g, _) = crate::game::Game::arena(&start, sim::settings::ShipKind::Spider).unwrap();
+        assert!(g.mode.wasp().is_some_and(|w| w.layout().is_some()));
+    }
+
+    /// Team versus on one's own map (owner, 2026-12-31): the scan finds the
+    /// start spots, the rules are clicked, played by and saved.
+    #[test]
+    fn team_versus_is_paired_with_a_map() {
+        use super::draw::{click, Click};
+        let rule = |key: &str| {
+            let of = |k: &modes::versus_rules::Knob| k.key == key;
+            modes::versus_rules::KNOBS.iter().position(of).unwrap()
+        };
+        let d = base("versus");
+        // An arena of one's own: a box with two walls in it, no regions.
+        let mut map = sim::map::TileMap::empty();
+        for i in 0..=200 {
+            for (x, y) in [
+                (412 + i, 412),
+                (412 + i, 612),
+                (412, 412 + i),
+                (612, 412 + i),
+            ] {
+                map.set(x, y, 1);
+            }
+        }
+        std::fs::write(d.join("maps/bd/box.lvl"), map.to_lvl()).unwrap();
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        b.choose_mode(2);
+        pick(&mut b, "bd", "box");
+        assert_eq!(b.not_ready(), None);
+        pick_set(&mut b, "Built-in", "Team versus");
+        let Some(Ok(s)) = &b.versus.starts else {
+            panic!("{:?}", b.versus.starts)
+        };
+        assert_eq!(s.pairs.len(), 4);
+        for spot in s.pairs.iter().flat_map(|p| p.spots) {
+            assert!((413..612).contains(&spot.x) && (413..612).contains(&spot.y));
+        }
+        b.request_preview();
+        let start = b.take_preview().expect("the arena to fly");
+        let (mut g, _) = crate::game::Game::arena(&start, ShipKind::Warbird).unwrap();
+        // 2v2 with one life, set while flying.
+        for _ in 0..2 {
+            click(&mut b, Click::Rule(rule("pilots per team"), false));
+            click(&mut b, Click::Rule(rule("lives"), false));
+        }
+        let rules = b.versus.take_rules().unwrap();
+        assert_eq!((rules.size, rules.lives), (2, 1));
+        assert!(b.versus.take_rules().is_none(), "only once");
+        g.mode.versus_mut().unwrap().set_rules(rules);
+        click(&mut b, Click::Spot(0, 1));
+        let (x, y) = b.versus.take_look().unwrap();
+        assert!(x > 512 && y > 512, "lower right");
+        // Bots come by themselves, and both teams begin at opposite places.
+        assert!(g.mode_command("?next"));
+        let mut n = 0;
+        while !g.mode_out.contains(&modes::Out::RoundStarted) {
+            g.mode_out.clear();
+            let left = n % 20 < 10;
+            g.run_tick(sim::ship::Input {
+                left,
+                ..sim::ship::Input::NONE
+            });
+            n += 1;
+            assert!(n < 6000, "never begins");
+        }
+        let teams: Vec<(u16, i64, i64)> = (g.world.players.iter())
+            .filter(|p| !p.left && !p.spectating)
+            .map(|p| {
+                let t = |v: i64| v / sim::UNITS_PER_TILE;
+                (p.frequency, t(p.ship.x), t(p.ship.y))
+            })
+            .collect();
+        assert_eq!(teams.len(), 4, "{teams:?}");
+        for a in &teams {
+            for b in &teams {
+                let far = (a.1 - b.1).abs().max((a.2 - b.2).abs());
+                assert_eq!(far > 100, a.0 != b.0, "{teams:?}");
+            }
+        }
+        // Saved for this map, with these rules.
+        let file = b.save(&d, "My 2v2").unwrap();
+        let saved = modes::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let modes::ModeKind::TeamVersus(r) = saved.kind else {
+            panic!("not Team versus")
+        };
+        assert!(r.fits_map("box.lvl", &start.map));
+        assert_eq!((r.size, r.lives), (2, 1));
+        assert_eq!(r.settings_file.as_deref(), Some("versus.conf"));
+        // Another time its rules can be taken over.
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        b.choose_mode(2);
+        click(&mut b, Click::RulesFrom);
+        assert_eq!((b.versus.rules.size, b.versus.rules.lives), (2, 1));
+        click(&mut b, Click::RulesFrom);
+        assert_eq!(b.versus.rules, Default::default());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

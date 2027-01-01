@@ -340,6 +340,7 @@ impl AddZone {
                 ZoneArena {
                     name: (*name).into(),
                     source: ArenaSource::Builtin((*key).into()),
+                    copy_of: None,
                 },
             );
         }
@@ -376,6 +377,7 @@ impl AddZone {
             ZoneArena {
                 name: arena_name(&p.name),
                 source: ArenaSource::Pack(bytes),
+                copy_of: None,
             },
         );
     }
@@ -1229,10 +1231,12 @@ mod tests {
         let alpha = ZoneArena {
             name: "alpha".into(),
             source: ArenaSource::Pack(pack::sample_bytes("alpha")),
+            copy_of: None,
         };
         let svs = ZoneArena {
             name: "svs".into(),
             source: ArenaSource::Builtin("svs".into()),
+            copy_of: None,
         };
         std::fs::write(
             d.join("crates/Old one.crate"),
@@ -1592,10 +1596,10 @@ mod tests {
             pick(&mut z, Target::NewSub, "Alpha");
             pick(&mut z, Target::NewSub, "Beta");
         }
-        // Main arena, its line, blank, heading, 5 choices, blank, heading,
+        // Main arena, its line, blank, heading, 6 choices, blank, heading,
         // 2 subarenas (the rest were refused as duplicates).
         let n = z.columns()[1].len();
-        assert_eq!(n, 13);
+        assert_eq!(n, 14);
         z.wheel(1, 50);
         assert_eq!(z.visible(1).len(), 4);
         assert_eq!(z.visible(1)[3][0].text, "  beta");
@@ -1616,6 +1620,7 @@ mod tests {
         let only = ZoneArena {
             name: "oldarena".into(),
             source: ArenaSource::Pack(std::fs::read(&path).unwrap()),
+            copy_of: None,
         };
         std::fs::write(
             base.join("crates/only.crate"),

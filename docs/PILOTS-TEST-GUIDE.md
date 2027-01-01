@@ -33,7 +33,7 @@ Everybody needs this build: older ones can't join. Your zone, its bots and its s
 
 ### Your second computer
 
-8. There: **Zones**, **Directories...**, **Your pilot...**, **[Name and password...]**. You are the
+8. There: **Zones**, **Add Zone...** beside Online Zones, **Your pilot...**, **[Name and password...]**. You are the
    same pilot now, with the same record.
 9. On the first computer open **Your pilot...** and your name: both computers are listed. Click
    **[Remove...]** behind the second. It isn't let into the zone as you any more.

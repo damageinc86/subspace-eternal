@@ -528,7 +528,13 @@ mod tests {
         assert_eq!(p.click(2), None); // New set...
         assert_eq!(
             texts(&p),
-            ["SVS (built in)", "Trench Wars (built in)", "Copy of a"]
+            [
+                "SVS (built in)",
+                "Trench Wars (built in)",
+                "Killer Wasp (built in)",
+                "Team versus (built in)",
+                "Copy of a"
+            ]
         );
         assert_eq!(p.handle(EditorKey::Enter), None); // SVS
         assert_eq!(p.name_field(), Some(("", None)));
@@ -557,7 +563,7 @@ mod tests {
         let d = scratch("copy");
         let mut p = Picker::new(&d);
         p.click(2);
-        p.click(2); // Copy of a
+        p.click(4); // Copy of a
         for c in "c".chars() {
             p.type_char(c);
         }

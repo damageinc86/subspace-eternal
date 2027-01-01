@@ -285,7 +285,7 @@ impl Roll {
                 }
                 Err(format!(
                     "This computer isn't on {name}'s list of computers. In the hangar open Zones, \
-                     \"Directories...\", \"Your pilot\", and enter name and password again."
+                     \"Add Zone...\" beside Online Zones, \"Your pilot\", and enter name and password again."
                 ))
             }
             None if pass.is_some_and(|p| p.told.is_some()) => Err(
@@ -294,7 +294,7 @@ impl Roll {
                     .into(),
             ),
             None if !self.guests.load(Relaxed) => Err(
-                "This zone is only for pilots with an account. In the hangar open Zones, \"Directories...\", \"Your pilot\", to make one."
+                "This zone is only for pilots with an account. In the hangar open Zones, \"Add Zone...\" beside Online Zones, \"Your pilot\", to make one."
                     .into(),
             ),
             None => {

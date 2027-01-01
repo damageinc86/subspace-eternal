@@ -56,7 +56,10 @@ pub fn requirements(kind: &ModeKind) -> Vec<Requirement> {
         // Base Duel uses no flags; any settings file fits (owner).
         // Team versus has none either; start spots are looked at with the
         // map.
-        ModeKind::None | ModeKind::BaseDuel(_) | ModeKind::TeamVersus(_) => Vec::new(),
+        ModeKind::None
+        | ModeKind::BaseDuel(_)
+        | ModeKind::KillerWasp(_)
+        | ModeKind::TeamVersus(_) => Vec::new(),
         ModeKind::Carry | ModeKind::Warzone => vec![
             flag_mode(if *kind == ModeKind::Carry { 0 } else { 1 }),
             r("Flag", "MaxFlags", Need::AtLeast(1)),

@@ -10,6 +10,7 @@
 //! or jumps when it is 4 tiles off or just appeared (nullspace,
 //! `PlayerManager::OnPositionPacket`).
 
+use crate::duty::StrikeKind;
 use crate::flaggame::FlagState;
 use crate::map::Brick;
 use crate::settings::ShipKind;
@@ -131,6 +132,55 @@ pub enum Sent {
         player: u16,
         reset: bool,
     },
+    /// A ship flown here attacks (Killer Wasp).
+    Strike(ToldStrike),
+    /// The shield of a ship flown here stopped `by`'s attack; `left` more.
+    Shield {
+        player: u16,
+        by: u16,
+        left: u8,
+    },
+    /// Member: a key for the game mode went down, while it has our ship in hand.
+    Press(Key),
+    /// Host: a remote player is to go on this team, or to watch (a game
+    /// mode's doing).
+    Order {
+        player: u16,
+        frequency: u16,
+        watch: bool,
+    },
+    /// Host: a remote ship may have no more items than these.
+    Limit {
+        player: u16,
+        items: [u8; 7],
+    },
+    /// Host: a remote ship is to blow up (a game mode's doing).
+    Doom {
+        player: u16,
+    },
+}
+
+/// Keys a game mode hears of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Fire,
+    Left,
+    Right,
+}
+
+/// An attack as it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToldStrike {
+    pub player: u16,
+    pub kind: StrikeKind,
+    /// Whole pixels.
+    pub x: i64,
+    pub y: i64,
+    pub direction: u8,
+    /// Ticks until his next one.
+    pub ready_in: u32,
+    /// The world tick it began on.
+    pub tick: u32,
 }
 
 /// A ship as its own computer reported it.
@@ -189,6 +239,44 @@ impl World {
         id
     }
 
+    /// A game mode puts player `id` on team `frequency`, wherever he is flown.
+    pub fn assign(&mut self, id: u16, frequency: u16) {
+        self.change_frequency(id, frequency);
+        self.order(id);
+    }
+
+    /// It takes him, who watched, into play on team `frequency`.
+    pub fn enter(&mut self, id: u16, frequency: u16) {
+        self.players[id as usize].spectating = false;
+        self.assign(id, frequency);
+    }
+
+    /// It takes him out of play: he watches.
+    pub fn bench(&mut self, id: u16) {
+        self.spectate(id, true);
+        self.order(id);
+    }
+
+    /// It says so to his own computer.
+    pub fn order(&mut self, id: u16) {
+        let p = &self.players[id as usize];
+        if p.remote.is_some() {
+            self.sent.push(Sent::Order {
+                player: id,
+                frequency: p.frequency,
+                watch: p.spectating,
+            });
+        }
+    }
+
+    /// His ship may have no more than so many repels, bursts, decoys, thors,
+    /// bricks, rockets and portals: his own computer sees to it.
+    pub fn limit(&mut self, id: u16, items: [u8; 7]) {
+        if self.players[id as usize].remote.is_some() {
+            self.sent.push(Sent::Limit { player: id, items });
+        }
+    }
+
     /// He changed ship or team, or started or stopped watching. `entries`:
     /// his [`Player::entries`](crate::player::Player::entries).
     pub fn set_remote(
@@ -200,7 +288,12 @@ impl World {
         entries: u8,
     ) {
         let p = self.players[id as usize];
-        if p.kind != kind || p.entries != entries {
+        // (A mode that has the ships in hand changes them where they are.)
+        if self.duty(id).is_some() && !p.spectating && !spectating {
+            if p.kind != kind {
+                self.refit(id, kind);
+            }
+        } else if p.kind != kind || p.entries != entries {
             self.change_ship(id, kind);
         }
         if p.spectating != spectating {

@@ -13,11 +13,17 @@ pub mod duel;
 pub mod king;
 pub mod matchmaking;
 pub mod pack;
+pub mod rating;
 pub mod runner;
 pub mod stats;
 pub mod turf;
 pub mod versus;
+pub mod versus_hall;
+pub mod versus_rules;
+pub mod versus_spots;
 pub mod versus_stats;
+pub mod wasp;
+mod wire;
 
 pub use runner::Runner;
 pub use turf::{Out, TurfRules};
@@ -40,6 +46,8 @@ pub enum ModeKind {
     Turf(TurfRules),
     /// Base Duel, built from one map's regions (`baseduel`).
     BaseDuel(baseduel::BaseDuelRules),
+    /// Killer Wasp, built from one map's regions (`wasp`).
+    KillerWasp(wasp::rules::WaspRules),
     /// King of the Hill: crowns, on the arena's `[King]` settings
     /// ([`king`]).
     King,
@@ -47,12 +55,61 @@ pub enum ModeKind {
     TeamVersus(versus::VersusRules),
 }
 
+/// The map a mode was built for, and the settings file saved with it (Base
+/// Duel, Killer Wasp).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Built {
+    pub map: String,
+    pub map_size: u64,
+    pub map_check: u32,
+    pub map_folder: Option<String>,
+    pub settings_folder: Option<String>,
+    pub settings_file: Option<String>,
+}
+
+impl Built {
+    pub fn fits_map(&self, file: &str, bytes: &[u8]) -> bool {
+        file.eq_ignore_ascii_case(&self.map)
+            && bytes.len() as u64 == self.map_size
+            && baseduel::crc32(bytes) == self.map_check
+    }
+}
+
 impl ModeKind {
+    /// `None`: this mode goes with any map.
+    pub fn built_for(&self) -> Option<Built> {
+        macro_rules! of {
+            ($r:expr) => {
+                Some(Built {
+                    map: $r.map.clone(),
+                    map_size: $r.map_size,
+                    map_check: $r.map_check,
+                    map_folder: $r.map_folder.clone(),
+                    settings_folder: $r.settings_folder.clone(),
+                    settings_file: $r.settings_file.clone(),
+                })
+            };
+        }
+        match self {
+            Self::BaseDuel(r) => of!(r),
+            Self::KillerWasp(r) => of!(r),
+            Self::TeamVersus(r) if !r.map.is_empty() => of!(r),
+            _ => None,
+        }
+    }
+
     /// Presentation events that the rules can drive for the scanned arena.
     pub fn graphic_slots(&self) -> Vec<baseduel::GraphicSlot> {
         use baseduel::GraphicSlot::*;
         let mut slots = match self {
             Self::BaseDuel(_) => return baseduel::graphic_slots(),
+            Self::KillerWasp(_) => vec![
+                MatchStartCountdown,
+                NextRoundCountdown,
+                RoundStarted,
+                RoundResult,
+                MatchVictory,
+            ],
             Self::Turf(rules) => {
                 let mut slots = vec![RoundStarted, RoundResult, FlagClaimed];
                 if rules.countdown > 0
@@ -83,6 +140,7 @@ impl ModeKind {
             ModeKind::TurfFlags => "Turf flags (FlagMode 2)",
             ModeKind::Turf(_) => "Turf rounds (FlagMode 2)",
             ModeKind::BaseDuel(_) => "Base Duel (built from a map)",
+            ModeKind::KillerWasp(_) => "Killer Wasp (built from a map)",
             ModeKind::King => "King of the Hill (crowns)",
             ModeKind::TeamVersus(_) => "Team versus (lives and substitutes)",
         }
@@ -320,16 +378,19 @@ impl Mode {
     }
 
     /// Whether the mode turns off warping to a random spot (Warp key, Warp
-    /// prize): Base Duel (owner, 2026-12-10).
+    /// prize): Base Duel (owner, 2026-12-10), and Killer Wasp.
     pub fn no_warp(&self) -> bool {
-        matches!(self.kind, ModeKind::BaseDuel(_))
+        matches!(self.kind, ModeKind::BaseDuel(_) | ModeKind::KillerWasp(_))
     }
 
     /// Whether the mode has no flags whatever the settings say.
     pub fn no_flags(&self) -> bool {
         matches!(
             self.kind,
-            ModeKind::BaseDuel(_) | ModeKind::King | ModeKind::TeamVersus(_)
+            ModeKind::BaseDuel(_)
+                | ModeKind::KillerWasp(_)
+                | ModeKind::King
+                | ModeKind::TeamVersus(_)
         )
     }
 
@@ -359,6 +420,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     let mut bd_settings_folder = None;
     let mut bd_settings = None;
     let mut bases = Vec::new();
+    // Killer Wasp: its numbers, and the first line that has one.
+    let mut wasp = wasp::rules::WaspRules::default();
+    let mut wasp_line = None;
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim_start_matches('\u{feff}').trim();
         let err = |m: &str| format!("line {}: {m}", n + 1);
@@ -415,11 +479,13 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                     "turf flags" => "turf flags",
                     "turf" => "turf",
                     "base duel" => "base duel",
+                    "killer wasp" => "killer wasp",
                     "king" => "king",
                     "team versus" => "team versus",
                     _ => return Err(err(
-                        "kind must be none, carry, warzone, turf flags, turf, base duel, king or \
-                         team versus",
+                        "kind must be none, carry, warzone, turf flags, turf, base duel, killer wasp, king \
+                         or team versus. (A mode made with a newer version of Subspace Eternal needs that \
+                         version here, too.)",
                     )),
                 })
             }
@@ -479,12 +545,43 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                 list.retain(|s| s.0 != freq);
                 list.push((freq, x, y));
             }
-            _ => return Err(err(&format!("unknown setting \"{key}\""))),
+            k => match wasp.set(k, value) {
+                Some(done) => {
+                    done.map_err(|e| err(&e))?;
+                    wasp_line.get_or_insert(err(&format!("unknown setting \"{key}\"")));
+                }
+                None => return Err(err(&format!("unknown setting \"{key}\""))),
+            },
         }
     }
+    if let (Some(e), false) = (wasp_line, kind == Some("killer wasp")) {
+        return Err(e);
+    }
     let kind = match kind {
+        Some("killer wasp") => ModeKind::KillerWasp(wasp::rules::WaspRules {
+            map: bd_map
+                .ok_or("missing \"map = ...\" (the map this Killer Wasp mode was built for)")?,
+            map_size: bd_size.ok_or("missing \"map size = ...\"")?,
+            map_check: bd_check.ok_or("missing \"map check = ...\"")?,
+            map_folder: bd_map_folder,
+            settings_folder: bd_settings_folder,
+            settings_file: bd_settings,
+            ..wasp
+        }),
         Some("turf") => ModeKind::Turf(turf),
-        Some("team versus") => ModeKind::TeamVersus(versus),
+        Some("team versus") => ModeKind::TeamVersus(match bd_map {
+            // (It may go with any map.)
+            None => versus,
+            Some(map) => versus::VersusRules {
+                map,
+                map_size: bd_size.ok_or("missing \"map size = ...\"")?,
+                map_check: bd_check.ok_or("missing \"map check = ...\"")?,
+                map_folder: bd_map_folder,
+                settings_folder: bd_settings_folder,
+                settings_file: bd_settings,
+                ..versus
+            },
+        }),
         Some("carry") => ModeKind::Carry,
         Some("warzone") => ModeKind::Warzone,
         Some("turf flags") => ModeKind::TurfFlags,
@@ -632,7 +729,7 @@ mod tests {
         );
         assert_eq!(
             parse("kind = racing\n"),
-            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel, king or team versus".into())
+            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel, killer wasp, king or team versus. (A mode made with a newer version of Subspace Eternal needs that version here, too.)".into())
         );
         assert!(
             !parse("kind = turf flags\n").unwrap().needs_flags(),

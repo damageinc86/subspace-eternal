@@ -36,6 +36,9 @@ pub struct House {
     names: Mutex<Vec<(u16, String)>>,
     /// And by key: nobody's record is written by two.
     keys: Mutex<Vec<(u16, Id)>>,
+    /// Pilots who are at the door of one arena while their broken connection
+    /// sits in another.
+    back: Mutex<Vec<Id>>,
     /// People and bots in each.
     counts: Vec<AtomicUsize>,
     /// What `?getnews` tells.
@@ -49,6 +52,7 @@ impl House {
         House {
             names: Mutex::default(),
             keys: Mutex::default(),
+            back: Mutex::default(),
             counts: (0..arenas).map(|_| AtomicUsize::new(0)).collect(),
             news: Mutex::default(),
             calls: Mutex::default(),
@@ -81,6 +85,32 @@ impl House {
             all.push((arena, *key));
         }
         free
+    }
+
+    /// Whether another arena than `arena` has somebody with this key; if so
+    /// it is asked to let him go in case he is only a broken connection.
+    pub fn elsewhere(&self, arena: u16, key: &Id) -> bool {
+        let there = {
+            let all = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+            all.iter().any(|k| k.1 == *key && k.0 != arena)
+        };
+        let mut back = self.back.lock().unwrap_or_else(|e| e.into_inner());
+        back.retain(|k| k != key);
+        if there {
+            back.push(*key);
+        }
+        there
+    }
+
+    /// He waits no longer.
+    pub fn no_more_back(&self, key: &Id) {
+        let mut back = self.back.lock().unwrap_or_else(|e| e.into_inner());
+        back.retain(|k| k != key);
+    }
+
+    /// Who is back at another arena's door.
+    pub fn back(&self) -> Vec<Id> {
+        self.back.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_news(&self, t: &str) {
@@ -216,6 +246,9 @@ pub trait Arena {
     /// The player is this pilot of the zone's pilot database.
     fn pilot(&mut self, _id: u16, _pilot: Id) {}
     fn known(&mut self, _id: u16, _key: Option<Id>) {}
+
+    /// What he did in the zone so far, by the record book.
+    fn past(&mut self, _id: u16, _stats: &Stats) {}
 
     /// What player `id` did since he came in, for `?stats`: for those who
     /// have no record of their own, and for the game being played.

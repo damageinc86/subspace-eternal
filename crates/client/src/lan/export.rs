@@ -173,7 +173,7 @@ mod tests {
         l.choose_export(1);
         assert!(base.join("public beacons/SVS.beacon").is_file());
         l.dialog = None;
-        assert_eq!(l.choose_export(4), None);
+        assert_eq!(l.choose_export(1 + BUILT_IN.len()), None);
         assert_eq!(l.dialog, None);
     }
 

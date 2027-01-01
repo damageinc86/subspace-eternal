@@ -24,12 +24,12 @@ use std::path::{Path, PathBuf};
 const MOST_STANDINGS: usize = 64;
 const MOST_BEEN: usize = 100;
 /// Longest list of numbers ("kills=5 deaths=3"), and name.
-pub const MOST_NUMBERS: usize = 2500;
+pub const MOST_NUMBERS: usize = 9000;
 const MOST_NAME: usize = 64;
 /// In one game, bots too.
 pub const MOST_ENTRANTS: usize = 256;
 /// Numbers of one of them.
-pub const MOST_HIS: usize = 300;
+pub const MOST_HIS: usize = 2000;
 /// Newest games kept of each zone; and of all zones, in bytes.
 pub const MOST_GAMES: usize = 1000;
 const MOST_BYTES: usize = 64 << 20;

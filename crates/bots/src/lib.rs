@@ -43,4 +43,5 @@ pub mod warzone_nav;
 pub mod warzone_sense;
 pub mod warzone_team;
 pub mod warzone_tree;
+pub mod wasp;
 pub mod zero;

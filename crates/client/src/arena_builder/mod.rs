@@ -333,12 +333,12 @@ impl ArenaBuilder {
         }
     }
 
-    /// The owner's own Base Duel mode now locks in the settings file just
+    /// The owner's own Base Duel or Killer Wasp mode now locks in the settings file just
     /// saved at `target` (owner, 2026-12-15: the final pack built from the
     /// fork keeps these edits), and so does this arena's copy of it.
     /// Built-in modes and other kinds of mode are left alone.
     fn fork_follows(&mut self, target: &Path) -> Result<(), String> {
-        if !matches!(self.mode.kind, modes::ModeKind::BaseDuel(_)) {
+        if self.mode.kind.built_for().is_none() {
             return Ok(());
         }
         let file = target
@@ -1066,10 +1066,12 @@ mod tests {
         let a = ZoneArena {
             name: "a".into(),
             source: ArenaSource::Pack(before.clone()),
+            copy_of: None,
         };
         let other = ZoneArena {
             name: "svs".into(),
             source: ArenaSource::Builtin("svs".into()),
+            copy_of: None,
         };
         std::fs::create_dir_all(d.join("crates")).unwrap();
         let main = d.join("crates/main.crate");
@@ -1277,7 +1279,7 @@ mod tests {
         let bad = bytes(&start);
         assert_eq!(
             start_from_bytes(&bad, None).unwrap_err(),
-            "This .arena's map doesn't match its Base Duel mode (built for bdeg.lvl)."
+            "This .arena's map doesn't match its game mode (built for bdeg.lvl)."
         );
     }
 

@@ -9,6 +9,7 @@
 //! commands. Until the server exists (Milestone 3) messages are only shown
 //! locally.
 
+use crate::commands::Place;
 use crate::ui::{BitmapFont, TextColour};
 use macroquad::prelude::*;
 
@@ -90,6 +91,11 @@ pub struct Message {
 
 #[derive(Default)]
 pub struct Chat {
+    /// Lines for the middle of the screen ([`crate::notes`]).
+    pub middle: Vec<(String, TextColour)>,
+    /// Where it is told who comes and goes (`?enter`, `?leave`).
+    pub enter: Place,
+    pub leave: Place,
     pub input: String,
     pub messages: Vec<Message>,
     /// Commands typed since the last frame, for the game to carry out.
@@ -213,6 +219,18 @@ impl Chat {
         let secret = kind == Kind::Squad
             || self.me.is_some() && matches!(kind, Kind::Private | Kind::Channel);
         self.put(kind, sender, text, secret);
+    }
+
+    /// A line of the game where the player wants such lines.
+    pub fn place(&mut self, place: Place, text: String, colour: TextColour) {
+        match place {
+            Place::Chat => self.add(Kind::Arena, "", &text),
+            Place::Middle => {
+                crate::freeze_log::event(format_args!("note {text}"));
+                self.middle.push((text, colour));
+            }
+            Place::Nowhere => {}
+        }
     }
 
     /// The same, and the session log isn't told what it says.

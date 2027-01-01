@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 macro_rules! numbers {
     ($($name:ident = $text:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-        #[repr(u8)]
+        #[repr(u16)]
         pub enum Number { $($name),+ }
         const NAMES: &[&str] = &[$($text),+];
         const ALL: &[Number] = &[$(Number::$name),+];
@@ -118,11 +118,123 @@ numbers! {
     Rockets = "rockets",
     Decoys = "decoys",
     Portals = "portals",
+    // Killer Wasp's, in the order of `modes::wasp::stats::Stat`.
+    KwMatchesWon = "kw-matches-won",
+    KwMatchesLost = "kw-matches-lost",
+    KwFromBehind = "kw-matches-won-from-behind",
+    KwMatchesDecided = "kw-matches-decided",
+    KwWonQueen = "kw-rounds-won-by-queen-kills",
+    KwWonCargo = "kw-rounds-won-by-cargo",
+    KwWonFreighter = "kw-rounds-won-by-the-freighter",
+    KwWonTime = "kw-rounds-won-on-time",
+    KwLostQueen = "kw-rounds-lost-by-queen-kills",
+    KwLostCargo = "kw-rounds-lost-by-cargo",
+    KwLostFreighter = "kw-rounds-lost-by-the-freighter",
+    KwLostTime = "kw-rounds-lost-on-time",
+    KwDrawn = "kw-rounds-nobody-won",
+    KwDecidedQueen = "kw-last-queen-kill-of-a-round",
+    KwDecidedCargo = "kw-last-pod-of-a-round",
+    KwDecidedFreighter = "kw-freighter-pushed-over-the-line",
+    KwPartQueen = "kw-part-in-wins-by-queen-kills",
+    KwPartCargo = "kw-part-in-wins-by-cargo",
+    KwPartFreighter = "kw-part-in-wins-by-the-freighter",
+    KwGaveAway = "kw-rounds-given-away-with-a-pod",
+    KwDeathless = "kw-rounds-without-dying",
+    KwLeftEarly = "kw-times-left-during-a-match",
+    KwAsQueen = "kw-rounds-as-queen",
+    KwAsWorker = "kw-rounds-as-worker",
+    KwWonAsQueen = "kw-rounds-won-as-queen",
+    KwWonAsWorker = "kw-rounds-won-as-worker",
+    KwLostHer = "kw-rounds-lost-as-queen-by-dying",
+    KwQueenTime = "kw-queen-time",
+    KwWorkerTime = "kw-worker-time",
+    KwLaserTime = "kw-laser-time",
+    KwMaceTime = "kw-mace-time",
+    KwSwordTime = "kw-sword-time",
+    KwDeadTime = "kw-dead-time",
+    KwKilledQueens = "kw-queens-killed",
+    KwKilledWarriors = "kw-warriors-killed",
+    KwKilledWorkers = "kw-workers-killed",
+    KwKillsDash = "kw-kills-with-the-dash",
+    KwKillsLaser = "kw-kills-with-the-laser",
+    KwKillsMace = "kw-kills-with-the-mace",
+    KwKillsSword = "kw-kills-with-the-sword",
+    KwKilledCarriers = "kw-pod-carriers-killed",
+    KwKilledPushers = "kw-ships-killed-at-the-freighter",
+    KwSaves = "kw-own-blockers-saved",
+    KwFirstKills = "kw-first-kill-of-a-round",
+    KwDoubles = "kw-double-kills",
+    KwStreak = "kw-most-kills-in-one-life",
+    KwAttacks = "kw-attacks",
+    KwStopped = "kw-attacks-stopped-by-a-shield",
+    KwDeathsQueen = "kw-deaths-as-queen",
+    KwDeathsWarrior = "kw-deaths-as-warrior",
+    KwDeathsWorker = "kw-deaths-as-worker",
+    KwByQueens = "kw-killed-by-a-queen",
+    KwByWarriors = "kw-killed-by-a-warrior",
+    KwWithPod = "kw-deaths-with-a-pod",
+    KwBurnt = "kw-burnt-at-the-freighter",
+    KwShieldStops = "kw-attacks-stopped-with-the-shield",
+    KwDelivered = "kw-pods-flown-home",
+    KwThrown = "kw-pods-thrown-home",
+    KwGifts = "kw-pods-given-to-the-enemy",
+    KwPicked = "kw-pods-picked-up",
+    KwDropped = "kw-pods-dropped",
+    KwPasses = "kw-passes",
+    KwCatches = "kw-catches",
+    KwKnocked = "kw-enemy-throws-knocked-away",
+    KwPodTime = "kw-pod-time",
+    KwClaims = "kw-stations-claimed",
+    KwTaken = "kw-stations-taken-from-the-enemy",
+    KwGotLaser = "kw-laser-upgrades",
+    KwGotMace = "kw-mace-upgrades",
+    KwGotSword = "kw-sword-upgrades",
+    KwGotSpeed = "kw-speed-upgrades",
+    KwGotShield = "kw-shield-upgrades",
+    KwPutOut = "kw-put-out-of-a-station",
+    KwPushTime = "kw-push-time",
+    KwPushTiles = "kw-tiles-pushed",
+    KwDocked = "kw-times-docked",
+    KwBlocks = "kw-freighter-blocks",
+    KwSaved = "kw-blocks-survived",
+    // Team versus', in the order of `modes::versus_stats::Stat`.
+    TvMatchesWon = "tv-matches-won",
+    TvMatchesLost = "tv-matches-lost",
+    TvDrawn = "tv-matches-drawn",
+    TvDecided = "tv-matches-decided",
+    TvKills = "tv-kills",
+    TvDeaths = "tv-lives-lost",
+    TvTeamKills = "tv-team-kills",
+    TvAlone = "tv-kills-alone",
+    TvAssists = "tv-assists",
+    TvForced = "tv-repels-forced",
+    TvRepelsLost = "tv-repels-lost",
+    TvRocketsLost = "tv-rockets-lost",
+    TvGiven = "tv-damage-given",
+    TvTaken = "tv-damage-taken",
+    TvOut = "tv-knocked-out",
+    TvAlive = "tv-alive-at-the-end",
+    TvLeft = "tv-times-left",
+    TvSubbed = "tv-seats-taken-over",
+    TvSeatTime = "tv-seat-time",
+    TvRatedKills = "tv-rated-kills",
+    TvRatedDeaths = "tv-rated-deaths",
+    TvRatingWon = "tv-rating-won",
+    TvRatingLost = "tv-rating-lost",
 }
 
 const COUNT: usize = ALL.len();
 
 impl Number {
+    pub fn name(self) -> &'static str {
+        NAMES[self as usize]
+    }
+
+    /// Those of Killer Wasp and Team versus.
+    pub fn of_modes() -> impl Iterator<Item = Number> {
+        ALL[Number::KwMatchesWon as usize..].iter().copied()
+    }
+
     /// The one `i` places after this (a weapon's or a ship's).
     pub fn row(self, i: usize) -> Number {
         ALL[(self as usize + i).min(COUNT - 1)]
@@ -148,7 +260,7 @@ impl Stats {
     pub fn add(&mut self, which: Number, n: u64) {
         let v = &mut self.0[which as usize];
         *v = match which {
-            Number::Streak | Number::Reign => (*v).max(n),
+            Number::Streak | Number::Reign | Number::KwStreak => (*v).max(n),
             _ => v.saturating_add(n),
         };
     }
@@ -295,9 +407,33 @@ impl Stats {
             ("decoys", n(Decoys)),
             ("portals", n(Portals)),
         ];
-        (all.iter().filter(|(_, n)| *n > 0))
+        let mut out: Vec<String> = (all.iter().filter(|(_, n)| *n > 0))
             .map(|(name, n)| format!("  {name}: {n}"))
-            .collect()
+            .collect();
+        out.extend(self.mode_lines("kw-", "killer wasp"));
+        out.extend(self.mode_lines("tv-", "team versus"));
+        out
+    }
+
+    /// The numbers of a mode, several in a line: there are many.
+    fn mode_lines(&self, first: &str, mode: &str) -> Vec<String> {
+        const WIDE: usize = 90;
+        let mut out: Vec<String> = Vec::new();
+        for (n, name) in ALL.iter().zip(NAMES) {
+            let (Some(name), v) = (name.strip_prefix(first), self.get(*n)) else {
+                continue;
+            };
+            if v == 0 {
+                continue;
+            }
+            let v = if name.ends_with("-time") { v / 100 } else { v };
+            let one = format!("{}: {v}", name.replace('-', " "));
+            match out.last_mut().filter(|l| l.len() + one.len() < WIDE) {
+                Some(l) => *l += &format!(", {one}"),
+                None => out.push(format!("  {mode}: {one}")),
+            }
+        }
+        out
     }
 }
 
@@ -847,5 +983,31 @@ mod tests {
         ] {
             assert_eq!(View::read(bad), None);
         }
+    }
+
+    #[test]
+    fn stats_of_the_modes_with_many_numbers() {
+        let mut s = Stats::default();
+        assert_eq!(s.lines(), Vec::<String>::new());
+        s.add(Number::KwWonCargo, 3);
+        s.add(Number::KwPushTime, 6_500);
+        s.add(Number::TvKills, 7);
+        assert_eq!(
+            s.lines(),
+            [
+                "  killer wasp: rounds won by cargo: 3, push time: 65",
+                "  team versus: kills: 7"
+            ]
+        );
+        // Not more than a chat line holds, however much there is.
+        for n in Number::of_modes() {
+            s.add(n, 1_000_000);
+        }
+        assert!(s.lines().iter().all(|l| l.len() < 130), "{:#?}", s.lines());
+        assert!(s.lines().len() < 60);
+        // A best is no sum.
+        s.add(Number::KwStreak, 5);
+        assert_eq!(s.get(Number::KwStreak), 1_000_000);
+        assert_eq!(Stats::read(&s.write()), Some(s));
     }
 }

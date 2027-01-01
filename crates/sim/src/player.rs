@@ -86,6 +86,8 @@ pub struct Player {
     pub stay: u32,
     /// His bounty when he last died.
     pub bounty_at_death: u16,
+    /// Flags he carried then.
+    pub flags_at_death: u16,
 }
 
 /// What a score reset sets back to nothing.
@@ -129,6 +131,7 @@ impl Player {
             entries: 0,
             stay: 0,
             bounty_at_death: 0,
+            flags_at_death: 0,
         }
     }
 

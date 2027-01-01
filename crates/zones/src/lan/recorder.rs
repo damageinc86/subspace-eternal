@@ -26,6 +26,8 @@ const MOST_LINES: usize = 300;
 struct Who {
     /// This stay's own number.
     stay: u32,
+    /// A bot's stay in the world: another one in his place has another.
+    came: u32,
     key: Option<Id>,
     bot: bool,
     name: String,
@@ -87,6 +89,8 @@ fn kind_of(game: &Game) -> (&'static str, bool) {
     let f = &game.world.arena.flags;
     match game.mode_info.kind {
         ModeKind::BaseDuel(_) => ("Base Duel", false),
+        ModeKind::KillerWasp(_) => ("Killer Wasp", false),
+        ModeKind::TeamVersus(_) => ("Team versus", false),
         ModeKind::Turf(_) => ("Turf round", false),
         ModeKind::King => (KING, false),
         _ if !game.world.flags_off && f.max_flags > 0 && (0..=1).contains(&f.flag_mode) => {
@@ -117,6 +121,7 @@ impl Recorder {
         self.stays = self.stays.wrapping_add(1);
         Who {
             stay: self.stays,
+            came: 0,
             key: None,
             bot,
             name: name.to_owned(),
@@ -131,6 +136,12 @@ impl Recorder {
             crown: false,
             reign: 0,
         }
+    }
+
+    fn new_bot(&mut self, game: &Game, id: u16) {
+        let mut w = self.new_who(&game.player_name(id), true);
+        w.came = game.world.players[id as usize].stay;
+        self.put(id, Some(w));
     }
 
     pub fn enter(&mut self, id: u16, name: &str) {
@@ -197,7 +208,7 @@ impl Recorder {
         }
         self.put(id, None);
         let anybody = self.who.iter().flatten().any(|w| !w.bot);
-        let goes_on = |o: &Open| matches!(o.kind, "Base Duel" | "Turf round" | KING);
+        let goes_on = |o: &Open| !matches!(o.kind, "Visit" | "Flag game");
         if !anybody && !self.open.as_ref().is_none_or(goes_on) {
             self.close("not finished");
         }
@@ -521,6 +532,58 @@ impl Recorder {
 
     fn mode(&mut self, game: &Game, o: &Out) {
         let duel = game.mode.duel_shown();
+        if let Some(v) = game.mode.versus() {
+            // (Who won and lost comes with its own numbers: who is out of
+            // lives only watches the end.)
+            let score = |t: usize| (v.score()[t], v.score()[1 - t]);
+            let result = match o {
+                Out::RoundStarted => {
+                    self.close("not finished");
+                    return self.begin(kind_of(game).0);
+                }
+                Out::MatchWon { team } => {
+                    let (a, b) = score(usize::from(*team == 1));
+                    format!("Freq {team} won {a} - {b}")
+                }
+                Out::MatchDrawn => format!("Draw {} - {}", score(0).0, score(0).1),
+                // (Crowns switched on beside it.)
+                _ => String::new(),
+            };
+            if !result.is_empty() {
+                self.close(&result);
+                self.ended = true;
+                return;
+            }
+        }
+        if let Some(w) = game.mode.wasp() {
+            // A match is one game, rounds and all.
+            let name = |t: u16| modes::wasp::game::TEAMS[usize::from(t == 1)];
+            match o {
+                Out::RoundStarted => {
+                    self.begin(kind_of(game).0);
+                    return;
+                }
+                Out::RoundWon { team } => {
+                    let last = w.stats.last_round.as_ref();
+                    let how = last
+                        .and_then(|t| t.rounds.last())
+                        .map_or_else(|| format!("{} won the round", name(*team)), |r| r.text());
+                    self.tell(What::Told(how));
+                    self.won(game, *team, Number::RoundsWon, Number::RoundsLost);
+                    return;
+                }
+                Out::MatchWon { team } => {
+                    self.won(game, *team, Number::MatchesWon, Number::MatchesLost);
+                    let t = usize::from(*team == 1);
+                    let (a, b) = (w.score()[t], w.score()[1 - t]);
+                    self.close(&format!("{} won {a} - {b}", name(*team)));
+                    self.ended = true;
+                    return;
+                }
+                // (Crowns switched on beside it: as anywhere.)
+                _ => {}
+            }
+        }
         match (o, &duel) {
             (Out::RoundStarted, _) => {
                 // A turf round begins anew; a Base Duel goes on.
@@ -694,10 +757,9 @@ impl Recorder {
         self.tick = self.tick.wrapping_add(1);
         for p in &game.world.players {
             let i = p.id;
-            let has = self.get(i).map(|w| w.bot);
-            if !p.left && p.remote.is_none() && has.is_none() {
-                let w = self.new_who(&game.player_name(i), true);
-                self.put(i, Some(w));
+            let new = self.get(i).is_none();
+            if !p.left && p.remote.is_none() && new {
+                self.new_bot(game, i);
             }
         }
         for o in outs.iter().filter(|o| **o == Out::RoundStarted) {
@@ -705,6 +767,17 @@ impl Recorder {
         }
         for e in &game.world.events {
             self.event(game, e);
+        }
+        // (Before a match is closed by its end.)
+        if let Some(v) = game.mode.versus() {
+            for &(id, what, n) in &v.stats.fresh {
+                self.add(id, Number::TvMatchesWon.row(what), n);
+            }
+        }
+        if let Some(w) = game.mode.wasp() {
+            for &(id, what, n) in &w.stats.fresh {
+                self.add(id, wasp_number(what), n.into());
+            }
         }
         for o in outs.iter().filter(|o| **o != Out::RoundStarted) {
             self.mode(game, o);
@@ -719,6 +792,23 @@ impl Recorder {
             w.reign = if w.crown { w.reign + 1 } else { 0 };
         }
         self.points(game);
+        // Another bot may have come in the place of one in this very tick (what
+        // happened in it was still the old one's doing). It has a name and
+        // numbers of its own; and one that is renamed has the new name.
+        for p in &game.world.players {
+            let i = p.id;
+            let Some(came) = self.get(i).filter(|w| w.bot).map(|w| w.came) else {
+                continue;
+            };
+            if p.left || p.remote.is_some() {
+                continue;
+            }
+            if came != p.stay {
+                self.new_bot(game, i);
+            } else if let Some(Some(w)) = self.who.get_mut(i as usize) {
+                w.name = game.player_name(i);
+            }
+        }
         // (Only now: a bot that was killed and taken out was still a bot.)
         for p in game.world.players.iter().filter(|p| p.left) {
             if self.get(p.id).is_some_and(|w| w.bot) {
@@ -765,6 +855,25 @@ impl Recorder {
     }
 }
 
+/// A mode's own number under its name in the book.
+pub fn wasp_number(s: modes::wasp::stats::Stat) -> Number {
+    Number::KwMatchesWon.row(s as usize)
+}
+
 fn kills_of(e: &Entrant) -> u64 {
     e.stats.get(Number::KillsPeople) + e.stats.get(Number::KillsBots)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_book_knows_every_number_of_the_modes() {
+        for &s in modes::wasp::stats::Stat::ALL {
+            assert_eq!(super::wasp_number(s).name(), s.name());
+        }
+        for (i, n) in modes::versus_stats::NUMBERS.iter().enumerate() {
+            let name = super::Number::TvMatchesWon.row(i).name();
+            assert_eq!(name, format!("tv-{}", n.replace(' ', "-")));
+        }
+    }
 }

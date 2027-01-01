@@ -33,12 +33,14 @@ const MOST: usize = 48 << 10;
 
 fn numbers(s: &Stats) -> String {
     let mut out = Stats::default();
-    for n in TABLE {
+    // (A mode's own numbers, if it was one of those.)
+    let all: Vec<Number> = TABLE.into_iter().chain(Number::of_modes()).collect();
+    for n in &all {
         // (So that they can't get too long.)
-        out.add(n, s.get(n).min(9_999_999_999));
+        out.add(*n, s.get(*n).min(9_999_999_999));
     }
     // (Absurdly high ones: without the last of the table.)
-    for n in TABLE.iter().rev() {
+    for n in all.iter().rev() {
         if out.write().len() <= MOST_HIS {
             break;
         }
@@ -187,6 +189,16 @@ mod tests {
         }
         m.head.kind = "Visit".into();
         assert!(game_of(&m, &m.head, chain, "Night", |_| true).is_none());
+        // So does a record with a billion of everything.
+        let mut all = Stats::default();
+        for i in 0..1000 {
+            let n = Number::KillsPeople.row(i);
+            if all.get(n) == 0 {
+                all.add(n, 1_000_000_000);
+            }
+        }
+        let long = all.write().len();
+        assert!(long <= MOST_NUMBERS, "{long}");
         // Everybody and everything at its longest still fits.
         let mut all = Stats::default();
         TABLE.iter().for_each(|n| all.add(*n, u64::MAX));

@@ -2,6 +2,7 @@
 //! columns are those of Gigamon's team versus as far as they fit here;
 //! how a kill alone, an assist and a forced repel are told is ours.
 
+use crate::wire::{Reader, Writer};
 use sim::weapon::{Class, WeaponKind};
 use sim::world::{Event, World};
 
@@ -9,6 +10,35 @@ use sim::world::{Event, World};
 const HELPED: u32 = 500;
 /// And for who made somebody use a repel.
 const FORCED: u32 = 150;
+
+/// The numbers of a line in this order ([`Line::numbers`]); the zone's record
+/// book keeps them under these names ("tv-...", times in ticks).
+pub const NUMBERS: [&str; 23] = [
+    "matches won",
+    "matches lost",
+    "matches drawn",
+    "matches decided",
+    "kills",
+    "lives lost",
+    "team kills",
+    "kills alone",
+    "assists",
+    "repels forced",
+    "repels lost",
+    "rockets lost",
+    "damage given",
+    "damage taken",
+    "knocked out",
+    "alive at the end",
+    "times left",
+    "seats taken over",
+    "seat time",
+    "rated kills",
+    "rated deaths",
+    "rating won",
+    "rating lost",
+];
+pub const COUNT: usize = NUMBERS.len();
 
 /// One pilot's numbers in a match (or his team's).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,9 +66,51 @@ pub struct Line {
     pub ticks: u32,
     /// He has the seat no longer.
     pub gone: bool,
+    /// How the match ended for him: won, lost, drawn; and whether his was the
+    /// last kill of a match won.
+    pub result: [bool; 3],
+    pub decided: bool,
+    /// He lost his last life; or had some left at the end.
+    pub out: bool,
+    pub alive: bool,
+    /// He took over a seat in a match that was on.
+    pub subbed: bool,
+    /// Kills between people: his, and of him; what they won and cost him
+    /// ([`crate::rating`]).
+    pub rated: [u32; 2],
+    pub rating: [u32; 2],
 }
 
 impl Line {
+    /// In the order of [`NUMBERS`].
+    pub fn numbers(&self) -> [u64; COUNT] {
+        [
+            self.result[0].into(),
+            self.result[1].into(),
+            self.result[2].into(),
+            self.decided.into(),
+            self.kills.into(),
+            self.deaths.into(),
+            self.team_kills.into(),
+            self.alone.into(),
+            self.assists.into(),
+            self.forced.into(),
+            self.repels_lost.into(),
+            self.rockets_lost.into(),
+            self.given,
+            self.taken,
+            self.out.into(),
+            self.alive.into(),
+            self.outs.into(),
+            self.subbed.into(),
+            self.ticks.into(),
+            self.rated[0].into(),
+            self.rated[1].into(),
+            self.rating[0].into(),
+            self.rating[1].into(),
+        ]
+    }
+
     /// Of 100 bullets (0) or bombs (1), how many hit.
     pub fn accuracy(&self, which: usize) -> u32 {
         (self.hits[which] * 100)
@@ -86,11 +158,112 @@ impl Table {
                 t.hits[i] += l.hits[i];
             }
             t.outs += l.outs;
+            for i in 0..2 {
+                t.rated[i] += l.rated[i];
+                t.rating[i] += l.rating[i];
+            }
             t.ticks += l.ticks;
         }
         t
     }
+
+    /// For the wire, and back.
+    pub fn told(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u32(self.ticks);
+        w.u32(self.score[0]);
+        w.u32(self.score[1]);
+        w.u8(self.winner.map_or(2, |t| t as u8));
+        w.u16(self.lines.len().min(MOST_LINES) as u16);
+        for l in self.lines.iter().take(MOST_LINES) {
+            w.u16(l.id);
+            w.text(&l.name);
+            w.u8(l.team as u8);
+            let flags = [
+                l.gone,
+                l.result[0],
+                l.result[1],
+                l.result[2],
+                l.decided,
+                l.out,
+                l.alive,
+                l.subbed,
+            ];
+            w.bits(&flags);
+            for n in [
+                l.kills,
+                l.deaths,
+                l.team_kills,
+                l.alone,
+                l.assists,
+                l.forced,
+                l.repels_lost,
+                l.rockets_lost,
+                l.given.min(u32::MAX.into()) as u32,
+                l.taken.min(u32::MAX.into()) as u32,
+                l.shots[0],
+                l.shots[1],
+                l.hits[0],
+                l.hits[1],
+                l.outs,
+                l.ticks,
+                l.rated[0],
+                l.rated[1],
+                l.rating[0],
+                l.rating[1],
+            ] {
+                w.u32(n);
+            }
+        }
+        w.0
+    }
+
+    /// `here`: a player of the host's, on this computer.
+    pub fn hear(b: &[u8], here: &dyn Fn(u16) -> Option<u16>) -> Option<Table> {
+        let mut r = Reader { left: b, ids: here };
+        let mut t = Table {
+            ticks: r.u32()?,
+            score: [r.u32()?, r.u32()?],
+            winner: Some(r.u8()?).filter(|t| *t < 2).map(u16::from),
+            ..Default::default()
+        };
+        for _ in 0..usize::from(r.u16()?).min(MOST_LINES) {
+            let mut l = Line {
+                id: r.id()?.unwrap_or(u16::MAX),
+                name: r.text()?,
+                team: r.team()?,
+                ..Default::default()
+            };
+            let f = r.bits(8)?;
+            l.gone = f[0];
+            l.result = [f[1], f[2], f[3]];
+            (l.decided, l.out, l.alive, l.subbed) = (f[4], f[5], f[6], f[7]);
+            for n in [
+                &mut l.kills,
+                &mut l.deaths,
+                &mut l.team_kills,
+                &mut l.alone,
+                &mut l.assists,
+                &mut l.forced,
+                &mut l.repels_lost,
+                &mut l.rockets_lost,
+            ] {
+                *n = r.u32()?;
+            }
+            (l.given, l.taken) = (r.u32()?.into(), r.u32()?.into());
+            l.shots = [r.u32()?, r.u32()?];
+            l.hits = [r.u32()?, r.u32()?];
+            (l.outs, l.ticks) = (r.u32()?, r.u32()?);
+            l.rated = [r.u32()?, r.u32()?];
+            l.rating = [r.u32()?, r.u32()?];
+            t.lines.push(l);
+        }
+        r.left.is_empty().then_some(t)
+    }
 }
+
+/// Lines told of one table.
+const MOST_LINES: usize = 300;
 
 /// The match being played and the last one.
 #[derive(Clone, Debug, Default)]
@@ -99,15 +272,69 @@ pub struct Recorder {
     pub last_match: Option<Table>,
     /// (hurt, by, tick) of late.
     hurt: Vec<(u16, u16, u32)>,
+    /// Each line's numbers as the record book has them.
+    told: Vec<[u64; COUNT]>,
+    /// (Player, place in [`NUMBERS`], how much) gained since the last tick.
+    pub fresh: Vec<(u16, usize, u64)>,
 }
 
 impl Recorder {
     pub fn begin(&mut self) {
         self.this_match = Some(Table::default());
         self.hurt.clear();
+        self.told.clear();
     }
 
-    pub fn end(&mut self, winner: Option<u16>) {
+    /// What was gained since this was asked last, for the record book.
+    pub fn settle(&mut self) {
+        let Some(t) = &self.this_match else {
+            return;
+        };
+        self.told.resize(t.lines.len(), [0; COUNT]);
+        for (l, had) in t.lines.iter().zip(&mut self.told) {
+            let now = l.numbers();
+            for i in 0..COUNT {
+                if now[i] > had[i] {
+                    self.fresh.push((l.id, i, now[i] - had[i]));
+                }
+            }
+            *had = now;
+        }
+    }
+
+    /// Player `id` had his last life.
+    pub fn knocked_out(&mut self, id: u16) {
+        self.each(id, |l| l.out = true);
+    }
+
+    /// A person killed a person, for so many points of rating.
+    pub fn rated(&mut self, by: u16, dead: u16, points: u32) {
+        for (id, i) in [(by, 0), (dead, 1)] {
+            self.each(id, |l| {
+                l.rated[i] += 1;
+                l.rating[i] += points;
+            });
+        }
+    }
+
+    pub fn took_over(&mut self, id: u16) {
+        self.each(id, |l| l.subbed = true);
+    }
+
+    /// `last`: whose kill decided it; `alive`: who has lives left.
+    pub fn end(&mut self, winner: Option<u16>, last: Option<u16>, alive: &[u16]) {
+        for l in self.this_match.iter_mut().flat_map(|t| &mut t.lines) {
+            if l.gone {
+                continue;
+            }
+            l.result = match winner {
+                Some(w) => [w == l.team, w != l.team, false],
+                None => [false, false, true],
+            };
+            l.decided = winner == Some(l.team) && last == Some(l.id);
+            l.alive = alive.contains(&l.id);
+        }
+        self.settle();
         if let Some(mut t) = self.this_match.take() {
             t.winner = winner;
             self.last_match = Some(t);
@@ -348,11 +575,64 @@ mod tests {
         r.stands(0, false);
         r.sits(0, "Ann", 0);
         feed(&mut w, &mut r, vec![], 1);
-        r.end(Some(1));
+        r.end(Some(1), None, &[]);
         assert!(r.this_match.is_none());
         let t = r.last_match.unwrap();
         assert_eq!((t.lines.len(), t.winner, t.ticks), (5, Some(1), 3));
         assert_eq!((t.lines[0].ticks, t.lines[0].outs), (1, 1));
         assert_eq!(t.team_total(0).ticks, 1 + 1 + 3);
+    }
+
+    #[test]
+    fn numbers_survive_the_wire() {
+        let mut l = Line {
+            name: "Ann".into(),
+            team: 1,
+            kills: 3,
+            given: 70_000,
+            taken: 9,
+            shots: [5, 6],
+            hits: [1, 2],
+            outs: 2,
+            rated: [2, 1],
+            rating: [15, 7],
+            ticks: 900,
+            decided: true,
+            alive: true,
+            result: [true, false, false],
+            ..Default::default()
+        };
+        let mut t = Table {
+            ticks: 900,
+            score: [1, 3],
+            winner: Some(1),
+            lines: vec![l.clone()],
+        };
+        l.gone = true;
+        t.lines.push(l);
+        let b = t.told();
+        assert_eq!(Table::hear(&b, &Some), Some(t));
+        for n in 0..b.len() {
+            assert_eq!(Table::hear(&b[..n], &Some), None);
+        }
+    }
+
+    #[test]
+    fn the_record_book_hears_of_everything_once() {
+        let mut r = Recorder::default();
+        r.begin();
+        r.sits(3, "Ann", 0);
+        r.each(3, |l| l.kills = 2);
+        r.settle();
+        r.each(3, |l| l.kills = 3);
+        r.end(Some(0), Some(3), &[3]);
+        let sum = |n: &str| {
+            let i = NUMBERS.iter().position(|x| *x == n).unwrap();
+            let all = r.fresh.iter().filter(|f| (f.0, f.1) == (3, i));
+            all.map(|f| f.2).sum::<u64>()
+        };
+        assert_eq!((sum("kills"), sum("matches won")), (3, 1));
+        assert_eq!((sum("matches decided"), sum("alive at the end")), (1, 1));
+        assert_eq!(sum("matches lost") + sum("knocked out"), 0);
     }
 }

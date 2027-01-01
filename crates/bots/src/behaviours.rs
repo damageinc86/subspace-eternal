@@ -30,6 +30,8 @@ pub enum Behaviour {
     /// Base Duel team rusher.
     BaseDuelRusher,
     WarzoneFlagging,
+    /// Killer Wasp: whatever role he has (owner, 2026-12-30).
+    KillerWasp,
     /// A Pub fighter for Team versus (owner, 2026-12-30).
     VersusFighter,
     /// A Pub fighter who knows about crowns (owner, 2026-12-30).
@@ -39,7 +41,7 @@ pub enum Behaviour {
 }
 
 impl Behaviour {
-    pub const ALL: [Behaviour; 15] = [
+    pub const ALL: [Behaviour; 16] = [
         Behaviour::PubFighter,
         Behaviour::Duelist,
         Behaviour::Turret,
@@ -52,6 +54,7 @@ impl Behaviour {
         Behaviour::BaseDuelAnchor,
         Behaviour::BaseDuelRusher,
         Behaviour::WarzoneFlagging,
+        Behaviour::KillerWasp,
         Behaviour::VersusFighter,
         Behaviour::KingFighter,
         Behaviour::KingDuelist,
@@ -71,6 +74,7 @@ impl Behaviour {
             Behaviour::BaseDuelAnchor => "Base Duel anchor",
             Behaviour::BaseDuelRusher => "Base Duel rusher",
             Behaviour::WarzoneFlagging => "Warzone Flagging",
+            Behaviour::KillerWasp => "Killer Wasp",
             Behaviour::VersusFighter => "Versus fighter",
             Behaviour::KingFighter => "King fighter",
             Behaviour::KingDuelist => "King duelist",
@@ -93,6 +97,7 @@ impl Behaviour {
             "base duel anchor" | "bd anchor" | "bdanchor" => Some(Behaviour::BaseDuelAnchor),
             "base duel rusher" | "bd rusher" | "bdrusher" => Some(Behaviour::BaseDuelRusher),
             "warzone flagging" | "warzone" => Some(Behaviour::WarzoneFlagging),
+            "killer wasp" | "killerwasp" | "wasp" => Some(Behaviour::KillerWasp),
             "versus fighter" | "versus" => Some(Behaviour::VersusFighter),
             "king fighter" | "kingfighter" | "king" => Some(Behaviour::KingFighter),
             "king duelist" | "kingduelist" => Some(Behaviour::KingDuelist),
@@ -133,6 +138,9 @@ impl Behaviour {
             }
             Behaviour::WarzoneFlagging => {
                 "Warzone Flagging: collects, deposits and defends flags with its team."
+            }
+            Behaviour::KillerWasp => {
+                "Killer Wasp: queen, hauler, pusher or fighter, as its team needs it. Only in the Killer Wasp mode."
             }
             Behaviour::VersusFighter => {
                 "Versus fighter: for Team versus: stays with its team, helps against the weakest enemy, falls back when hurt, spends its items to live."
@@ -222,7 +230,9 @@ impl Behaviour {
     /// runs zero's trees).
     pub fn tree(self) -> Node {
         match self {
-            Behaviour::PubFighter | Behaviour::WarzoneFlagging => pub_fighter(),
+            Behaviour::PubFighter | Behaviour::WarzoneFlagging | Behaviour::KillerWasp => {
+                pub_fighter()
+            }
             Behaviour::Duelist => duelist(),
             Behaviour::KingFighter => king_fighter(),
             Behaviour::KingDuelist => king_duelist(),

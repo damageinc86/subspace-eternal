@@ -6,7 +6,8 @@
 use super::files;
 use crate::game::Game;
 use crate::library::Library;
-use crate::zonecrate::{self, ZoneCrate};
+use crate::zonecrate::{self, ArenaSource, ZoneArena, ZoneCrate};
+use modes::versus_hall::Hall;
 use server::SharedFile;
 use sim::settings::ShipKind;
 
@@ -17,6 +18,9 @@ pub struct Zone {
     pub files: Vec<SharedFile>,
     c: ZoneCrate,
     lib: Library,
+    /// Team versus arenas with copies: what they share, and which copy each
+    /// arena is. (By arena.)
+    halls: Vec<Option<(Hall, usize)>>,
 }
 
 impl Zone {
@@ -27,12 +31,83 @@ impl Zone {
             .get(key)
             .ok_or("This beacon runs a zone your game doesn't have.")?;
         let c = zonecrate::parse(text)?;
-        Ok(Zone {
-            key: key.to_owned(),
-            files: Vec::new(),
+        Ok(Zone::with_copies(key.to_owned(), Vec::new(), c, lib))
+    }
+
+    /// Team versus arenas get as many copies as matches may be played at
+    /// once; they come after all others, whose places stay as they were.
+    fn with_copies(key: String, files: Vec<SharedFile>, mut c: ZoneCrate, lib: Library) -> Zone {
+        let of = |c: &ZoneCrate| match modes::parse(lib.modes.get(&c.mode)?).ok()?.kind {
+            modes::ModeKind::TeamVersus(r) => Some(r.matches),
+            _ => None,
+        };
+        let matches = |a: &ZoneArena| match &a.source {
+            ArenaSource::Builtin(k) => of(&zonecrate::parse(lib.crates.get(k)?).ok()?),
+            ArenaSource::Pack(b) => {
+                let p = crate::arena_builder::pack::read_bytes(b).ok()?;
+                match modes::parse(&p.mode).ok()?.kind {
+                    modes::ModeKind::TeamVersus(r) => Some(r.matches),
+                    _ => None,
+                }
+            }
+        };
+        if files.is_empty() && c.arenas.is_empty() && of(&c).is_some_and(|n| n > 1) {
+            // (A built-in zone of one arena.)
+            c.arenas.push(ZoneArena {
+                name: zonecrate::arena_name(&c.name),
+                source: ArenaSource::Builtin(key.clone()),
+                copy_of: None,
+            });
+        }
+        let own = c.arenas.len();
+        let mut halls = vec![None; own];
+        for i in 0..own {
+            let n = matches(&c.arenas[i]).unwrap_or(1) as usize;
+            if n < 2 {
+                continue;
+            }
+            let base = c.arenas[i].clone();
+            let mut all = vec![(i, base.name.clone())];
+            for k in 2..=n {
+                let taken = |n: &str| c.arenas.iter().any(|a| a.name.eq_ignore_ascii_case(n));
+                // ("versus2", not "teamversustestzone2".)
+                let short = match &base.source {
+                    ArenaSource::Builtin(k) => k,
+                    _ => &base.name,
+                };
+                let mut name = format!("{short}{k}");
+                while taken(&name) {
+                    name.push('b');
+                }
+                all.push((c.arenas.len(), name.clone()));
+                c.arenas.push(ZoneArena {
+                    name,
+                    source: base.source.clone(),
+                    copy_of: Some(i),
+                });
+            }
+            let hall = Hall::new(&all);
+            halls.resize(c.arenas.len(), None);
+            for (which, (at, _)) in all.iter().enumerate() {
+                halls[*at] = Some((hall.clone(), which));
+            }
+        }
+        Zone {
+            key,
+            files,
             c,
             lib,
-        })
+            halls,
+        }
+    }
+
+    /// For each arena the one it is a copy of, or itself.
+    pub fn copies(&self) -> Vec<usize> {
+        let of = |(i, a): (usize, &ZoneArena)| a.copy_of.unwrap_or(i);
+        match self.c.arenas.len() {
+            0 => vec![0],
+            _ => self.c.arenas.iter().enumerate().map(of).collect(),
+        }
     }
 
     /// From files that passed [`files::check_list`].
@@ -58,7 +133,7 @@ impl Zone {
         if c.arenas.is_empty() && c.map.is_empty() {
             return Err("It has no main arena. Edit its crate to add one.".into());
         }
-        Ok(Zone { key, files, c, lib })
+        Ok(Zone::with_copies(key, files, c, lib))
     }
 
     pub fn name(&self) -> &str {
@@ -96,10 +171,13 @@ impl Zone {
 
     /// The arenas' numbers (empty: none) and names.
     pub fn numbered_arenas(&self) -> Vec<(String, String)> {
-        let number = |i: usize| match self.c.arenas.get(i).map(|a| &a.source) {
-            Some(zonecrate::ArenaSource::Pack(b)) => {
-                crate::arena_builder::pack::read_bytes(b).map_or(String::new(), |p| p.number)
-            }
+        let number = |i: usize| match self.c.arenas.get(i) {
+            // (A copy is known by its name.)
+            Some(ZoneArena {
+                source: ArenaSource::Pack(b),
+                copy_of: None,
+                ..
+            }) => crate::arena_builder::pack::read_bytes(b).map_or(String::new(), |p| p.number),
             _ => String::new(),
         };
         (self.arenas().into_iter().enumerate())
@@ -151,6 +229,9 @@ impl Zone {
             Some(a) => a.name.clone(),
             None => self.key.clone(),
         };
+        if let (Some(v), Some(Some((hall, which)))) = (g.mode.versus_mut(), self.halls.get(i)) {
+            v.share(hall.clone(), *which);
+        }
         g.run_beacon(&name);
         g.bots.prepare(&g.world);
         Ok(g)
@@ -171,7 +252,7 @@ mod freeze {
     #[test]
     #[ignore = "a measurement"]
     fn first_bots() {
-        for key in ["svs", "trench", "king"] {
+        for key in ["svs", "trench", "king", "killer-wasp"] {
             for set in bots::set::builtin_sets() {
                 let g = Zone::built_in(key).unwrap().host(0).unwrap();
                 let mut host = crate::lan::host::Host::new(g, "1");

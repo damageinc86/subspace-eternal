@@ -57,6 +57,11 @@ pub fn folders(base: &Path) -> Vec<MapFolder> {
                 include_bytes!("../../../../assets/maps/trench.lvl").to_vec(),
             ),
             entry(
+                "killer-wasp",
+                "killer-wasp.lvl",
+                include_bytes!("../../../../assets/maps/killer-wasp.lvl").to_vec(),
+            ),
+            entry(
                 "king",
                 "king.lvl",
                 include_bytes!("../../../../assets/maps/king.lvl").to_vec(),
@@ -139,7 +144,7 @@ mod tests {
         let only: Vec<String> = folders(&d).into_iter().map(|f| f.name).collect();
         assert_eq!(only, ["Built-in"]);
         let built: Vec<String> = folders(&d)[0].maps.iter().map(|m| m.name.clone()).collect();
-        assert_eq!(built, ["svs", "trench", "king", "versus"]);
+        assert_eq!(built, ["svs", "trench", "killer-wasp", "king", "versus"]);
         let trench = include_bytes!("../../../../assets/maps/trench.lvl");
         std::fs::create_dir_all(d.join("maps/jav")).unwrap();
         std::fs::create_dir_all(d.join("maps/empty")).unwrap();

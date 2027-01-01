@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn builtin_sets_match_their_modes() {
-        let [svs, trench] = templates().map(|(_, t)| ConfDoc::parse(t));
+        let [svs, trench, ..] = templates().map(|(_, t)| ConfDoc::parse(t));
         assert!(problems(&ModeKind::Carry, &svs).is_empty());
         assert!(problems(&ModeKind::TurfFlags, &trench).is_empty());
         assert!(problems(&ModeKind::Turf(TurfRules::default()), &trench).is_empty());
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn compatible_copy_changes_only_what_fails() {
-        let [svs, trench] = templates().map(|(_, t)| ConfDoc::parse(t));
+        let [svs, trench, ..] = templates().map(|(_, t)| ConfDoc::parse(t));
         let (copy, changes) = make_compatible(&ModeKind::Carry, &trench);
         assert!(problems(&ModeKind::Carry, &copy).is_empty());
         assert_eq!(

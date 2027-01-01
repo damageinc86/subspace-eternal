@@ -250,8 +250,7 @@ start-up prizes), `trig.rs` (exact any-angle trigonometry). In `client`:
   have), `?kill`, `?shutdown`, `?sound`. Developer option
   `SSR_AUTOPILOT=bombs` fires bombs for screenshots.
 - **Not yet:** bounty/kill rewards (server), turrets/attach, flags,
-  powerball, the antiwarp radar-visibility check (any enemy in range
-  counts). (Wormhole gravity, weapons on the radar, death prizes and camera
+  powerball. (Wormhole gravity, weapons on the radar, death prizes and camera
   shake: built 2026-11-28, see "Small items built".)
   Screenshots: `docs/screenshots/m4-*.png`.
 
@@ -527,6 +526,26 @@ re-upload what it needs. Index of what the owner has (zip names as sent):
   `zone.dat` zone list, mervbot. Contains personal profile, key and bot
   files: never commit those.
 - `Images.zip` (6 MB): large ship artwork per ship, logos, backgrounds.
+
+## The style of our own graphics (owner, 2026-12-30)
+
+He saw Killer Wasp's upgrade station and freighter: "absolutely perfect ... exactly the style and theme that I will be looking to incorporate throughout
+subspace eternal, on a broad scale". So new pictures are made like these, in every mode and menu, unless he asks for something else there. It is no order
+to replace the original game's graphics by itself: ask him before an existing picture changes.
+
+The models: `docs/mockups/killer-wasp-upgrade-station.gif`, `docs/mockups/killer-wasp-freighter.gif`; made by `scripts/make_wasp_art.py`, moved by
+`crates/client/src/wasp/station.rs` and `art.rs`. What makes the style:
+
+- **Lit metal, as if pre-rendered in the nineties.** Seen from straight above, with real relief: raised plates with bevelled edges, sunk floors, seams,
+  rivets, ribs, pipes. Light from the top left, bright edges there, short shadows to the lower right, darker corners, a little dirt and grain.
+- **Built from working parts.** Cradles, domes, collars, hatches, warning stripes, containers: one sees what it is for and how it moves.
+- **Quiet colours for the body, neon for what is alive.** Cool grey steel (about 128,136,152), dark plates (74,80,94), nearly black floors (34,38,48);
+  muted rust, ochre, teal and green for cargo. What glows is a separate picture, white, which the game tints: team colour, grey when nobody owns it, red
+  for danger.
+- **Light tells what happens.** At rest it breathes or runs slowly round a rim; in use it streams, pulses, counts down as a ring; at the end a flash, a
+  ring that spreads and sparks. Movements begin and end gently.
+- **Small and sharp.** Made 6 times as large, shrunk to the game's own pixels, never blurred.
+- **Our own designs**, never copies of another game's pictures.
 
 ## Look and menus (owner's mockups, 2026-11-28)
 
@@ -1974,7 +1993,7 @@ they don't need adding one by one later.
   online server and say so (squads, ?password, ?find, ?zone, ?chat,
   ?message, ?login…); 5 are zone-admin (?get ?set ?setlevel ?getsettings
   ?recycle); 5 are this game's test commands (?bot ?explode ?shutdown
-  ?prize ?players). `?kill` now toggles kill messages as in Continuum; the
+  ?prize ?players). `?kill` says where kill messages go, as in Continuum; the
   old test command that blew up your ship is `?explode`. Unknown words
   answer "Unknown command".
 - F2 roster (owner, 2026-12-02, revised the same evening): Continuum's
@@ -2231,13 +2250,27 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
   its new frequency's group a moment later stays chosen.
 - **F7 tells why it didn't attach** with Continuum's messages ("Bounty not
   high enough to attach.", "Not enough energy to attach.", "Cannot attach
-  to a spectator." ...; `AttachRefusal::message`). Antiwarp has no
-  Continuum message: ours, "Cannot attach while antiwarped." (Owner asked
+  to a spectator." ...; `AttachRefusal::message`). Antiwarp: "AntiWarp
+  engaged by: Name", see "Short messages over the game". (Owner asked
   whether SVS lets you attach to any teammate: yes, `TurretLimit=5` on
   every ship, with `AttachBounty=12` and full energy.)
 - **Red respawn countdown** (owner; nullspace `PlayerManager::Render`):
   after our explosion, the seconds until we come back ("%.1f") in the
   font's deep red in the middle of the screen (`Game::respawn_countdown`).
+
+- **Short messages over the game** (owner, 2026-12-31: "YES" to replicating it; `client/src/notes.rs`): kills ("Name(bounty) killed by: Name", with flags "Name(bounty:flags)
+  killed by: Name": Continuum's own two formats, `Continuum40-analysis/strings.txt` 0x4accd0 and 0x4acce8), in yellow if we killed or were killed, else green; why a key did nothing
+  ("Not enough energy to attach.", mines, warp, ship, spectator, frequency), in yellow; what a green was ("Repel! MAX"), in green. No longer in the chat.
+  Seven lines from 20 % of the screen's width and 60 % of its height, five seconds each, a free line first, else the oldest's (nullspace `NotificationSystem`).
+  Not proven from Continuum's own code: the place, the time and that others' kills show.
+- **"AntiWarp engaged by: Name"** (owner, 2026-12-31: yes; Continuum's string 0x4ae584, nullspace `PlayerManager::IsAntiwarped`), yellow, in the same place: when an enemy's
+  antiwarp stops our warp, portal or attaching, once per key press (`Event::AntiwarpEngaged`). The first enemy found is named. The short settling after one's own warp or
+  attaching stops us without a word. It replaces our own "Cannot attach while antiwarped."
+- **How far an antiwarp reaches** (owner, 2026-12-31: "replicate the subspace/continuum behavior"; C nullspace and zero `IsAntiwarped`, `Radar::InRadarView`; the settings' own note:
+  "enemy must also be on radar"): the enemy is within `AntiWarpPixels` in a straight line, and inside the square of map the radar shows round us (213 tiles wide, stopped at the map's
+  edges; `sim::map::on_radar`). Before, near enough on one axis was enough (nullspace-rs). A player's own Radar zoom doesn't count: else zooming in would switch off an enemy's
+  antiwarp. A stealthed enemy stops us too, though he is no dot: the reference asks only where he is.
+- `?kill`, `?enter` and `?leave` go round "in chat area, center, or neither" (Continuum's help). Kills begin in the middle, arrivals and departures in the chat.
 
 ## Spectator lines, basing ship link (owner, 2026-12-03; v0.0.36)
 
@@ -3227,6 +3260,38 @@ Spec: `docs/superpowers/specs/2026-12-28-tileset-angle-collision-design.md`.
 - Network version 12 on `main`, because all games in a beacon must share these rules; 20
   since it met `internet-multiplayer` (2026-12-28). Directories don't care about it.
 
+## Killer Wasp (owner, 2026-12-29; branch `possible-game-mode-killer-wasp`)
+
+Design: `docs/superpowers/specs/2026-12-29-killer-wasp-design.md` (approved 2026-12-29; step 1, playable alone, built 2026-12-30). A top-down take on Killer Queen Black:
+kill the queen three times, fill 12 cargo bays, or bring the freighter over your finish line.
+
+- His decisions: a blocker heats up for 4.6 seconds and explodes, but is saved and becomes the pusher if the pusher is killed; the shield takes 4 hits
+  from the front and goes with a weapon; the queen's Ctrl is a short deadly dash; the sword is a laser blade on a mount on top of the hull;
+  Nightwasp queen, Spider workers, armoured Lancaster warriors; neon orange against neon light blue; `.startkw`.
+- His region names: `freighter track`, `freq0 finish line` (gives freq 0 the win), `freq0_cb_01` to `_12`, the same for freq 1.
+- 5 against 5 (owner, 2026-12-29). `.startkw` opens a window where everybody clicks his role; when all have picked, heavy guitar and a sword clang,
+  the window fades, everybody waits in his hive behind closed doors for the countdown, then the doors open.
+- No tunnels: workers are in the open, everybody can go and fight anywhere (owner).
+- In the code: `crates/sim/src/duty.rs` (a mode takes ships in hand: hold, change in place, protect, dash, mace, sword, shield; nothing of it runs in
+  other modes), `crates/modes/src/wasp/` (map scan, cargo, stations, freighter, match), `crates/client/src/wasp/` (pictures, role window, bar on top,
+  sounds). Map, settings and sounds are made by `scripts/make_wasp_map.py`, `scripts/make_wasp_opl_sounds.py` and `scripts/make_round_start_opl.py`.
+- After his first test (2026-12-30): molasses instead of gravity pits, wide ways into the hive, bays with only a back wall, a pod in the enemy's bay
+  counts for them, laser as a beam to the next wall. All in section 12 of the design.
+- **Any map** (owner, 2026-12-30: "we want to allow all sorts of maps to be created"): every picture of the mode is put where the map's regions are, at their
+  size and shape, never at fixed places or for one map only. Areas (finish lines, cargo fields) are made of pieces for middle, edge and corner, molasses
+  of drifting puffs of gas (owner: cloudy, not slimy);
+  a cargo bay fits its region; freighter and stations have one size, and the scan says where a map has no room for them.
+- The nugget is treated like the original's powerball (owner, 2026-12-30): its size, place under the ship's nose, pace, dim flight and sparks. A station is one
+  rectangle, `station 1 laser & mace`, 8 x 4 tiles lying or 4 x 8 standing (his idea). Section 15 of the design.
+- One dash and a pause as in KQB, but none after a kill; the freighter's hull is never solid, so that a queen can dash through it at whoever is docked
+  (owner, 2026-12-30; section 17).
+- Bots (owner, 2026-12-30): a captain for each team gives out the jobs, a pilot in each ship does his, with a player's keys. Section 20 of the design.
+- **The style of our own sounds** (owner, 2026-12-30: "ohhhhh that one is NICE!"): an AdLib chip as in Raptor or Doom, played by an emulator with our own tunes and
+  instruments. All of Killer Wasp's sounds are made so. As loud as the green's pickup (`scripts/loudness.py`). Sounds he wants at hand for later: `docs/sound-ideas/`. Ask before replacing an original sound.
+- The style notes come to `main` with this branch's own merge, not before (owner, 2026-12-30).
+- LAN and internet, stats, records, arena packs and a zone ready to use: built 2026-12-31 (section 22 of the design). Bots make room for people.
+- Developer option `SSR_SCRIPT=<file>`: types mode commands, places the ship, holds keys and saves pictures at given ticks (`dev_script.rs`).
+
 ## King of the Hill and crowns in any arena (owner, 2026-12-30; branch `legacy-mode-king-of-the-hill`)
 
 Design: `docs/superpowers/specs/2026-12-30-king-of-the-hill-design.md`. Decided by the owner:
@@ -3259,7 +3324,7 @@ How it is built (2026-12-30):
   set's bots are not rationed: `king_bots_timing` in `zones::game` measures both.
 - In a zone of several arenas Zone Admin's switch is a line `crowns.NAME = on` in its `zone.txt`.
 - [call] `?recycle` begins the round anew; `?resetkoth` with fewer than 3 flying leaves the round as it is.
-- Network version 21.
+- Network version 21; 22 since Killer Wasp was put on top of it (2026-12-30); 23 with Team versus over a network and the modes' many numbers (2026-12-31); 24 with several Team versus matches at once (2026-12-31).
 
 ## Team versus (owner, 2026-12-30; branch `kill-game-K4-Team-versus`)
 
@@ -3271,8 +3336,9 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
 - **A match is made of seats** (`modes::versus`). A seat holds the lives, the ship and what is left of its items; pilots
   and bots come and go. The mode only says which seats want a bot. `zones::versus_bots` moves the line-up's bots.
 - Bots have their own set "Team versus" and behaviour "Versus fighter"; the SVS bots are unchanged.
-- Any map works that has a start spot for each team: regions `tv0_1`, `tv0_2`... and `tv1_1`..., or `Team0` and `Team1`
-  under `[Spawn]`. `?next` says what is missing.
+- Any map works (owner, 2026-12-31): a scan finds start spots in opposite corners and sides, each with a radius that fits. Regions `tv0_1` and `tv1_1`, ... in the
+  map come first. The Game mode builder pairs the mode with a map and a settings file as for Base Duel, with all its rules to click on.
+- **Several matches at once from one queue** (owner, 2026-12-31): a zone holds copies of the arena; pilots are brought to theirs. Sections 11 to 13 of the design.
 - **Greens of killed ships** follow `[DPrizeWeight]` where `Prize:UseDeathPrizeWeights` is 1 (as ASSS), and **energy
   beside ships** follows `Misc:SeeEnergy` and `SpecSeeEnergy`. Both are off where a settings file doesn't name them.
 - Gigamon's server is GPLv2 without "or later", which our licence can't take in: read for facts only, nothing copied.
@@ -3283,5 +3349,13 @@ Full design: `docs/superpowers/specs/2026-12-30-team-versus-design.md`.
 - Changing ship and becoming a spectator need full energy in every arena, as in Continuum (owner, 2026-12-30), but not in the
   ship settings editor. Picking the ship you already fly does nothing, as in Continuum. Changing arena does **not** need full
   energy, unlike Continuum: the menu bar does it too, and that is to be seamless (owner, 2026-12-30).
+- **Not in Killer Wasp** (owner, 2026-12-31): there picking and changing roles, and going to watch, need no energy, alone and online.
+  Every other mode and arena keeps the rule (`Game::low_on_energy`). Roles go to the match and not through the Ships menu,
+  so the rule about one's own ship never stands in their way.
+- **Killer Wasp has no ship changes at all** (owner, 2026-12-31), in a match or between matches. Who comes into a match that is on watches; `.join` shows him
+  the places, and he takes a bot's at once (section 23 of the mode's design). Nobody ever waits for a bot.
 - Team versus bots search long ways greedily (`Mover::go_far`); zero's own search gives up on this map.
+- **Over a network** since 2026-12-31, with substitutes, `?return` after leaving, groups, ratings (`modes::rating`) and all its numbers in the records: section 10 of its design.
+- **Modes with many numbers of their own** (Killer Wasp, Team versus) name them once in the mode and once in `server::records::Number`; tests keep both lists the
+  same. A pilot's list of numbers may be 9,000 letters long (2,500 before), so directories must be of this build.
 - The session log has a line `versus: ...` whenever a seat, the score or the course of a match changes.

@@ -3,9 +3,10 @@
 
 use modes::turf::View;
 use net::msg::{self, FlagNews, Position, Round, Said};
+use sim::duty::StrikeKind;
 use sim::flaggame::FlagState;
 use sim::player::{Player, Score};
-use sim::remote::{Items, RemoteState, Shot};
+use sim::remote::{Items, RemoteState, Shot, ToldStrike};
 use sim::settings::ShipKind;
 use sim::weapon::{BombWeapon, BulletWeapon, WeaponKind};
 use sim::world::Event;
@@ -79,6 +80,11 @@ impl Teller {
     /// The next position is an arrival again (another ship, a death).
     pub fn again(&mut self) {
         self.last = None;
+    }
+
+    /// Its position is due now, however new the last one is.
+    pub fn soon(&mut self) {
+        self.last = self.last.map(|t| t.wrapping_sub(1000));
     }
 
     /// The ship's position at `time`, when it is due. An arrival (`flash`)
@@ -306,6 +312,36 @@ pub fn sim_shot(player: u16, s: &msg::Shot) -> Option<Shot> {
     })
 }
 
+/// An attack from this computer, on the server's clock.
+pub fn strike(s: &ToldStrike, tick: u32, now: u32) -> msg::Strike {
+    msg::Strike {
+        time: now.wrapping_sub(tick.wrapping_sub(s.tick)),
+        kind: s.kind as u8,
+        x: small(s.x),
+        y: small(s.y),
+        direction: s.direction,
+        ready_in: s.ready_in.min(u16::MAX.into()) as u16,
+    }
+}
+
+/// The same for player `player` of this world.
+pub fn sim_strike(player: u16, s: &msg::Strike) -> ToldStrike {
+    ToldStrike {
+        player,
+        kind: match s.kind {
+            0 => StrikeKind::Dash,
+            1 => StrikeKind::Mace,
+            2 => StrikeKind::Sword,
+            _ => StrikeKind::Laser,
+        },
+        x: s.x.into(),
+        y: s.y.into(),
+        direction: s.direction,
+        ready_in: s.ready_in.into(),
+        tick: 0,
+    }
+}
+
 pub fn flag(f: &FlagState) -> msg::Flag {
     match *f {
         FlagState::OnMap { x, y, owner } => msg::Flag::OnMap {
@@ -526,8 +562,7 @@ pub fn table(s: msg::Stats) -> modes::stats::Table {
     }
 }
 
-/// `None`: it isn't for everybody, or not told over the network yet (the end
-/// of a Team versus match, which is played alone so far).
+/// `None`: it isn't for everybody.
 pub fn said(o: &modes::Out) -> Option<Said> {
     Some(match o {
         modes::Out::Message { text, sound } => Said::Message {
@@ -559,7 +594,8 @@ pub fn said(o: &modes::Out) -> Option<Said> {
             winners: winners.clone(),
             points: *points,
         },
-        modes::Out::Private { .. } | modes::Out::MatchDrawn => return None,
+        modes::Out::MatchDrawn => Said::MatchDrawn,
+        modes::Out::Private { .. } | modes::Out::Go { .. } => return None,
     })
 }
 
@@ -584,6 +620,7 @@ pub fn mode_out(s: Said) -> Option<modes::Out> {
         },
         Said::Tag { player } => modes::Out::Tag { player },
         Said::MatchWon { team } => modes::Out::MatchWon { team },
+        Said::MatchDrawn => modes::Out::MatchDrawn,
         Said::CrownsGiven { pilots } => modes::Out::CrownsGiven { pilots },
         Said::Crown { player, on, cause } => modes::Out::Crown {
             player,

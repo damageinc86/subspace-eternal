@@ -166,7 +166,7 @@ impl Dialog {
             Dialog::NoPilot { .. } => "Your pilot",
             Dialog::Asked { .. } => "Was that you?",
             Dialog::Name { .. } => "Your player name",
-            Dialog::Address { .. } => "Enter an address",
+            Dialog::Address { .. } => "Enter a zone's address",
             Dialog::Directory { .. } => "Add a directory",
             Dialog::AboutDirectory { trust: false, .. } => "Remove this directory?",
             Dialog::AboutDirectory { trust: true, .. } => "Use the new directory?",
@@ -198,9 +198,9 @@ impl Dialog {
             Dialog::Name { .. } => {
                 "This is the name other players see. You can change it in Local VS.".to_owned()
             }
-            Dialog::Address { .. } => "Type the zone's address: the host of a LAN beacon sees it \
-                                       under Deployment, \"Currently deployed LAN beacons\", the \
-                                       owner of a public zone in Zone Host."
+            Dialog::Address { .. } => "For a zone that isn't in the list. Its owner sees the \
+                                       address in Zone Host; who runs a LAN beacon, under \
+                                       Deployment, \"Currently deployed LAN beacons\"."
                 .to_owned(),
             Dialog::AboutDirectory {
                 address,

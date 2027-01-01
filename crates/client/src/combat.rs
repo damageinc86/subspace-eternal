@@ -259,30 +259,8 @@ impl Effects {
                         "Nobody won the flag game in time: it starts again.",
                     );
                 }
-                Event::Notice { player, text } if player == me => {
-                    chat.add(Kind::Notice, "", &text);
-                }
-                // Why F7 didn't attach (Continuum's messages).
-                Event::AttachRefused { player, reason } if player == me => {
-                    chat.add(Kind::Notice, "", reason.message());
-                }
-                Event::PrizeTaken {
-                    player,
-                    prize,
-                    negative,
-                    at_limit,
-                } if player == me => {
-                    sounds.play(Sfx::Prize);
-                    let text = prize.message(negative);
-                    if !text.is_empty() {
-                        let limit = match (at_limit, negative) {
-                            (true, false) => " MAX",
-                            (true, true) => " MIN",
-                            _ => "",
-                        };
-                        chat.add(Kind::Arena, "", &format!("{text}{limit}"));
-                    }
-                }
+                // (What it was: `crate::notes`.)
+                Event::PrizeTaken { player, .. } if player == me => sounds.play(Sfx::Prize),
                 _ => {}
             }
         }

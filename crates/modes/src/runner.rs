@@ -11,6 +11,7 @@ use sim::world::World;
 pub struct Runner {
     turf: turf::Runner,
     duel: Option<Duel>,
+    wasp: Option<crate::wasp::game::Wasp>,
     versus: Option<Versus>,
     /// Base Duel's stats.
     stats: Option<crate::stats::Recorder>,
@@ -29,6 +30,7 @@ impl Runner {
             turf: turf::Runner::new(mode),
             stats: duel.as_ref().map(|_| crate::stats::Recorder::default()),
             duel,
+            wasp: None,
             versus: match &mode.kind {
                 crate::ModeKind::TeamVersus(r) => Some(Versus::new(r.clone())),
                 _ => None,
@@ -69,6 +71,29 @@ impl Runner {
         }
     }
 
+    /// The same for an arena on `map`, which Killer Wasp reads its regions
+    /// from.
+    pub fn on_map(mode: &crate::Mode, map: &sim::map::TileMap) -> Runner {
+        Runner {
+            wasp: match &mode.kind {
+                crate::ModeKind::KillerWasp(r) => {
+                    Some(crate::wasp::game::Wasp::new(r.clone(), map))
+                }
+                _ => None,
+            },
+            ..Runner::new(mode)
+        }
+    }
+
+    /// The running Killer Wasp game.
+    pub fn wasp(&self) -> Option<&crate::wasp::game::Wasp> {
+        self.wasp.as_ref()
+    }
+
+    pub fn wasp_mut(&mut self) -> Option<&mut crate::wasp::game::Wasp> {
+        self.wasp.as_mut()
+    }
+
     /// Team versus, where it is played.
     pub fn versus(&self) -> Option<&Versus> {
         self.versus.as_ref()
@@ -81,9 +106,10 @@ impl Runner {
     /// Run with this tick's world events (once per world tick, after
     /// `World::step`).
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
-        let mut out = match (&mut self.versus, &mut self.duel) {
-            (Some(v), _) => v.tick(world, name),
-            (_, Some(d)) => {
+        let mut out = match (&mut self.wasp, &mut self.versus, &mut self.duel) {
+            (Some(w), ..) => w.tick(world, name),
+            (_, Some(v), _) => v.tick(world, name),
+            (.., Some(d)) => {
                 let out = d.tick(world, name);
                 if let Some(s) = &mut self.stats {
                     s.tick(world, &out, name);
@@ -107,6 +133,9 @@ impl Runner {
         text: &str,
         name: &dyn Fn(u16) -> String,
     ) -> Option<Vec<Out>> {
+        if let Some(w) = &mut self.wasp {
+            return w.command(world, player, text, name);
+        }
         if let Some(v) = &mut self.versus {
             return v.command(world, player, text, name);
         }
@@ -126,6 +155,9 @@ impl Runner {
 
     /// Base Duel's round clock ("MM:SS") while a round is on.
     pub fn round_clock(&self) -> Option<String> {
+        if let Some(w) = &self.wasp {
+            return w.round_clock();
+        }
         self.duel.as_ref()?.round_clock()
     }
 
@@ -154,10 +186,12 @@ impl Runner {
     }
 
     /// One tick on a computer that only watches; `me`: its player.
-    pub fn watch(&mut self, world: &World, me: u16) {
-        match &mut self.duel {
-            Some(d) => d.watch(),
-            None => self.turf.watch(),
+    pub fn watch(&mut self, world: &mut World, me: u16) {
+        match (&mut self.wasp, &mut self.versus, &mut self.duel) {
+            (Some(w), ..) => w.watch(world),
+            (_, Some(v), _) => v.watch(),
+            (.., Some(d)) => d.watch(),
+            _ => self.turf.watch(),
         }
         if let Some(k) = &mut self.king {
             k.watch(world, me);
@@ -193,8 +227,35 @@ impl Runner {
         }
     }
 
+    /// The same for modes whose tables have their own bytes; none: no table.
+    pub fn show_table(&mut self, which: u8, data: &[u8], here: &dyn Fn(u16) -> Option<u16>) {
+        if let Some(v) = &mut self.versus {
+            let table = crate::versus_stats::Table::hear(data, here);
+            match which {
+                _ if table.is_none() && !data.is_empty() => {}
+                0 => v.stats.last_match = table,
+                1 => v.stats.this_match = table,
+                _ => {}
+            }
+        }
+        if let Some(w) = &mut self.wasp {
+            let table = crate::wasp::stats::Table::hear(data, here);
+            if table.is_none() && !data.is_empty() {
+                return;
+            }
+            match which {
+                0 => w.stats.last_match = table,
+                1 => w.stats.this_match = table,
+                _ => w.stats.last_round = table,
+            }
+        }
+    }
+
     /// One line for `?time` and the screen.
     pub fn status(&self) -> String {
+        if let Some(w) = &self.wasp {
+            return w.status();
+        }
         if let Some(v) = &self.versus {
             return v.status();
         }

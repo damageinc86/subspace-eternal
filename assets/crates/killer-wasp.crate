@@ -1,0 +1,6 @@
+; A zone crate: the pieces this zone is made of (library names).
+name = Killer Wasp
+map = killer-wasp
+ships = killer-wasp
+mode = killer-wasp
+bots = Killer Wasp bots

@@ -51,6 +51,12 @@ pub enum Click {
     BotRole(usize),
     AddBots,
     RemoveBots,
+    /// Team versus: a start spot to look at (pair, side); a rule down or up;
+    /// what it does; the rules of a saved mode.
+    Spot(usize, usize),
+    Rule(usize, bool),
+    RuleHelp(usize),
+    RulesFrom,
 }
 
 /// What the window asks of the screen.
@@ -172,12 +178,57 @@ fn list(
     }
 }
 
-/// The Bots section shows: the Game mode builder flying a scanned Base
-/// Duel map.
+/// What was found on the map for Killer Wasp.
+fn wasp_rows(w: &modes::wasp::scan::Scan) -> Vec<(String, TextColour)> {
+    let mut rows = Vec::new();
+    if let Some(l) = &w.layout {
+        rows.push((
+            "Everything Killer Wasp needs is here:".into(),
+            TextColour::Green,
+        ));
+        let pods: u32 = l.fields.iter().filter_map(|f| f.pods).sum();
+        for text in [
+            format!("  Freighter track: {} tiles long", l.track.tiles.len()),
+            format!(
+                "  Cargo bays: {} orange, {} blue",
+                l.bays[0].len(),
+                l.bays[1].len()
+            ),
+            if pods > 0 {
+                format!("  Cargo fields: {} ({pods} pods asked for)", l.fields.len())
+            } else {
+                format!("  Cargo fields: {}", l.fields.len())
+            },
+        ] {
+            rows.push((text, TextColour::White));
+        }
+        for s in &l.stations {
+            let [(a, _), (b, _)] = &s.sides;
+            rows.push((
+                format!("  Station {}: {} / {}", s.number, a.name(), b.name()),
+                TextColour::White,
+            ));
+        }
+    } else {
+        rows.push((
+            "This map isn't ready for Killer Wasp yet:".into(),
+            TextColour::Red,
+        ));
+    }
+    rows.extend(w.problems.iter().map(|p| (p.clone(), TextColour::Red)));
+    rows.extend(w.warnings.iter().map(|p| (p.clone(), TextColour::Yellow)));
+    rows
+}
+
+/// The Bots section shows: the Game mode builder flying a scanned map that
+/// is ready for its mode.
 fn bots_section(b: &ModeBuilder) -> bool {
     b.workspace == Workspace::GameModeBuilder
-        && b.is_base_duel()
-        && b.scan.as_ref().is_some_and(|s| !s.bases.is_empty())
+        && if b.is_killer_wasp() {
+            b.wasp.is_some() && b.not_ready().is_none()
+        } else {
+            b.is_base_duel() && b.scan.as_ref().is_some_and(|s| !s.bases.is_empty())
+        }
 }
 
 /// The Bots section's lines from `y`; returns where its rows sit.
@@ -188,10 +239,15 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
     out.push(Line(x, *y, "Bots".into(), TextColour::White, None));
     *y += h;
     for team in 0..2u16 {
+        let name = match (b.bots.wasp, team) {
+            (false, _) => format!("Team {team}"),
+            (true, 0) => "Orange".into(),
+            (true, _) => "Blue".into(),
+        };
         let label = if b.bots.owner == Some(team) {
-            format!("Team {team}: You +")
+            format!("{name}: You +")
         } else {
-            format!("Team {team}:")
+            format!("{name}:")
         };
         let mut cx = x + BitmapFont::width(&label) + BitmapFont::W;
         out.push(Line(x, *y, label, TextColour::White, None));
@@ -229,9 +285,14 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
         x + 25.0 * BitmapFont::W,
     );
     out.push(Line(x, *y, "Name".into(), TextColour::White, None));
-    out.push(Line(ship_x, *y, "Ship".into(), TextColour::White, None));
+    // (Killer Wasp gives out ships and roles itself.)
+    let wasp = b.bots.wasp;
+    let team_x = if wasp { ship_x } else { team_x };
     out.push(Line(team_x, *y, "Team".into(), TextColour::White, None));
-    out.push(Line(role_x, *y, "Role".into(), TextColour::White, None));
+    if !wasp {
+        out.push(Line(ship_x, *y, "Ship".into(), TextColour::White, None));
+        out.push(Line(role_x, *y, "Role".into(), TextColour::White, None));
+    }
     *y += h;
     let shown = SHOWN_ROWS;
     let top = *y;
@@ -244,6 +305,17 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
             TextColour::Blue,
             None,
         ));
+        if wasp {
+            out.push(Line(
+                team_x,
+                *y,
+                modes::wasp::game::TEAMS[r.team as usize % 2].into(),
+                TextColour::Yellow,
+                Some(Click::BotTeam(i)),
+            ));
+            *y += h;
+            continue;
+        }
         out.push(Line(
             ship_x,
             *y,
@@ -269,6 +341,16 @@ fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, us
         *y += h;
     }
     *y = top + shown as f32 * h;
+    if wasp {
+        out.push(Line(
+            x,
+            *y,
+            "Add bots, then type .startkw".into(),
+            TextColour::Green,
+            None,
+        ));
+        *y += h;
+    }
     out.push(Line(
         x,
         *y,
@@ -326,6 +408,7 @@ fn layout_at(
         && progress.is_none()
         && !b.preview_declined
         && !b.leaving
+        && !((b.is_killer_wasp() || b.is_team_versus()) && b.not_ready().is_some())
     {
         b.chosen().map(|map| {
             wrap_text(
@@ -478,6 +561,10 @@ fn layout_at(
             &mut y,
             if b.is_base_duel() {
                 "Scanning Base Duel regions..."
+            } else if b.is_killer_wasp() {
+                "Scanning map regions for Killer Wasp..."
+            } else if b.is_team_versus() {
+                "Looking for places where the teams can start..."
             } else {
                 "Scanning game mode..."
             }
@@ -510,7 +597,14 @@ fn layout_at(
             y += 4.0;
         }
         let mut rows: Vec<(String, TextColour)> = Vec::new();
-        if !b.is_base_duel() {
+        if let Some(w) = &b.wasp {
+            rows.extend(wasp_rows(w));
+        } else if b.is_team_versus() {
+            // (While flying they are listed to click on.)
+            if b.choosing || b.not_ready().is_some() {
+                rows.extend(super::versus::rows(b));
+            }
+        } else if !b.is_base_duel() {
             rows.push(("Game mode loaded.".into(), TextColour::White));
         } else if scan.bases.is_empty() {
             rows.push((NO_BASES.into(), TextColour::Red));
@@ -632,10 +726,13 @@ fn layout_at(
             if bots_section(b) {
                 bot_list = bot_lines(b, &mut out, &mut y);
             }
+            if b.is_team_versus() && b.not_ready().is_none() {
+                let end = ui_height - status_height;
+                bot_list = super::versus::lines(b, &mut out, X + PAD, &mut y, end, 38);
+            }
             let mut back_x = X + PAD;
             {
-                let save = if matches!(&b.scan, Some(s) if !b.is_base_duel() || !s.bases.is_empty())
-                {
+                let save = if b.not_ready().is_none() {
                     TextColour::Yellow
                 } else {
                     TextColour::Blue
@@ -1214,6 +1311,9 @@ fn wheel_at(b: &mut ModeBuilder, layout: &Layout, (mx, my): (f32, f32), rows: i3
         && (bx..bx + W).contains(&mx)
         && (btop..btop + bshown as f32 * BitmapFont::H).contains(&my)
     {
+        if b.is_team_versus() {
+            return super::versus::wheel(b, bshown, rows);
+        }
         let max = b.bots.rows.len().saturating_sub(bshown);
         let s = &mut b.bots.scroll;
         *s = (*s).min(max).saturating_add_signed(rows as isize).min(max);
@@ -1335,17 +1435,13 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         }
         Click::ConfirmClearGraphics | Click::CancelClearGraphics => {}
         Click::CloseGraphics => b.close_graphics(),
-        Click::Save => match &b.scan {
-            Some(s) if !b.is_base_duel() || !s.bases.is_empty() => {
-                b.naming = Some(b.default_name())
-            }
-            Some(_) => b.status = Some(NO_BASES.into()),
-            _ => b.status = Some("Scan a map first.".into()),
+        Click::Save => match b.not_ready() {
+            None => b.naming = Some(b.default_name()),
+            Some(why) => b.status = Some(why.into()),
         },
         Click::Exit => {
-            let unsaved_mode = b.workspace == Workspace::GameModeBuilder
-                && matches!(b.scan, Some(ref s) if !b.is_base_duel() || !s.bases.is_empty())
-                && !b.saved;
+            let unsaved_mode =
+                b.workspace == Workspace::GameModeBuilder && b.not_ready().is_none() && !b.saved;
             if unsaved_mode || b.unsaved_graphics() {
                 b.leaving = true;
             } else {
@@ -1404,6 +1500,10 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         }
         Click::AddBots => b.add_bots(),
         Click::RemoveBots => b.remove_bots(),
+        Click::Spot(pair, side) => b.look_at_spot(pair, side),
+        Click::Rule(i, up) => b.step_rule(i, up),
+        Click::RuleHelp(i) => super::versus::help(b, i),
+        Click::RulesFrom => b.next_saved_rules(),
     }
     Outcome::Stay
 }
@@ -1790,6 +1890,36 @@ mod tests {
         assert_ne!(b.bots.rows[0].ship, ship);
         click(&mut b, Click::BotTeam(0));
         assert_eq!(b.bots.rows[0].team, 1);
+    }
+
+    /// Team versus: every rule can be reached with the wheel, and the window
+    /// stays on the screen.
+    #[test]
+    fn team_versus_rules_scroll() {
+        let mut b = builder();
+        b.choose_mode(2);
+        let i = b.folders.iter().position(|f| f.name == "Built-in").unwrap();
+        let m = b.folders[i].maps.iter().position(|m| m.name == "svs");
+        b.choose_map(i, m.unwrap());
+        assert_eq!(b.not_ready(), None, "{:?}", b.versus.starts);
+        b.choosing = false;
+        for height in [430.0, 760.0, 1000.0] {
+            b.versus.scroll = 0;
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..20 {
+                let l = layout(&b, 1000.0, height);
+                assert!(l.bottom <= height, "{} of {height}", l.bottom);
+                for Line(.., c) in &l.lines {
+                    if let Some(Click::Rule(i, true)) = c {
+                        seen.insert(*i);
+                    }
+                }
+                let (x, top, shown) = l.bot_list;
+                assert!(shown >= 4);
+                wheel_at(&mut b, &l, (x + 1.0, top + 1.0), 1);
+            }
+            assert_eq!(seen.len(), modes::versus_rules::KNOBS.len());
+        }
     }
 
     #[test]

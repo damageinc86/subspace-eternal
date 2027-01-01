@@ -24,9 +24,9 @@ const ROW_H: f32 = 14.0;
 const TOP: f32 = 28.0;
 /// Said when a locked column is clicked.
 const LOCKED_NOTE: &str =
-    "These are locked in with this Base Duel mode: it was built with this settings file and map.";
+    "These are locked in with this game mode: it was built with this settings file and map.";
 /// Said for a Base Duel mode saved before modes kept their settings file.
-const RESAVE_NOTE: &str = "This Base Duel mode was saved before modes kept their settings file: overwrite it in the Game mode builder to lock its settings file in.";
+const RESAVE_NOTE: &str = "This mode was saved before modes kept their settings file: overwrite it in the Game mode builder to lock its settings file in.";
 const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
@@ -213,7 +213,12 @@ pub struct Picker {
 pub(crate) fn load_sets(conf: &Path) -> Vec<SetRef> {
     let mut out: Vec<SetRef> = sets::templates()
         .iter()
-        .zip([("SVS", "svs.conf"), ("Trench Wars", "trench.conf")])
+        .zip([
+            ("SVS", "svs.conf"),
+            ("Trench Wars", "trench.conf"),
+            ("Killer Wasp", "killer-wasp.conf"),
+            ("Team versus", "versus.conf"),
+        ])
         .map(|((_, text), (name, file_name))| SetRef {
             name: name.to_owned(),
             folder: BUILT_IN.to_owned(),
@@ -443,7 +448,7 @@ impl Picker {
             .folders
             .get(self.folder)
             .map_or(&[][..], |f| f.maps.as_slice());
-        match self.base_duel() {
+        match self.built_for() {
             Some(r) => all
                 .iter()
                 .filter(|m| r.fits_map(&m.file, &m.bytes))
@@ -452,23 +457,20 @@ impl Picker {
         }
     }
 
-    /// The chosen mode's Base Duel rules, if it is one.
-    fn base_duel(&self) -> Option<&modes::baseduel::BaseDuelRules> {
-        match self.kind()? {
-            modes::ModeKind::BaseDuel(r) => Some(r),
-            _ => None,
-        }
+    /// What the chosen mode was built for (Base Duel, Killer Wasp).
+    fn built_for(&self) -> Option<modes::Built> {
+        self.kind()?.built_for()
     }
 
     /// A Base Duel mode's settings file is locked in: it was recorded with
     /// the mode and is the one chosen (owner, 2026-12-15).
     fn settings_locked(&self) -> bool {
-        self.base_duel().is_some() && self.pinned_set.is_some() && self.set == self.pinned_set
+        self.built_for().is_some() && self.pinned_set.is_some() && self.set == self.pinned_set
     }
 
     /// A Base Duel mode's map (and so its maps folder) is locked in.
     fn map_locked(&self) -> bool {
-        self.base_duel().is_some() && self.map.is_some()
+        self.built_for().is_some() && self.map.is_some()
     }
 
     /// Whether the chosen game mode locks any columns (a Base Duel mode
@@ -482,7 +484,7 @@ impl Picker {
     /// and map.
     fn lock_in(&mut self) {
         self.pinned_set = None;
-        let Some(r) = self.base_duel().cloned() else {
+        let Some(r) = self.built_for() else {
             return;
         };
         if r.settings_file.is_none() {
@@ -542,7 +544,7 @@ impl Picker {
 
     /// For a Base Duel mode whose map isn't in the open folder: where it is.
     fn base_duel_map_note(&self) -> Option<String> {
-        let r = self.base_duel()?;
+        let r = self.built_for()?;
         if !self.maps().is_empty() {
             return None;
         }
@@ -941,7 +943,7 @@ impl Picker {
         d.set = Some(si);
         // A Base Duel pack keeps its own settings file and map (owner,
         // 2026-12-15).
-        d.pinned_set = d.base_duel().is_some().then_some(si);
+        d.pinned_set = d.built_for().is_some().then_some(si);
         d.folder = mfi;
         d.map = d
             .maps()
@@ -2139,7 +2141,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let conf = d.join("conf");
         std::fs::create_dir_all(&conf).unwrap();
-        let [(_, svs), (_, trench)] = sets::templates();
+        let [(_, svs), (_, trench), ..] = sets::templates();
         sets::create(&conf, "pub", svs).unwrap();
         sets::create(&conf, "tw", trench).unwrap();
         std::fs::write(conf.join("tw").join("tw-vie.conf"), svs).unwrap();
@@ -2190,6 +2192,28 @@ mod tests {
     }
 
     #[test]
+    fn killer_wasp_brings_its_map_and_settings_into_a_pack() {
+        let (d, conf, _) = setup("wasp");
+        let map = include_bytes!("../../../../assets/maps/killer-wasp.lvl");
+        let rules = modes::wasp::rules::WaspRules {
+            map: "killer-wasp.lvl".into(),
+            map_size: map.len() as u64,
+            map_check: modes::baseduel::crc32(map),
+            map_folder: Some(BUILT_IN.into()),
+            settings_folder: Some(BUILT_IN.into()),
+            settings_file: Some("killer-wasp.conf".into()),
+            ..Default::default()
+        };
+        let text = modes::wasp::rules::mode_text("Wasps", &rules);
+        crate::mode_editor::files::create(&d, &text, "Wasps").unwrap();
+        let mut p = Picker::new(&d, &conf);
+        choose_mode(&mut p, "Wasps");
+        assert!(p.locked() && p.ready(), "{:?}", p.status);
+        assert_eq!(p.maps()[p.map.unwrap()].file, "killer-wasp.lvl");
+        assert_eq!(p.sets[p.set.unwrap()].file_name, "killer-wasp.conf");
+    }
+
+    #[test]
     fn sets_split_by_the_chosen_mode() {
         let (_, _, mut p) = setup("split");
         choose_mode(&mut p, "Standard VIE flag game");
@@ -2202,10 +2226,20 @@ mod tests {
             .collect();
         assert_eq!(
             inc,
-            [(
-                "Trench Wars".to_owned(),
-                "FlagMode is 2, needs 0 (+2 more)".to_owned()
-            )]
+            [
+                (
+                    "Trench Wars".to_owned(),
+                    "FlagMode is 2, needs 0 (+2 more)".to_owned()
+                ),
+                (
+                    "Killer Wasp".to_owned(),
+                    "MaxFlags is 0, needs 1 or more (+1 more)".to_owned()
+                ),
+                (
+                    "Team versus".to_owned(),
+                    "MaxFlags is 0, needs 1 or more".to_owned()
+                )
+            ]
         );
         open_folder(&mut p, "tw");
         assert_eq!(names(&p, &p.compatible()), ["tw-vie"]);
@@ -2854,7 +2888,7 @@ mod tests {
     #[test]
     fn the_window_grows_with_the_screen() {
         let (_, conf, _) = setup("grow");
-        let [(_, svs), _] = sets::templates();
+        let [(_, svs), ..] = sets::templates();
         for i in 0..40 {
             std::fs::write(conf.join("pub").join(format!("extra{i:02}.conf")), svs).unwrap();
         }
@@ -2888,7 +2922,7 @@ mod tests {
     #[test]
     fn the_mouse_wheel_scrolls_a_long_column() {
         let (_, conf, _) = setup("wheel");
-        let [(_, svs), _] = sets::templates();
+        let [(_, svs), ..] = sets::templates();
         for i in 0..40 {
             std::fs::write(conf.join("pub").join(format!("extra{i:02}.conf")), svs).unwrap();
         }

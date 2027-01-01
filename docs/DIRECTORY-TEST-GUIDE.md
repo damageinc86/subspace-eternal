@@ -38,7 +38,7 @@ There are no pilot accounts yet; players still choose a name themselves. That is
 
 ### Find it in the game
 
-10. In the hangar click **Zones**, then the line **Online Zones   Directories...**. A window opens.
+10. In the hangar click **Zones**, then the line **Online Zones   Add Zone...**. A window opens.
 11. Click **Add a directory...**, type the same address and press Enter. Your zone appears with
     its players, the distance in milliseconds and its description. Click it to join.
     From now on it also stands in the **Zones** list itself, under "Online Zones", with ping and

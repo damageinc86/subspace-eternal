@@ -163,6 +163,16 @@ in `CLAUDE.md`.
 - **C6.** Our rounding was checked against `nullspace-rs`, not a real
   Continuum client. Recordings from one would settle it. (2026-11-28)
 
+**Noticed in the reference folders, saved for later** (owner, 2026-12-31: save them, he wants several sweeps through the reference folders in the future). C7 to C9 are looked up
+already, in C nullspace's `ShipController.cpp` (portal and warp keys); only his answer is missing.
+
+- **C7. After jumping to your portal** the short time in which you can't warp again (`AntiWarpSettleDelay`) begins there too. Ours begins it only after a warp without a
+  portal and after attaching (`World::warp`, `use_energy`). (2026-12-31)
+- **C8. Portal and warp key together**: while the portal key is down, the warp key does nothing, so a key set to both only drops the portal. Ours drops it and jumps to it at
+  once, which uses it up (`World::fire`). (2026-12-31)
+- **C9. Warp and the bomb's reload**: a warp without a portal has to wait, silently, until the ship could bomb again, and a try without full energy starts that wait too. Ours
+  warps at any moment (`World::warp`). (2026-12-31)
+
 ## F. Small fixes found and put off
 
 **Extended graphics editor and packs**
@@ -220,6 +230,10 @@ in `CLAUDE.md`.
 
 *Recheck* = reported before later changes and not confirmed since. Check
 that it still happens before fixing it.
+
+- **F23. Two tests that fail now and then on GitHub's Windows computer** (2026-12-30): `accounts` `accidents_convict_nobody` ("New names have to wait a
+  few minutes") and `headless` `a_directory_begins_on_the_server` (after 60 seconds). One each in two runs of the same build, the third run passed.
+  Both depend on time; make them independent of how busy the computer is.
 
 ## L. Later ideas and planned work
 
@@ -377,13 +391,34 @@ that it still happens before fixing it.
   `docs/DESIGN.md`, "Walls as solid as they look". (Numbered after L43, the last one on
   the `internet-multiplayer` branch.)
 
+- **L54. Killer Wasp, what comes next** (2026-12-30; branch `possible-game-mode-killer-wasp`): steps 2 (bots) and 3 (LAN, internet, stats, records, arena packs, built-in zone) are built; for later: bots that throw pods
+  into bays, catch throws, and do what a teammate types on team chat; step 4, polish. To ask him: is Normal too easy or too hard, is the push of 45 seconds
+  too fast, is the laser too strong on the open map; does he like bots filling up the ready-made zone from the start.
+
 **Team versus** (2026-12-30; numbers left free for other branches before these)
 
 - **L60. The league version and captains picking teams** (idea K5): rosters, `?allowsub`, burned items. Left out by agreement.
 - **L61. Team versus bots and their rockets**: they seldom use them, so most are lost with the ship.
-- **L62. The arena builder doesn't check the start spots** a Team versus map needs; `?next` says what is missing.
+- **L65. The records window lists the copies of a Team versus arena one by one** ("versus", "versus2", ...). `?stats` and ratings count them
+  as one already. Joining them in the window means joining results signed by different arenas; ask him whether he misses it.
+- **L66. A Team versus map's normal start positions** (after a death) may lie outside its walls with a settings file that isn't the map's.
+  The Game mode builder says so and offers "After a death: start spot". Changing the settings file by itself was not asked for.
+- **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled
+
+- **L62, L63, L64. Team versus: start spots, several matches at once, its rules in a window** (owner, 2026-12-31): built the same day.
+  Sections 11 to 13 of its design.
+
+- **L55. Killer Wasp's own numbers in the records and `?stats`**: built 2026-12-31, all 78 (design, section 24).
+
+- **Q47** (2026-12-30): a thrown nugget rolls out like the original's ball, but **only teammates catch it**; an enemy knocks it away, and then nobody
+  has it until it lies still. Built the same day.
+- **Q46** (2026-12-30): **walls stop the laser** in Killer Wasp.
+
+- **L69** (2026-12-31): how far an antiwarp reaches: as in Continuum, a circle, and on our radar. Built; `docs/DESIGN.md`, "How far an antiwarp reaches".
+- **L68** (2026-12-31): "AntiWarp engaged by: NAME" over the game: yes. Built; `docs/DESIGN.md`, "Short messages over the game".
+- **Q45** (2026-12-30): a pod lost in a gravity pit. Settled by itself: he wants no gravity pits in Killer Wasp.
 
 - **Q51. Full energy to change arena** (asked and answered 2026-12-30): **no**: "we use our menu bar as well, and I want that to be
   seamless."

@@ -8,9 +8,12 @@ use crate::ui::{self, BitmapFont, TextColour};
 use crate::world_records;
 use accounts::results::{Played, Told};
 use macroquad::prelude::*;
+use modes::versus_stats;
+use modes::wasp::stats as wasp;
 use net::player::Id;
-use server::records::{Entrant, Head, Mark, Match, Number, Pilot, Record, View, KING};
+use server::records::{Entrant, Head, Mark, Match, Number, Pilot, Record, Stats, View, KING};
 use sim::settings::ShipKind;
+use wasp::Stat;
 
 const COLUMNS: usize = 90;
 /// Lines shown before they scroll.
@@ -43,6 +46,8 @@ pub enum Hit {
     NextArena,
     /// Check the whole record ourselves.
     Check,
+    /// All of a pilot's numbers in a match, or no longer.
+    Open(String),
 }
 
 /// What the window needs from outside.
@@ -97,6 +102,8 @@ pub struct RecordsWindow {
     world_game: Option<Result<Option<Played>, String>>,
     view: Option<View>,
     a_match: Option<Match>,
+    /// Whose numbers in it are shown.
+    unfolded: Option<String>,
     checked: Option<Checked>,
     /// What our game found wrong with this record, now or earlier (seconds
     /// since 1970, in words).
@@ -122,6 +129,7 @@ impl Default for RecordsWindow {
             world_game: None,
             view: None,
             a_match: None,
+            unfolded: None,
             checked: None,
             faults: Vec::new(),
             problem: None,
@@ -173,9 +181,12 @@ pub fn ratio(kills: u64, deaths: u64) -> String {
 fn won_lost(r: &Record<String>) -> (u64, u64) {
     let s = |a, b, c| r.stats.get(a) + r.stats.get(b) + r.stats.get(c);
     (
-        s(Number::MatchesWon, Number::RoundsWon, Number::GamesWon) + r.stats.get(Number::KingWon),
+        s(Number::MatchesWon, Number::RoundsWon, Number::GamesWon)
+            + r.stats.get(Number::KingWon)
+            + r.stats.get(Number::TvMatchesWon),
         s(Number::MatchesLost, Number::RoundsLost, Number::GamesLost)
-            + r.stats.get(Number::KingLost),
+            + r.stats.get(Number::KingLost)
+            + r.stats.get(Number::TvMatchesLost),
     )
 }
 
@@ -290,18 +301,30 @@ fn pilot_lines(p: &Pilot, r: &Record<String>, sure: [(u64, u64); 2]) -> Vec<Line
         n(Number::FlagsClaimed),
         clock(n(Number::FlagTime) / 100)
     )));
+    // (Killer Wasp's are among them, and have their own place below.)
+    let wasp = wasp_line(&r.stats, "", 0);
+    let but = |x, w: u32| n(x).saturating_sub(w.into());
+    let (won, lost) = (wasp.get(Stat::MatchesWon), wasp.get(Stat::MatchesLost));
     for (what, won, lost) in [
-        ("Flag games", Number::GamesWon, Number::GamesLost),
-        ("Turf rounds", Number::RoundsWon, Number::RoundsLost),
-        ("Base Duels", Number::MatchesWon, Number::MatchesLost),
-        ("Base Duel rounds", Number::DuelsWon, Number::DuelsLost),
+        ("Flag games", n(Number::GamesWon), n(Number::GamesLost)),
+        (
+            "Turf rounds",
+            but(Number::RoundsWon, wasp.won()),
+            but(Number::RoundsLost, wasp.lost()),
+        ),
+        (
+            "Base Duels",
+            but(Number::MatchesWon, won),
+            but(Number::MatchesLost, lost),
+        ),
+        (
+            "Base Duel rounds",
+            n(Number::DuelsWon),
+            n(Number::DuelsLost),
+        ),
     ] {
-        if n(won) + n(lost) > 0 {
-            out.push(line(format!(
-                "{what:<18} won {:<6} lost {}",
-                n(won),
-                n(lost)
-            )));
+        if won + lost > 0 {
+            out.push(line(format!("{what:<18} won {won:<6} lost {lost}")));
         }
     }
     let rounds = n(Number::KingRounds) + n(Number::KingWon) + n(Number::CrownsBack);
@@ -336,6 +359,17 @@ fn pilot_lines(p: &Pilot, r: &Record<String>, sure: [(u64, u64); 2]) -> Vec<Line
     if n(Number::Tags) > 0 {
         out.push(line(format!("Warp-in tiles touched {}", n(Number::Tags))));
     }
+    for mode in [WASP, VERSUS] {
+        let all = mode_numbers(mode, &r.stats, None);
+        if !all.is_empty() {
+            out.push(line(String::new()));
+            out.push(heading(&format!("{mode} ====")));
+            if mode == VERSUS {
+                out.push(line(format!("  Rating {}", rating(p))));
+            }
+            out.extend(all);
+        }
+    }
     let mut beaten: Vec<(&String, &u32)> = r.beaten.iter().collect();
     beaten.sort_by_key(|b| std::cmp::Reverse(b.1));
     if !beaten.is_empty() {
@@ -344,6 +378,82 @@ fn pilot_lines(p: &Pilot, r: &Record<String>, sure: [(u64, u64); 2]) -> Vec<Line
         out.extend((beaten.iter().take(10)).map(|(who, k)| line(format!("{who:<24}{k:>6}"))));
     }
     out
+}
+
+/// The modes whose own numbers are kept: their matches' kind.
+const WASP: &str = "Killer Wasp";
+const VERSUS: &str = "Team versus";
+
+/// What the book has of a pilot's Killer Wasp, as the mode itself keeps it.
+fn wasp_line(s: &Stats, name: &str, team: u16) -> wasp::Line {
+    let small = |n: u64| n.min(u32::MAX.into()) as u32;
+    let mut l = wasp::Line::default();
+    (l.name, l.team) = (name.to_owned(), team);
+    l.ticks = small(s.get(Number::Played));
+    for &x in Stat::ALL {
+        l.gain(x, small(s.get(Number::KwMatchesWon.row(x as usize))));
+    }
+    l
+}
+
+/// Every number of that mode he has, two in a line; with `team`, his team's
+/// behind them.
+fn mode_numbers(mode: &str, s: &Stats, team: Option<&Stats>) -> Vec<Line> {
+    const HALF: usize = COLUMNS / 2;
+    type Group = (&'static str, Vec<(&'static str, Number, bool)>);
+    let groups: Vec<Group> = match mode {
+        WASP => (Stat::GROUPS.iter())
+            .map(|(head, all)| {
+                let one = |s: &Stat| {
+                    let number = Number::KwMatchesWon.row(*s as usize);
+                    (s.text(), number, s.unit() == wasp::Unit::Time)
+                };
+                (*head, all.iter().map(one).collect())
+            })
+            .collect(),
+        _ => {
+            let all = versus_stats::NUMBERS.iter().enumerate();
+            let one = |(i, n): (usize, &'static &'static str)| {
+                (*n, Number::TvMatchesWon.row(i), n.ends_with(" time"))
+            };
+            vec![("Numbers", all.map(one).collect())]
+        }
+    };
+    let mut out = Vec::new();
+    for (head, all) in groups {
+        let show = |s: &Stats, x: Number, time: bool| match time {
+            true => clock(s.get(x) / 100),
+            false => s.get(x).to_string(),
+        };
+        let some: Vec<String> = (all.iter())
+            .filter(|(_, x, _)| s.get(*x) + team.map_or(0, |t| t.get(*x)) > 0)
+            .map(|&(text, x, time)| {
+                let team = team.map_or(String::new(), |t| show(t, x, time));
+                format!("  {:<30}{:>6} {team:>6}", cut(text, 30), show(s, x, time))
+            })
+            .collect();
+        if some.is_empty() {
+            continue;
+        }
+        out.push(heading(head));
+        out.extend(some.chunks(2).map(|two| {
+            let last = two.get(1).map_or("", |t| t);
+            line(format!("{:<HALF$}{last}", two[0]).trim_end().to_owned())
+        }));
+    }
+    out
+}
+
+/// His Team versus rating: the highest, if he has one in several arenas.
+fn rating(p: &Pilot) -> i64 {
+    let of = |r: &Record<String>| {
+        let n = |x| r.stats.get(x);
+        let seen = n(Number::TvRatedKills) + n(Number::TvRatedDeaths);
+        let r = modes::rating::Rating::new(n(Number::TvRatingWon), n(Number::TvRatingLost), seen);
+        (seen > 0).then_some(r.points)
+    };
+    let all = p.all.values().filter_map(of).max();
+    all.unwrap_or(modes::rating::START)
 }
 
 /// How sure a match is: in a list, and in words.
@@ -383,7 +493,7 @@ fn match_row(h: &Head) -> String {
 const MATCHES_HEAD: &str =
     "When             Arena            Match       Result                 Length People  Signed";
 
-fn match_lines(m: &Match) -> Vec<Line> {
+fn match_lines(m: &Match, open: Option<&str>) -> Vec<Line> {
     let h = &m.head;
     let mut out = vec![
         line(format!(
@@ -417,7 +527,7 @@ fn match_lines(m: &Match) -> Vec<Line> {
         }
     }
     let all: Vec<&Entrant> = m.entrants.iter().collect();
-    out.extend(table(&h.kind, all));
+    out.extend(table(&h.kind, all, open));
     out.push(line(String::new()));
     if h.kind == KING {
         out.push(line(
@@ -446,7 +556,11 @@ fn crown_kills(e: &Entrant) -> u64 {
 }
 
 /// Everybody's numbers in a match of that kind.
-pub fn table(kind: &str, mut all: Vec<&Entrant>) -> Vec<Line> {
+/// `open`: whose own numbers show below him, in modes that have some.
+pub fn table(kind: &str, mut all: Vec<&Entrant>, open: Option<&str>) -> Vec<Line> {
+    if matches!(kind, WASP | VERSUS) {
+        return mode_table(kind, &all, open);
+    }
     let king = kind == KING;
     let head = |who: String| {
         let last = if king { "Crown King" } else { "Flags Tags" };
@@ -469,6 +583,116 @@ pub fn table(kind: &str, mut all: Vec<&Entrant>) -> Vec<Line> {
             out.push(head(format!("Freq {}", e.team)));
         }
         out.push(entrant_row(e, king));
+    }
+    out
+}
+
+/// The same for a mode that keeps its own numbers.
+fn mode_table(kind: &str, all: &[&Entrant], open: Option<&str>) -> Vec<Line> {
+    let mut out = Vec::new();
+    for team in [0, 1] {
+        let his: Vec<&&Entrant> = all.iter().filter(|e| e.team == team).collect();
+        if his.is_empty() {
+            continue;
+        }
+        let wasp = kind == WASP;
+        let name = match wasp {
+            true => modes::wasp::game::TEAMS[usize::from(team)].to_owned(),
+            false => format!("Freq {team}"),
+        };
+        let head = match wasp {
+            true => format!(
+                "{name:<20} Won Lost Decid|Kill Quee Dead|Pods Upgr Clai|Push Block Shield|  Time"
+            ),
+            false => format!(
+                "{name:<20}  Kills  Died Alone Assist Forced|   Given   Taken|Left|    Time"
+            ),
+        };
+        out.push(line(String::new()));
+        out.push(heading(&head));
+        let row = |e: &Entrant| {
+            let n = |x| e.stats.get(x);
+            let who = match e.bot {
+                true => format!("{} (b)", cut(&e.name, 16)),
+                false => cut(&e.name, 20),
+            };
+            if !wasp {
+                return format!(
+                    "{who:<20}{:>7}{:>6}{:>6}{:>7}{:>7}|{:>8}{:>8}|{:>4}|{:>8}",
+                    n(Number::TvKills),
+                    n(Number::TvDeaths),
+                    n(Number::TvAlone),
+                    n(Number::TvAssists),
+                    n(Number::TvForced),
+                    n(Number::TvGiven),
+                    n(Number::TvTaken),
+                    n(Number::TvLeft),
+                    clock(n(Number::TvSeatTime) / 100),
+                );
+            }
+            let l = wasp_line(&e.stats, "", 0);
+            format!(
+                "{who:<20}{:>4}{:>5}{:>6}|{:>4}{:>5}{:>5}|{:>4}{:>5}{:>5}|{:>4}{:>6}{:>7}|{:>6}",
+                l.won(),
+                l.lost(),
+                l.decided(),
+                l.kills(),
+                l.get(Stat::KilledQueens),
+                l.deaths(),
+                l.pods(),
+                l.upgrades(),
+                l.get(Stat::Claims),
+                clock(u64::from(l.get(Stat::PushTime)) / 100),
+                l.get(Stat::Blocks),
+                l.get(Stat::ShieldStops),
+                clock(u64::from(l.ticks) / 100),
+            )
+        };
+        for e in &his {
+            out.push(Line {
+                colour: match e.bot {
+                    true => TextColour::Blue,
+                    false => TextColour::Green,
+                },
+                hit: Some(Hit::Open(e.name.clone())),
+                ..line(row(e))
+            });
+            if open == Some(&e.name[..]) {
+                out.push(heading(&format!("  {} | his team", e.name)));
+                out.extend(mode_numbers(kind, &e.stats, Some(&team_stats(kind, &his))));
+                out.push(line(String::new()));
+            }
+        }
+    }
+    out.push(line("Click a pilot for everything about him.".into()));
+    out
+}
+
+/// What a team did together.
+fn team_stats(kind: &str, his: &[&&Entrant]) -> Stats {
+    let mut out = Stats::default();
+    if kind == WASP {
+        let t = wasp::Table {
+            lines: (his.iter())
+                .map(|e| wasp_line(&e.stats, &e.name, 0))
+                .collect(),
+            ..Default::default()
+        };
+        let t = t.total(0);
+        for &x in Stat::ALL {
+            out.add(Number::KwMatchesWon.row(x as usize), t.get(x).into());
+        }
+        return out;
+    }
+    for i in 0..versus_stats::COUNT {
+        let x = Number::TvMatchesWon.row(i);
+        let all = his.iter().map(|e| e.stats.get(x));
+        // (Won, lost or drawn is the team's, however many it has.)
+        let n = match i < 3 {
+            true => all.max().unwrap_or(0),
+            false => all.sum(),
+        };
+        out.add(x, n);
     }
     out
 }
@@ -653,7 +877,9 @@ impl RecordsWindow {
         }
         match (&self.page, &self.world, &self.world_game) {
             (Page::World(_), Some(Ok(t)), _) => return world_records::pilot_lines(t, self.season),
-            (Page::WorldGame(_), _, Some(Ok(Some(g)))) => return world_records::game_lines(g),
+            (Page::WorldGame(_), _, Some(Ok(Some(g)))) => {
+                return world_records::game_lines(g, self.unfolded.as_deref())
+            }
             (Page::WorldGame(_), _, Some(Ok(None))) => {
                 return vec![line(
                     "The directory doesn't keep that match any more.".into(),
@@ -734,7 +960,7 @@ impl RecordsWindow {
                 Some(m) => {
                     let mut m = m.clone();
                     m.head.mark = self.mark(&m.head);
-                    match_lines(&m)
+                    match_lines(&m, self.unfolded.as_deref())
                 }
                 None => vec![line("Waiting for the match...".into())],
             },
@@ -795,9 +1021,15 @@ impl RecordsWindow {
     }
 
     pub fn act(&mut self, hit: Hit) -> Option<Ask> {
+        if let Hit::Open(n) = hit {
+            let same = self.unfolded.as_ref() == Some(&n);
+            self.unfolded = (!same).then_some(n);
+            return None;
+        }
         self.scroll = 0;
         self.problem = None;
         match hit {
+            Hit::Open(_) => {}
             Hit::Close => self.open = false,
             Hit::Season(on) => self.season = on,
             Hit::NextArena => {
@@ -822,6 +1054,7 @@ impl RecordsWindow {
             Hit::Go(page) => {
                 let from = std::mem::replace(&mut self.page, page);
                 self.a_match = None;
+                self.unfolded = None;
                 match &self.page {
                     // (Back from one of his matches: it is there still.)
                     Page::World(_) if matches!(from, Page::WorldGame(_)) => return None,
@@ -1159,7 +1392,7 @@ mod tests {
         w.open_here();
         let mut v = view();
         let mut big = record(&[]);
-        for i in 0..200 {
+        for i in 0..230 {
             big.stats.add(Number::KillsPeople.row(i), 1_500);
         }
         let long = "W".repeat(23);
@@ -1203,5 +1436,68 @@ mod tests {
         let b = RecordsWindow::button_rect(1000.0).center();
         assert_eq!(w.click(1000.0, (b.x, b.y)), (true, None));
         assert!(w.open);
+    }
+
+    #[test]
+    fn a_match_of_a_mode_with_its_own_numbers() {
+        let one = |name: &str, team, list: &[(Number, u64)]| Entrant {
+            name: name.into(),
+            team,
+            stats: record(list).stats,
+            ..Default::default()
+        };
+        let m = |kind: &str, entrants| Match {
+            head: Head {
+                number: 2,
+                kind: kind.into(),
+                ..Default::default()
+            },
+            entrants,
+            ..Default::default()
+        };
+        let ann = [
+            (Number::KwWonCargo, 2),
+            (Number::KwKilledQueens, 3),
+            (Number::KwPushTime, 6_500),
+        ];
+        let bob = [(Number::KwWonCargo, 2), (Number::KwKilledQueens, 1)];
+        let mut w = RecordsWindow::default();
+        w.open_here();
+        w.show(Some(view()));
+        w.act(Hit::Go(Page::Match(2)));
+        w.show_match(
+            2,
+            Some(m(WASP, vec![one("Ann", 1, &ann), one("Bob", 1, &bob)])),
+        );
+        let all = texts(&w);
+        assert!(all.iter().any(|t| t.starts_with("Blue ")), "{all:#?}");
+        let row = w.lines().into_iter().find(|l| l.text.starts_with("Ann "));
+        let hit = row.unwrap().hit.unwrap();
+        assert_eq!(hit, Hit::Open("Ann".into()));
+        assert_eq!(w.act(hit.clone()), None);
+        let all = texts(&w).join("\n");
+        // His own, and his team's: two rounds won, not four; four queens.
+        let has = |t: &str| {
+            all.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(t)
+        };
+        assert!(has("rounds won by cargo 2 2"), "{all}");
+        assert!(has("queens killed 3 4") && has("push time 1:05 1:05"));
+        for l in w.lines() {
+            assert!(l.text.len() <= COLUMNS, "{}: {}", l.text.len(), l.text);
+        }
+        w.act(hit);
+        assert!(!texts(&w).join("").contains("rounds won by cargo"));
+        let cy = [(Number::TvKills, 4), (Number::TvSeatTime, 6_000)];
+        w.act(Hit::Go(Page::Match(2)));
+        w.show_match(2, Some(m(VERSUS, vec![one("Cy", 0, &cy)])));
+        w.act(Hit::Open("Cy".into()));
+        let all = texts(&w).join("\n");
+        assert!(all.contains("Freq 0") && all.contains("seat time"), "{all}");
+        for l in w.lines() {
+            assert!(l.text.len() <= COLUMNS, "{}: {}", l.text.len(), l.text);
+        }
     }
 }

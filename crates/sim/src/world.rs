@@ -20,7 +20,7 @@
 
 use crate::flaggame::FlagGame;
 use crate::greens::{Collector, Greens, SeedSource};
-use crate::map::{Brick, TileMap};
+use crate::map::{on_radar, Brick, TileMap};
 use crate::player::Player;
 use crate::prize::{apply_prize, death_prize_id, Prize, PRIZE_COUNT};
 use crate::remote::{Role, Sent, Shot};
@@ -111,6 +111,11 @@ pub enum Event {
         player: u16,
         reason: crate::attach::AttachRefusal,
     },
+    /// `player` couldn't warp, drop a portal or attach: `by`'s antiwarp.
+    AntiwarpEngaged {
+        player: u16,
+        by: u16,
+    },
     /// A message for one player (shown in yellow).
     Notice {
         player: u16,
@@ -164,6 +169,39 @@ pub enum Event {
         x: i16,
         y: i16,
     },
+    /// The fire key of a ship on duty (`crate::duty`) is down; `pressed`: since
+    /// this tick.
+    Trigger {
+        player: u16,
+        pressed: bool,
+    },
+    /// A ship on duty that is held was steered left or right (since this tick).
+    Steer {
+        player: u16,
+        right: bool,
+    },
+    /// `player` attacked.
+    Strikes {
+        player: u16,
+        kind: crate::duty::StrikeKind,
+    },
+    /// A strike of `by` killed `player`.
+    Struck {
+        player: u16,
+        by: u16,
+        kind: crate::duty::StrikeKind,
+    },
+    /// `player`'s shield stopped an attack; it takes `left` more.
+    ShieldHit {
+        player: u16,
+        by: u16,
+        left: u8,
+    },
+    /// Two strikes met nose to nose.
+    Clash {
+        a: u16,
+        b: u16,
+    },
     PrizeTaken {
         player: u16,
         prize: Prize,
@@ -203,6 +241,12 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// Bots who make room for people on a full team (Killer Wasp; empty
+    /// elsewhere).
+    pub yielding: Vec<u16>,
+    /// Ships a game mode has in hand, by player id (empty: none, as in
+    /// nearly every mode).
+    pub duties: Vec<Option<crate::duty::Duty>>,
     /// Who decides what here (LAN play).
     pub role: crate::remote::Role,
     /// What players of this computer did that the others must hear about,
@@ -245,6 +289,8 @@ impl World {
             regions: Vec::new(),
             flags_off: false,
             warp_off: false,
+            yielding: Vec::new(),
+            duties: Vec::new(),
             role: Default::default(),
             sent: Vec::new(),
             stays: 0,
@@ -256,7 +302,8 @@ impl World {
     /// Door changes due this tick; a ship on a door that closes is warped
     /// to a start position (zero `Map::SeedDoors`).
     fn update_doors(&mut self) {
-        if self.role == Role::Member {
+        // (A mode that has the ships in hand has the doors, too.)
+        if self.role == Role::Member || !self.duties.is_empty() {
             return;
         }
         if let Some(closed) = self.doors.tick(&self.arena, self.tick) {
@@ -387,6 +434,7 @@ impl World {
         self.weapons.clear_owner(id);
         self.unlink(id);
         self.clear_regions(id);
+        self.on_duty(id, false);
         let p = &mut self.players[i];
         p.in_game = false;
         p.enter_delay = 0;
@@ -410,6 +458,7 @@ impl World {
         self.weapons.clear_owner(id);
         self.unlink(id);
         self.clear_regions(id);
+        self.duty_over(id);
         self.players[id as usize].change_ship(kind);
     }
 
@@ -426,6 +475,7 @@ impl World {
         self.weapons.clear_owner(id);
         self.unlink(id);
         self.clear_regions(id);
+        self.duty_over(id);
         let p = &mut self.players[i];
         p.frequency = frequency;
         let kind = p.kind;
@@ -528,6 +578,7 @@ impl World {
             self.weapons.clear_owner(id);
             self.unlink(id);
             self.clear_regions(id);
+            self.duty_over(id);
             let spec = self.arena.spectator_frequency;
             let p = &mut self.players[i];
             p.in_game = false;
@@ -553,6 +604,7 @@ impl World {
             self.players
                 .iter()
                 .filter(|p| p.id != id && !p.left && !p.spectating && p.frequency == f)
+                .filter(|p| !self.yielding.contains(&p.id))
                 .count()
         };
         let max = self.arena.flags.max_per_team;
@@ -593,6 +645,7 @@ impl World {
         self.tick = self.tick.wrapping_add(1);
         self.map.tick_bricks();
         self.update_doors();
+        self.duties_begin();
 
         // 1. Timers and movement. A ship whose centre lands on a wormhole's
         // centre goes through: to a start position with 20% of its energy
@@ -616,6 +669,7 @@ impl World {
                 p.ship.y = ty * UNITS_PER_TILE;
                 p.ship.wormhole_cost();
                 p.flash();
+                self.duty_home(i);
                 self.events.push(Event::Warped { player: i as u16 });
             }
         }
@@ -627,6 +681,8 @@ impl World {
 
         // Turrets sit on their carriers.
         self.place_turrets();
+        self.duties_hold();
+        self.duties_strike();
 
         // 2. Weapons, 3. Damage.
         let mut weapons = std::mem::take(&mut self.weapons);
@@ -637,6 +693,8 @@ impl World {
         let count = self.player_count();
         for i in 0..self.players.len() {
             let mut input = inputs.get(i).copied().unwrap_or_default();
+            input = self.duty_input(i, input);
+            let was_out = !self.players[i].in_game;
             if self.players[i].in_game && !self.players[i].is_dead() {
                 if input.detach_turrets {
                     self.drop_turrets(i as u16);
@@ -653,7 +711,11 @@ impl World {
             }
             let carrying = !self.turrets_of(i as u16).is_empty();
             self.players[i].ship.carrying_turrets = carrying;
-            let s = self.settings_of(i);
+            let mut s = self.settings_of(i);
+            if self.duty(i as u16).is_some_and(|d| d.tight) {
+                s.maximum_speed = self.players[i].ship.speed;
+                s.afterburner_energy = 0;
+            }
             let (multi, status) = {
                 let sh = &self.players[i].ship;
                 (sh.multifire, sh.status)
@@ -661,6 +723,9 @@ impl World {
             let controlled =
                 self.players[i].control_tick(input, &s, &self.arena, &self.map, self.tick, count);
             if !controlled {
+                if was_out && self.players[i].in_game {
+                    self.duty_home(i);
+                }
                 continue;
             }
             if self.arena.sniper_1996 {
@@ -741,6 +806,7 @@ impl World {
 
         // Turrets keep riding with their carriers' new velocity.
         self.place_turrets();
+        self.duties_hold();
 
         // 5. Greens: pickups, expiry, spawning.
         let collectors: Vec<Collector> = self
@@ -969,32 +1035,52 @@ impl World {
     }
 
     /// Whether an enemy's antiwarp (or the settling after a warp) stops
-    /// player `i` warping. As the reference, an enemy counts if it is
-    /// within `AntiWarpPixels` on *either* axis.
+    /// player `i` warping: an enemy within `AntiWarpPixels` in a straight
+    /// line who is also in the radar's view (nullspace `IsAntiwarped`).
     pub fn antiwarped(&self, i: usize) -> bool {
-        let me = &self.players[i];
-        if me.ship.fake_antiwarp_ticks > 0 {
+        self.players[i].ship.fake_antiwarp_ticks > 0 || self.antiwarped_by(i).is_some()
+    }
+
+    /// Whether player `i` can't warp, portal or attach now. He tried to: he is
+    /// told who stops him. Of the settling nobody is told (nullspace
+    /// `PlayerManager::IsAntiwarped`).
+    pub(crate) fn stopped_by_antiwarp(&mut self, i: usize) -> bool {
+        if self.players[i].ship.fake_antiwarp_ticks > 0 {
             return true;
         }
+        let by = self.antiwarped_by(i);
+        if let Some(by) = by {
+            let player = i as u16;
+            self.events.push(Event::AntiwarpEngaged { player, by });
+        }
+        by.is_some()
+    }
+
+    /// The first enemy whose antiwarp stops player `i`.
+    fn antiwarped_by(&self, i: usize) -> Option<u16> {
+        let me = &self.players[i];
         // Regions (ASSS `game.c`): a ship in a no-receive-antiwarp region
         // isn't stopped; one in a no-antiwarp region stops nobody.
         let region = |j: usize| self.regions.get(j).cloned().unwrap_or_default();
         if region(i).no_recv_antiwarp {
-            return false;
+            return None;
         }
-        let px = self.arena.weapons.antiwarp_pixels as i64;
-        self.players.iter().any(|p| {
+        let reach = self.arena.weapons.antiwarp_pixels as i64 * UNITS_PER_PIXEL;
+        let stops = |p: &&Player| {
             p.frequency != me.frequency
                 && !region(p.id as usize).no_antiwarp
                 && p.in_game
                 && !p.is_dead()
                 && p.ship.status & flags::ANTIWARP != 0
+                && on_radar(me.ship.x, p.ship.x)
+                && on_radar(me.ship.y, p.ship.y)
                 && {
-                    let dx = (me.ship.x - p.ship.x) / UNITS_PER_PIXEL;
-                    let dy = (me.ship.y - p.ship.y) / UNITS_PER_PIXEL;
-                    dx.abs() < px || dy.abs() < px
+                    let dx = me.ship.x - p.ship.x;
+                    let dy = me.ship.y - p.ship.y;
+                    dx * dx + dy * dy <= reach * reach
                 }
-        })
+        };
+        self.players.iter().find(stops).map(|p| p.id)
     }
 
     /// The firing part of the controls (nullspace-rs `fire_weapons`).
@@ -1109,7 +1195,7 @@ impl World {
             }
         }
 
-        if input.portal && self.players[i].ship.portals > 0 && !self.antiwarped(i) {
+        if input.portal && self.players[i].ship.portals > 0 && !self.stopped_by_antiwarp(i) {
             let sh = &mut self.players[i].ship;
             sh.portal = Some((sh.x, sh.y));
             sh.portals -= 1;
@@ -1125,7 +1211,7 @@ impl World {
 
         if input.warp && self.warp_off {
             self.notice(i, "Warping is off in this game mode.");
-        } else if input.warp && !self.antiwarped(i) {
+        } else if input.warp && !self.stopped_by_antiwarp(i) {
             self.warp(i, &mut cd_bomb, &mut cd_item, &mut cd_bullet);
         }
 
@@ -1330,6 +1416,7 @@ impl World {
         let killer_freq = self.players.get(killer as usize).map(|k| k.frequency);
         let first_death = !self.players[i].is_dead();
         let victim_bounty = self.players[i].ship.bounty;
+        let victim_flags = self.players[i].ship.flags;
         let victim_frequency = self.players[i].frequency;
         // The host decides what becomes of the flags, and the death green.
         let member = self.role == Role::Member;
@@ -1357,9 +1444,11 @@ impl World {
         }
         self.unlink(i as u16);
         self.clear_regions(i as u16);
+        self.duty_over(i as u16);
         let p = &mut self.players[i];
         if first_death {
             p.bounty_at_death = victim_bounty;
+            p.flags_at_death = victim_flags;
         }
         p.kill(&arena);
         let (x, y, moving) = (p.ship.x, p.ship.y, p.ship.vx != 0 || p.ship.vy != 0);
@@ -1370,7 +1459,8 @@ impl World {
             let mut rng = VieRng::new(VieRng::xorshift(tick ^ ((i as u32) << 16) ^ 0x5eed) as i32);
             death_prize_id(&arena, &mut rng)
         };
-        if moving && !member {
+        // (A mode that has the ships in hand has no greens.)
+        if moving && !member && self.duties.is_empty() {
             if arena.sniper_1996 {
                 self.greens
                     .drop_sniper_death_green(x, y, prize, &arena, &self.map);
@@ -1751,10 +1841,18 @@ impl World {
         {
             return;
         }
-        let p = &mut self.players[i];
+        let p = &self.players[i];
         if p.remote.is_some() || !p.in_game || p.is_dead() || p.ship.energy == 0 {
             return;
         }
+        if let Some(d) = self.duty(i as u16) {
+            if d.protected
+                || (e.hit_player == Some(i as u16) && self.shield_stops(i, e.owner, e.x, e.y))
+            {
+                return;
+            }
+        }
+        let p = &mut self.players[i];
         let s = self.ships[p.kind.index()];
         let me = p.id;
         let hit_me = e.hit_player == Some(me);
@@ -2909,6 +3007,94 @@ mod region_effect_tests {
             w.players[1].ship.status |= flags::ANTIWARP;
             assert_eq!(w.antiwarped(0), stopped, "region {region}");
         }
+    }
+
+    /// Warp, portal and attaching say whose antiwarp it is; the settling
+    /// after a warp says nothing, and neither does a warp that works.
+    #[test]
+    fn who_is_stopped_by_antiwarp_is_told_by_whom() {
+        let warp = Input {
+            warp: true,
+            ..Input::NONE
+        };
+        let portal = Input {
+            portal: true,
+            ..Input::NONE
+        };
+        let engaged = Event::AntiwarpEngaged { player: 0, by: 1 };
+        for input in [warp, portal] {
+            let mut w = duel(vec![], (610, 600));
+            w.players[0].ship.portals = 1;
+            w.players[1].ship.status |= flags::ANTIWARP;
+            w.step(&[input]);
+            assert_eq!(w.events.iter().filter(|e| **e == engaged).count(), 1);
+            assert!(!w.events.contains(&Event::Warped { player: 0 }));
+            assert_eq!(w.players[0].ship.portals, 1);
+            w.players[0].ship.fake_antiwarp_ticks = 50;
+            w.step(&[input]);
+            assert!(!w.events.contains(&engaged));
+            let mut w = duel(vec![], (610, 600));
+            w.players[0].ship.portals = 1;
+            w.step(&[input]);
+            assert!(!w.events.contains(&engaged));
+        }
+        // To a teammate.
+        let mut w = duel(vec![], (610, 600));
+        let mate = w.add_player(ShipKind::Warbird, 0);
+        w.step(&[]);
+        w.players[1].ship.status |= flags::ANTIWARP;
+        w.ships[ShipKind::Warbird.index()].weapons.turret_limit = 2;
+        w.players[0].ship.energy = w.players[0].ship.max_energy;
+        w.players[0].ship.bounty = 999;
+        w.step(&[Input {
+            attach: Some(mate),
+            ..Input::NONE
+        }]);
+        assert!(w.events.contains(&engaged), "{:?}", w.events);
+        assert_eq!(w.players[0].attached_to, None);
+    }
+
+    /// A circle around the enemy's ship, within what the radar shows
+    /// (nullspace `IsAntiwarped`, `Radar::InRadarView`).
+    #[test]
+    fn antiwarp_reaches_in_a_circle_and_on_the_radar() {
+        let stopped = |px: i16, me: (i64, i64), enemy: (i64, i64)| {
+            let mut w = duel(vec![], (610, 600));
+            w.arena.weapons.antiwarp_pixels = px;
+            w.players[1].ship.status |= flags::ANTIWARP;
+            for (i, at) in [me, enemy].into_iter().enumerate() {
+                w.players[i].ship.x = at.0 * UNITS_PER_TILE;
+                w.players[i].ship.y = at.1 * UNITS_PER_TILE;
+            }
+            w.antiwarped(0)
+        };
+        // 1600 pixels: 100 tiles, the last one too.
+        let mid = (500, 500);
+        for (enemy, yes) in [
+            ((600, 500), true),
+            ((601, 500), false),
+            ((500, 400), true),
+            ((560, 580), true),
+            ((561, 580), false),
+            // At my height, far away: this one used to stop me.
+            ((900, 500), false),
+            ((500, 20), false),
+        ] {
+            assert_eq!(stopped(1600, mid, enemy), yes, "{enemy:?}");
+        }
+        // The radar shows 213 tiles: 106 to each side, however far it reaches.
+        for (enemy, yes) in [
+            ((606, 500), true),
+            ((607, 500), false),
+            ((394, 394), true),
+            ((500, 393), false),
+        ] {
+            assert_eq!(stopped(3000, mid, enemy), yes, "{enemy:?}");
+        }
+        // At the map's edge it shows more of the one side.
+        assert!(stopped(3000, (10, 500), (190, 500)));
+        assert!(stopped(3000, (1014, 1014), (1014, 830)));
+        assert!(!stopped(3000, (110, 500), (220, 500)));
     }
 
     #[test]

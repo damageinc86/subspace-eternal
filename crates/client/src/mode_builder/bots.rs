@@ -1,7 +1,8 @@
 //! The Game mode builder's Bots section (owner, 2026-12-15): Base Duel
 //! bot teams for the test arena. Each team's first bot is its anchor, the
 //! rest rushers; one anchor a team; a lone bot (no teammate, the owner
-//! included) is a rusher.
+//! included) is a rusher. For Killer Wasp (owner, 2026-12-30) only names and
+//! teams: the match gives out the roles.
 
 use ::bots::behaviours::Behaviour;
 use ::bots::set::{BotSpec, Freq};
@@ -10,6 +11,8 @@ use sim::settings::ShipKind;
 
 /// Most bots a team.
 pub const MAX_PER_TEAM: u8 = 8;
+/// A Killer Wasp team, the owner counted.
+pub const WASP_TEAM: u8 = 5;
 /// Rows of bots shown at once (the wheel scrolls the rest).
 pub const SHOWN_ROWS: usize = 6;
 /// Names given to new bots, in order (a name in use is skipped).
@@ -44,6 +47,8 @@ pub struct BotTeams {
     /// Names for new bots, in order: the Bot set editor's "Base Duel bots"
     /// set (owner, 2026-12-16), then [`NAMES`].
     pub names: Vec<String>,
+    /// Killer Wasp's teams: no ships and roles, five a side with the owner.
+    pub wasp: bool,
 }
 
 impl Default for BotTeams {
@@ -64,18 +69,57 @@ impl BotTeams {
             scroll: 0,
             owner: Some(0),
             names,
+            wasp: false,
         };
         t.set_size(0, 4);
         t.set_size(1, 5);
         t
     }
 
+    /// The usual teams for the mode picked in the builder; the same mode's stay.
+    pub fn for_mode(&mut self, wasp: bool) {
+        if self.wasp == wasp {
+            return;
+        }
+        let set = if wasp {
+            ::bots::set::KILLER_WASP_SET
+        } else {
+            ::bots::set::BASE_DUEL_SET
+        };
+        let owner = self.owner;
+        *self = Self::with_names(Self::names_of(set));
+        if wasp {
+            // Named after their team's colour.
+            self.wasp = true;
+            self.rows.clear();
+            self.owner = owner;
+            for t in 0..2 {
+                self.set_size(t, WASP_TEAM);
+            }
+        } else {
+            self.set_owner(owner.unwrap_or(9));
+        }
+    }
+
+    /// Most bots team `team` may have.
+    fn most(&self, team: u16) -> u8 {
+        if self.wasp {
+            WASP_TEAM - u8::from(self.owner == Some(team))
+        } else {
+            MAX_PER_TEAM
+        }
+    }
+
     /// The names in the library's "Base Duel bots" set (a copy saved by the
     /// Bot set editor wins over the built-in one).
     pub fn library_names() -> Vec<String> {
+        Self::names_of(::bots::set::BASE_DUEL_SET)
+    }
+
+    fn names_of(set: &str) -> Vec<String> {
         let (sets, _) = crate::bot_files::library();
         sets.into_iter()
-            .find(|s| s.name.eq_ignore_ascii_case(::bots::set::BASE_DUEL_SET))
+            .find(|s| s.name.eq_ignore_ascii_case(set))
             .map(|s| s.bots.into_iter().map(|b| b.name).collect())
             .unwrap_or_default()
     }
@@ -90,7 +134,19 @@ impl BotTeams {
     pub fn set_owner(&mut self, freq: u16) {
         let owner = Self::owner_line(freq);
         if owner != self.owner {
-            self.owner = owner;
+            let from = std::mem::replace(&mut self.owner, owner);
+            // Five a side: one of theirs makes room for him. (In the arena
+            // the match does the same when he picks his place.)
+            if let (true, Some(to)) = (self.wasp, owner) {
+                if self.count(to) > self.most(to) as usize {
+                    if let Some(i) = self.rows.iter().rposition(|r| r.team == to) {
+                        match from {
+                            Some(t) => self.rows[i].team = t,
+                            None => drop(self.rows.remove(i)),
+                        }
+                    }
+                }
+            }
             self.fix_anchors();
         }
     }
@@ -98,14 +154,14 @@ impl BotTeams {
     /// Team `team` gets `n` bots (0..=8): new ones at its end (Spider
     /// rushers, the next free name), the last ones go.
     pub fn set_size(&mut self, team: u16, n: u8) {
-        let n = n.min(MAX_PER_TEAM);
+        let n = n.min(self.most(team));
         loop {
             let have = self.rows.iter().filter(|r| r.team == team).count();
             if have == n as usize {
                 break;
             }
             if have < n as usize {
-                let name = self.free_name();
+                let name = self.free_name(team);
                 self.rows.push(BotRow {
                     name,
                     ship: RUSHER_SHIP,
@@ -151,7 +207,7 @@ impl BotTeams {
             return;
         };
         let other = 1 - team;
-        if self.count(other) >= MAX_PER_TEAM as usize {
+        if self.count(other) >= self.most(other) as usize {
             return;
         }
         self.rows[row].team = other;
@@ -168,7 +224,9 @@ impl BotTeams {
                 ship: r.ship,
                 freq: Freq::Fixed(r.team),
                 skill: self.skill,
-                behaviour: if r.anchor {
+                behaviour: if self.wasp {
+                    Behaviour::KillerWasp
+                } else if r.anchor {
                     Behaviour::BaseDuelAnchor
                 } else {
                     Behaviour::BaseDuelRusher
@@ -186,7 +244,7 @@ impl BotTeams {
     fn needs_anchor(&self, team: u16) -> bool {
         let bots = self.count(team);
         let players = bots + usize::from(self.owner == Some(team));
-        bots > 0 && players > 1
+        !self.wasp && bots > 0 && players > 1
     }
 
     /// One anchor on each team that needs one (the existing anchor, else
@@ -214,9 +272,13 @@ impl BotTeams {
         }
     }
 
-    fn free_name(&self) -> String {
+    fn free_name(&self, team: u16) -> String {
+        // Killer Wasp's second five are Blue's.
+        let first = if self.wasp && team == 1 { 5 } else { 0 };
         self.names
             .iter()
+            .skip(first)
+            .chain(&self.names)
             .map(String::as_str)
             .chain(NAMES)
             .find(|n| !self.rows.iter().any(|r| r.name == *n))
@@ -241,6 +303,32 @@ mod tests {
         assert_eq!(t.rows.len(), 9, "the usual 4 v 5");
         let names: std::collections::BTreeSet<_> = t.rows.iter().map(|r| &r.name).collect();
         assert_eq!(names.len(), 9, "all different");
+    }
+
+    #[test]
+    fn killer_wasp_has_five_a_side_without_roles() {
+        let mut t = BotTeams::default();
+        t.for_mode(true);
+        assert_eq!(t.sizes, [4, 5]);
+        assert!(t.rows.iter().all(|r| !r.anchor));
+        assert_eq!(team(&t, 1)[0].name, "Azure");
+        assert!(t
+            .specs()
+            .iter()
+            .all(|s| s.behaviour == Behaviour::KillerWasp));
+        t.set_size(1, 8);
+        assert_eq!(t.sizes, [4, 5], "no sixth");
+        // The owner goes over to Blue: one of theirs makes room.
+        t.set_owner(1);
+        assert_eq!(t.sizes, [5, 4]);
+        // Watching: nobody comes or goes by himself.
+        t.set_owner(5);
+        assert_eq!(t.sizes, [5, 4]);
+        t.set_size(1, 5);
+        t.set_owner(0);
+        assert_eq!(t.sizes, [4, 5]);
+        t.for_mode(false);
+        assert_eq!((t.sizes, anchors(&t, 0)), ([4, 5], 1));
     }
 
     fn team(t: &BotTeams, f: u16) -> Vec<&BotRow> {

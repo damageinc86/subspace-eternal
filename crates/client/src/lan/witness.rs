@@ -266,6 +266,11 @@ pub struct Witness {
     tally: BTreeMap<String, Tally>,
     /// The zone plays Base Duel: rounds don't end a match there.
     duel: bool,
+    /// So does Killer Wasp, whose teams have names.
+    wasp: bool,
+    /// Team versus: who has lost his last life only watches at the end, so
+    /// who won is told by its own numbers.
+    versus: bool,
     /// Matches that were won or ended since the last page.
     results: Vec<Result<String, String>>,
     /// The last matches that ended, and whether all pages of each while we were
@@ -281,8 +286,8 @@ pub struct Witness {
     kills: Vec<(String, String)>,
     /// A match is on, as far as we were told of its beginning.
     playing: bool,
-    /// Our deaths (by whom, when) and damage the host hasn't written down.
-    deaths: Vec<(String, u32)>,
+    /// Our deaths (by whom, when, his number) and damage the host hasn't written down.
+    deaths: Vec<(String, u32, u16)>,
     hurt: u64,
     reset: bool,
     now: u32,
@@ -387,6 +392,8 @@ impl Witness {
             seen: [(me.id, seen)].into(),
             tally: BTreeMap::new(),
             duel: false,
+            wasp: false,
+            versus: false,
             results: Vec::new(),
             told_of: [0; 4],
             king: false,
@@ -606,7 +613,7 @@ impl Witness {
                     Some(k) if d.killer != self.me && !k.left => k.name.clone(),
                     _ => String::new(),
                 };
-                self.deaths.push((by, self.now));
+                self.deaths.push((by, self.now, d.killer));
                 // (We may die before we hear of the record; or never do.)
                 if self.signer.is_none() && self.deaths.len() > 100 {
                     self.deaths.remove(0);
@@ -778,19 +785,30 @@ impl Witness {
                 _ => {}
             },
             ToClient::Match(_) => self.duel = true,
+            ToClient::ModeState(b) => match b.first() {
+                Some(&modes::versus::VERSION) => self.versus = true,
+                _ => self.wasp = true,
+            },
             ToClient::Says(s) => match *s {
                 Said::RoundWon { team } => {
                     self.told_of[1] += 1;
                     self.won(team, |t| &mut t.rounds);
-                    if !self.duel {
+                    if !self.duel && !self.wasp {
                         self.results.push(Ok(format!("Freq {team} won")));
                     }
                 }
                 Said::MatchWon { team } => {
-                    self.told_of[2] += 1;
-                    self.won(team, |t| &mut t.matches);
-                    self.results.push(Ok(format!("Freq {team} won ")));
+                    if !self.versus {
+                        self.told_of[2] += 1;
+                        self.won(team, |t| &mut t.matches);
+                    }
+                    let name = match self.wasp {
+                        true => modes::wasp::game::TEAMS[usize::from(team == 1)].to_owned(),
+                        false => format!("Freq {team}"),
+                    };
+                    self.results.push(Ok(format!("{name} won ")));
                 }
+                Said::MatchDrawn => self.results.push(Ok("Draw ".into())),
                 Said::Tag { player } => self.of(player).into_iter().for_each(|t| t.tags += 1),
                 Said::CrownsGiven { ref pilots } => {
                     for p in pilots {
@@ -1383,7 +1401,11 @@ impl Witness {
         for ((dead, by), n) in says {
             // Of our own deaths nobody tells us: we know them ourselves.
             let ours = Some(&dead) == me.as_ref();
-            let known = |d: &&(String, u32)| d.0 == by || d.0.is_empty() || by == dead;
+            // (While word of it was on the way another bot may have come in the
+            // place of the one who did it.)
+            let now = |id: &u16| self.seen.get(id).is_some_and(|s| s.bot && s.name == by);
+            let known =
+                |d: &&(String, u32, u16)| d.0 == by || d.0.is_empty() || by == dead || now(&d.2);
             let most = match ours {
                 true => self.deaths.iter().filter(known).count() as i64,
                 false => 0,

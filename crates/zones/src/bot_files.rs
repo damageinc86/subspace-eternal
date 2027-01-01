@@ -332,6 +332,7 @@ mod tests {
                 "Base Duel bots",
                 bots::set::VERSUS_SET,
                 bots::set::WARZONE_SET,
+                bots::set::KILLER_WASP_SET,
                 bots::set::KING_SET,
                 "Extra"
             ]

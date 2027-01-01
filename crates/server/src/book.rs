@@ -1521,6 +1521,18 @@ impl Book {
         .unwrap_or_default()
     }
 
+    /// What he did in all arenas of the zone.
+    pub fn all_stats(&self, who: &Id) -> Stats {
+        self.with(|(b, _)| {
+            let mut all = Stats::default();
+            for r in b.people.get(who)?.all.values() {
+                all.merge(&r.stats);
+            }
+            Some(all)
+        })
+        .unwrap_or_default()
+    }
+
     /// His own `?scorereset`: as in ASSS, `?stats` begins anew. His records
     /// stay, those only the host resets.
     pub fn reset_own(&self, who: &Id, arena: usize) {

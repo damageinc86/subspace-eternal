@@ -1,0 +1,43 @@
+; The built-in zone's Killer Wasp (scripts: the example wasp_mode_file writes this).
+name = Killer Wasp
+kind = killer wasp
+map = killer-wasp.lvl
+map size = 51336
+map check = 81fdd44f
+map folder = Built-in
+settings folder = Built-in
+settings = killer-wasp.conf
+; Pilots of a team: a queen and her workers.
+team size = 5
+; Pods on the map, and seconds until a used one is back (0: never).
+cargo = 48
+cargo returns = 0
+; Seconds a push takes from the middle to a finish line.
+push time = 45
+; The queen's dashes: how many without a break, the pause after each, and the rest
+; after the last, in hundredths of a second. (Killer Queen Black: 1, 0 and 30.)
+; 1: a dash that kills has no pause after it.
+dashes in a row = 1
+dash pause = 0
+dash rest = 30
+dash again after a kill = 1
+; Percent of its top speed a ship keeps in molasses.
+molasses speed = 35
+; 1: the laser goes through walls. 0: walls stop it.
+laser through walls = 0
+queen lives = 3
+rounds to win = 3
+; Seconds a round may last (0: as long as it takes).
+time limit = 0
+
+[Details]
+Teams: freq 0 is Orange, freq 1 is Blue: a queen and four workers each. Type .startkw, then click your role. First to 3 rounds.
+Three ways to win a round: kill the enemy's queen three times, fill all your cargo bays, or bring the freighter over your finish line.
+Queen: claims upgrade stations by touching them. Ctrl: a deadly dash, then a short pause. If the dash kills, she can dash again at once. She has 3 lives.
+Workers carry one pod of cargo at a time. Fly into an empty bay of your hive with it, or press Ctrl to throw it: teammates can catch it, enemies knock it away. Careful: a pod in the enemy's bay counts for them, thrown or carried in.
+Upgrade stations: once your queen has claimed one, fly into its middle with a pod. It closes: tap left or right at once for the upgrade on that side.
+Laser (a beam as far as the next wall, slow to reload), mace and sword make you a warrior: you fight, but can't carry or dock. Speed and shield leave you a worker: fetch them before the weapon.
+Shield: stops 4 hits from the front. It is down while you attack.
+Freighter: fly a worker into your team's dock to push it to your finish line. Ctrl lets go.
+Blocking: dock while the enemy pushes and the freighter stops. After 4.6 seconds you burn up, unless the pusher is shot first: then you push.
+Molasses slows down everybody who flies through it.

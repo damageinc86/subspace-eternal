@@ -32,6 +32,7 @@ pub struct Runner {
     /// Base Duel bots given their attach bounty this life (by id).
     prized: Vec<bool>,
     warzone: Option<crate::warzone_live::Live>,
+    wasp: Option<crate::wasp::Live>,
     pub warzone_chat: Vec<(u16, u16, String)>,
     /// When each bot last said that it has a flag.
     flag_said: std::collections::BTreeMap<u16, u32>,
@@ -51,6 +52,7 @@ impl Runner {
             events: Vec::new(),
             prized: Vec::new(),
             warzone: None,
+            wasp: None,
             warzone_chat: Vec::new(),
             flag_said: Default::default(),
         }
@@ -96,10 +98,22 @@ impl Runner {
         if let Some(live) = &mut self.warzone {
             live.forget(id);
         }
+        if let Some(live) = &mut self.wasp {
+            live.forget(id);
+        }
         world.remove_player(id);
         *self.brain_mut(id) = None;
         for b in self.brains.iter_mut().flatten() {
             b.bb.forget(id);
+        }
+    }
+
+    /// A bot in play leaves; it comes back when there is room.
+    pub fn make_room(&mut self, world: &mut World, id: u16) {
+        let of = |b: &crate::lineup::LineupBot| matches!(b.state, State::InPlay { id: i, .. } if i == id);
+        if let Some(i) = self.lineup.bots.iter().position(of) {
+            self.leave(world, id);
+            self.lineup.left(i);
         }
     }
 
@@ -180,7 +194,8 @@ impl Runner {
                 self.lineup.left(i);
                 continue;
             }
-            if world.players[id as usize].kind != spec.ship {
+            // (A mode that has the ships in hand decides what he flies.)
+            if world.players[id as usize].kind != spec.ship && world.duty(id).is_none() {
                 world.change_ship(id, spec.ship);
             }
             let seed = self.seed ^ ((id as i32) << 16) ^ tick as i32;
@@ -307,6 +322,24 @@ impl Runner {
         self.cache.duel = view;
     }
 
+    /// The Killer Wasp match as bots see it this tick (`None`: another mode).
+    pub fn set_wasp(&mut self, view: Option<crate::wasp::View>) {
+        match view {
+            Some(v) => {
+                let seed = self.seed;
+                let live = self
+                    .wasp
+                    .get_or_insert_with(|| crate::wasp::Live::new(seed));
+                live.view = v;
+            }
+            None => self.wasp = None,
+        }
+    }
+
+    pub fn wasp(&self) -> Option<&crate::wasp::Live> {
+        self.wasp.as_ref()
+    }
+
     /// The Team versus match this tick (`None`: another mode).
     pub fn set_versus(&mut self, view: Option<crate::versus::VersusView>) {
         if view.as_ref().is_none_or(|v| !v.playing) {
@@ -372,7 +405,16 @@ impl Runner {
                     },
                 ),
                 Event::Detached { player } if told(player) => (player, "Detached.".to_owned()),
-                Event::AttachRefused { player, reason } if told(player) => {
+                Event::AntiwarpEngaged { player, by } if told(player) => (
+                    player,
+                    format!(
+                        "AntiWarp engaged by: {}",
+                        self.name_of(by).unwrap_or("somebody")
+                    ),
+                ),
+                Event::AttachRefused { player, reason }
+                    if told(player) && !reason.message().is_empty() =>
+                {
                     (player, reason.message().to_owned())
                 }
                 _ => continue,
@@ -426,6 +468,15 @@ impl Runner {
                 self.cache.picture.corridors = live.corridors();
             }
         }
+        let wasps: Vec<u16> = (0..self.brains.len() as u16)
+            .filter(|&id| {
+                self.brain(id)
+                    .is_some_and(|b| b.behaviour == Some(Behaviour::KillerWasp))
+            })
+            .collect();
+        if let (Some(live), false) = (&mut self.wasp, wasps.is_empty()) {
+            self.events.append(&mut live.refresh(world, &wasps));
+        }
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
                 let _timer = crate::perf::BotTimer::new(id as u16);
@@ -433,6 +484,14 @@ impl Runner {
                     .warzone
                     .as_mut()
                     .and_then(|live| live.effective_role(world, id as u16));
+                if b.behaviour == Some(Behaviour::KillerWasp) {
+                    // (Without a match he waits.)
+                    let keys = self.wasp.as_mut().map_or(Input::NONE, |live| {
+                        live.keys(world, id as u16, b.skill, &mut self.cache)
+                    });
+                    out.push((id as u16, keys));
+                    continue;
+                }
                 let input =
                     if self.warzone.is_some() && b.behaviour == Some(Behaviour::WarzoneFlagging) {
                         b.warzone_situation = self
@@ -629,6 +688,13 @@ impl Runner {
     fn is_warzone_bot(&self, id: u16) -> bool {
         self.brain(id)
             .is_some_and(|b| b.behaviour == Some(Behaviour::WarzoneFlagging))
+    }
+
+    /// The bots in play.
+    pub fn ids(&self) -> Vec<u16> {
+        (0..self.brains.len() as u16)
+            .filter(|&id| self.lineup.bot_of(id).is_some())
+            .collect()
     }
 
     pub fn name_of(&self, id: u16) -> Option<&str> {

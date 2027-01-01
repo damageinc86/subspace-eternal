@@ -42,6 +42,9 @@ pub enum ArenaSource {
 pub struct ZoneArena {
     pub name: String,
     pub source: ArenaSource,
+    /// One more copy of that arena of the zone, for several Team versus
+    /// matches at once. (Made when the zone runs, never written down.)
+    pub copy_of: Option<usize>,
 }
 
 impl ZoneCrate {
@@ -61,10 +64,11 @@ impl ZoneCrate {
 
 /// The built-in arenas a zone can use: crate key and arena name. They
 /// bring their bots (their deploy rules are built in).
-pub const BUILTIN_ARENAS: [(&str, &str); 4] = [
+pub const BUILTIN_ARENAS: [(&str, &str); 5] = [
     ("svs", "svs"),
     ("trench", "trench"),
     ("king", "king"),
+    ("killer-wasp", "killerwasp"),
     ("versus", "versus"),
 ];
 
@@ -219,6 +223,7 @@ pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
                     ZoneArena {
                         name: arena_name(name),
                         source: ArenaSource::Builtin(key.to_lowercase()),
+                        copy_of: None,
                     }
                 } else if let Some(name) = v.strip_prefix("pack:") {
                     let bytes = get(&format!("arenas/{name}.arena"))
@@ -230,6 +235,7 @@ pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
                     ZoneArena {
                         name: arena_name(name),
                         source: ArenaSource::Pack(bytes),
+                        copy_of: None,
                     }
                 } else {
                     return Err(format!("zone.txt: \"{v}\" isn't an arena."));
@@ -416,6 +422,7 @@ mod tests {
         ZoneArena {
             name: name.into(),
             source: ArenaSource::Pack(crate::arena_builder::pack::sample_bytes(name)),
+            copy_of: None,
         }
     }
 
@@ -423,6 +430,7 @@ mod tests {
         ZoneArena {
             name: "svs".into(),
             source: ArenaSource::Builtin("svs".into()),
+            copy_of: None,
         }
     }
 
@@ -436,6 +444,7 @@ mod tests {
                 ("svs", "svs"),
                 ("trench", "trench"),
                 ("king", "king"),
+                ("killer-wasp", "killerwasp"),
                 ("versus", "versus")
             ]
         );
