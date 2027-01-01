@@ -247,6 +247,9 @@ that it still happens before fixing it.
   (27 bytes now, the original's 16 to 22), several in one packet, a test with 500.
 - **L75. A test that trips now and then** (2027-01-01): `accidents_convict_nobody` (the old network of directories) failed once on GitHub's Windows computer, and 12 of 12 times not here under load. It goes with
   that network in step 4.
+- **L76. `^` scores of somebody who has a pilot** (2027-01-01): what he plays as `^Name` while the PFRS is away doesn't count for his pilot. Scores from before he made his pilot do.
+- **L77. Directories with pilots of their own** (2027-01-01): the game makes no pilots there any more; the page for it in Directory Database Host goes with step 4. Until then such a directory's zones have `^` players only.
+- **L78. A PFRS set back to an older copy** (2027-01-01): passwords changed since then are the old ones again. Belongs to step 3.
 - **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
 
 - **L1.** Online play: designed and approved 2026-12-25
@@ -509,7 +512,3 @@ notes but were already settled when this list was made; don't ask again:
 - Bricks follow ASSS's BrickMode, and settings missing from a file are
   shown in the editor: approved and built.
 - Old "<mode> - <map>" game modes: the owner knows he can delete them.
-
-- **L76. `^` scores of somebody who has a pilot** (2027-01-01): what he plays as `^Name` while the PFRS is away doesn't count for his pilot. Scores from before he made his pilot do.
-- **L77. Directories with pilots of their own** (2027-01-01): the game makes no pilots there any more; the page for it in Directory Database Host goes with step 4. Until then such a directory's zones have `^` players only.
-- **L78. A PFRS set back to an older copy** (2027-01-01): passwords changed since then are the old ones again. Belongs to step 3.
