@@ -1205,7 +1205,9 @@ impl MenuBar {
                         // (The whole line opens it.)
                         let text = "  Online Zones";
                         let x = lr.x + 4.0 + text.len() as f32 * BitmapFont::W + 24.0;
-                        let label = "Directories...";
+                        // (It was "Directories..." until the owner's change of
+                        // 2026-12-31: the window takes a zone's address, too.)
+                        let label = "Add Zone...";
                         let hover = lr.contains(Vec2::from(view::ui_mouse()));
                         if hover {
                             let w = label.len() as f32 * BitmapFont::W;

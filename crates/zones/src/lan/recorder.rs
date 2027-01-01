@@ -26,6 +26,8 @@ const MOST_LINES: usize = 300;
 struct Who {
     /// This stay's own number.
     stay: u32,
+    /// A bot's stay in the world: another one in his place has another.
+    came: u32,
     key: Option<Id>,
     bot: bool,
     name: String,
@@ -119,6 +121,7 @@ impl Recorder {
         self.stays = self.stays.wrapping_add(1);
         Who {
             stay: self.stays,
+            came: 0,
             key: None,
             bot,
             name: name.to_owned(),
@@ -133,6 +136,12 @@ impl Recorder {
             crown: false,
             reign: 0,
         }
+    }
+
+    fn new_bot(&mut self, game: &Game, id: u16) {
+        let mut w = self.new_who(&game.player_name(id), true);
+        w.came = game.world.players[id as usize].stay;
+        self.put(id, Some(w));
     }
 
     pub fn enter(&mut self, id: u16, name: &str) {
@@ -748,10 +757,9 @@ impl Recorder {
         self.tick = self.tick.wrapping_add(1);
         for p in &game.world.players {
             let i = p.id;
-            let has = self.get(i).map(|w| w.bot);
-            if !p.left && p.remote.is_none() && has.is_none() {
-                let w = self.new_who(&game.player_name(i), true);
-                self.put(i, Some(w));
+            let new = self.get(i).is_none();
+            if !p.left && p.remote.is_none() && new {
+                self.new_bot(game, i);
             }
         }
         for o in outs.iter().filter(|o| **o == Out::RoundStarted) {
@@ -784,6 +792,23 @@ impl Recorder {
             w.reign = if w.crown { w.reign + 1 } else { 0 };
         }
         self.points(game);
+        // Another bot may have come in the place of one in this very tick (what
+        // happened in it was still the old one's doing). It has a name and
+        // numbers of its own; and one that is renamed has the new name.
+        for p in &game.world.players {
+            let i = p.id;
+            let Some(came) = self.get(i).filter(|w| w.bot).map(|w| w.came) else {
+                continue;
+            };
+            if p.left || p.remote.is_some() {
+                continue;
+            }
+            if came != p.stay {
+                self.new_bot(game, i);
+            } else if let Some(Some(w)) = self.who.get_mut(i as usize) {
+                w.name = game.player_name(i);
+            }
+        }
         // (Only now: a bot that was killed and taken out was still a bot.)
         for p in game.world.players.iter().filter(|p| p.left) {
             if self.get(p.id).is_some_and(|w| w.bot) {

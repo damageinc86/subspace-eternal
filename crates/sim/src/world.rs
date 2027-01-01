@@ -1391,6 +1391,7 @@ impl World {
         let killer_freq = self.players.get(killer as usize).map(|k| k.frequency);
         let first_death = !self.players[i].is_dead();
         let victim_bounty = self.players[i].ship.bounty;
+        let victim_flags = self.players[i].ship.flags;
         let victim_frequency = self.players[i].frequency;
         // The host decides what becomes of the flags, and the death green.
         let member = self.role == Role::Member;
@@ -1422,6 +1423,7 @@ impl World {
         let p = &mut self.players[i];
         if first_death {
             p.bounty_at_death = victim_bounty;
+            p.flags_at_death = victim_flags;
         }
         p.kill(&arena);
         let (x, y, moving) = (p.ship.x, p.ship.y, p.ship.vx != 0 || p.ship.vy != 0);

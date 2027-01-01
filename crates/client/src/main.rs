@@ -29,6 +29,7 @@ mod hangar;
 mod help;
 mod hud_graphics;
 mod join;
+mod kill_notes;
 mod lan;
 mod lighting;
 mod message_words;
@@ -639,6 +640,7 @@ async fn main() {
     let mut sound_pack = sound_pack::Picker::default();
     let mut wasp = wasp::Screen::default();
     let mut script = dev_script::Script::load();
+    let mut kill_notes = kill_notes::KillNotes::default();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
     // Seconds not yet counted by the hangar's 100 Hz clock.
@@ -2635,6 +2637,7 @@ async fn main() {
                 chat.add(chat::Kind::Team, name, &text);
             }
         }
+        kill_notes.see(&game, get_time());
         // ?kill: kill messages in the chat.
         if session.kill_messages {
             kill_messages(&game, &mut chat);
@@ -2978,6 +2981,8 @@ async fn main() {
         records.draw(&menu.font, game.lan);
         let (rights, bots) = lan.bots_here(&game);
         bots_window.draw(&menu.font, &rights, &bots);
+        // Who killed whom.
+        kill_notes.draw(&menu.font, (view::ui_w(), view::ui_h()), get_time());
         // Dead: the red countdown to coming back, in the middle.
         if let Some(t) = game.respawn_countdown() {
             menu.font.draw(
@@ -4110,18 +4115,11 @@ fn bots_hear(
     }
 }
 
-/// `?kill`: a line in the chat for each kill this frame.
+/// `?kill`: a line in the chat for each kill this frame, in Continuum's words.
 fn kill_messages(game: &Game, chat: &mut chat::Chat) {
-    let name = |id: u16| {
-        if id == game.me {
-            "You".to_owned()
-        } else {
-            game.player_name(id)
-        }
-    };
     for e in &game.events {
-        if let sim::world::Event::Killed { player, killer } = e {
-            let line = format!("{} killed by {}", name(*player), name(*killer));
+        if let sim::world::Event::Killed { player, killer } = *e {
+            let line = kill_notes::line(game, player, killer);
             chat.add(chat::Kind::Arena, "", &line);
         }
     }

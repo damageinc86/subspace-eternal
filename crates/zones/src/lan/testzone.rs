@@ -233,3 +233,28 @@ pub fn build_duels(base: &Path) {
     }];
     put(base, "crates/Duels.crate", &write_zone("Duels", &arenas));
 }
+
+/// `Crown`: one arena, King of the Hill.
+pub fn build_king(base: &Path) {
+    let p = ArenaPack {
+        crowns: false,
+        number: String::new(),
+        name: "Crown".into(),
+        settings_name: "versus.conf".into(),
+        settings: include_str!("../../../../assets/ships/versus.conf").into(),
+        map_name: "versus.lvl".into(),
+        map: include_bytes!("../../../../assets/maps/versus.lvl").to_vec(),
+        mode_name: "king.mode".into(),
+        mode: include_str!("../../../../assets/modes/king.mode").into(),
+        graphics: None,
+        from: Default::default(),
+        extended: BTreeMap::new(),
+        assignments: None,
+    };
+    let arenas = [ZoneArena {
+        name: "crown".into(),
+        source: ArenaSource::Pack(pack::encode(&p)),
+        copy_of: None,
+    }];
+    put(base, "crates/Crown.crate", &write_zone("Crown", &arenas));
+}

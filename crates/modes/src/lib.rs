@@ -484,7 +484,8 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                     "team versus" => "team versus",
                     _ => return Err(err(
                         "kind must be none, carry, warzone, turf flags, turf, base duel, killer wasp, king \
-                         or team versus",
+                         or team versus. (A mode made with a newer version of Subspace Eternal needs that \
+                         version here, too.)",
                     )),
                 })
             }
@@ -728,7 +729,7 @@ mod tests {
         );
         assert_eq!(
             parse("kind = racing\n"),
-            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel, killer wasp, king or team versus".into())
+            Err("line 1: kind must be none, carry, warzone, turf flags, turf, base duel, killer wasp, king or team versus. (A mode made with a newer version of Subspace Eternal needs that version here, too.)".into())
         );
         assert!(
             !parse("kind = turf flags\n").unwrap().needs_flags(),

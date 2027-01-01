@@ -22,7 +22,7 @@ Older builds and this one don't understand each other.
    Later the opening screen has that address in it already: **[Connect]**. If that directory was begun anew meanwhile, it asks once whether to join it.
    Two that run already, each in a network of its own: on the one that is to join, **[Advanced...]**, **Pilots**, **[Add another directory...]**.
 3. After a few seconds both show the same network, "2 directories, all the same", and the same line. On Linux: `cat status.txt`.
-   In the game: **Zones**, **Directories...**
+   In the game: **Zones**, **Add Zone...** beside Online Zones
 
 ## The first one is gone
 

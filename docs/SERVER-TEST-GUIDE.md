@@ -29,7 +29,7 @@ Everybody needs this build: older ones can't join. Your zone, bots, scores and p
 6. You need that computer's address in your home: press the Windows key there, type `cmd`, Enter,
    type `ipconfig`, Enter. It is behind "IPv4 Address", for example 192.168.1.23.
 
-7. In the game join the zone: Local VS., "Enter an address...", that address.
+7. In the game join the zone: Zones, "Add Zone..." beside Online Zones, "Enter a zone's address...", that address.
 
 **That is all a server needs.** Zone Host can be closed and your PC off. The next part is the extra.
 

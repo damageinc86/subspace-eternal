@@ -1565,7 +1565,7 @@ impl App {
         let port = self.port();
         out.extend([
             Line::default(),
-            head("Without a directory (in the game: Local VS., \"Enter an address...\")"),
+            head("Without a directory (in the game: Zones, \"Add Zone...\" beside Online Zones, \"Enter a zone's address...\")"),
             Line::from(grey(format!("{:<26}", "On this computer:")))
                 .and(text(format!("127.0.0.1:{port}"))),
             Line::from(grey(format!("{:<26}", "In your home:")))

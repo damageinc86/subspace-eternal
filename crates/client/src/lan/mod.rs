@@ -572,8 +572,8 @@ impl Lan {
             ));
             self.picks.push(Pick::Nothing);
         }
-        local.push(Row::on("Enter an address...".into()));
-        self.picks.push(Pick::Address);
+        // (An address is for zones elsewhere: in Online Zones. Owner,
+        // 2026-12-31.)
         local.push(Row::on(if self.profile.name.is_empty() {
             "Choose your player name...".into()
         } else {
@@ -599,7 +599,11 @@ impl Lan {
         let note: &[&str] = if self.beacons.is_empty() {
             &[]
         } else if self.hidden {
-            &["Others can't find these by themselves: they must enter the address."]
+            &[
+                "Others can't find these by themselves. They click Zones, \"Add Zone...\"",
+                "beside Online Zones, \"Enter a zone's address...\", and type the address",
+                "you see here.",
+            ]
         } else if self.responder.as_ref().is_some_and(|r| r.asked() == 0) {
             &[
                 "No other computer has looked for beacons yet. If a friend has Local VS.",

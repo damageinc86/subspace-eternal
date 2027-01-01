@@ -2560,3 +2560,17 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   `team_versus_is_paired_with_a_map` (builder, flying, saving). Scan tried on 16 maps of the reference folder.
 - **Network version 24**: everybody needs this build, directories and Zone Hosts too.
 - Not tried: two separate computers, and the real internet. Next: his test; the squash-merge into `main` is his.
+
+## 2026-12-31 — "Indigo killing masterofpuppets, which didn't happen" (owner's test)
+
+- First test over the real internet: his Zone Host at home behind a play.gg tunnel, Killer Wasp with bots. His game refused to sign the host's record.
+- Cause: the recorder kept the name of a bot by its number. When a bot left and another came in the same tick (balancing, a new line-up), the second one got the first one's number;
+  everybody was told his name, the record had the old one's, and his numbers went on from the old one's. Now the recorder looks at `Player::stay` and begins anew.
+- Also: word of a death on its way while the bots change places is no fault (`witness.rs`, `one_by_one`).
+- Test: `a_bot_in_the_place_of_another_kills_by_his_own_name`, both ways. No new network version: the fix is mostly the host's, so the Zone Host needs the new build.
+- His Linux server said "kind must be none, carry, warzone, turf flags, turf or base duel" about his Team versus zone: its program was older than the newer modes; a beacon alone
+  doesn't bring a newer one. The message now says that a newer version is needed. Test: `the_newer_modes_run_on_a_server`.
+- Owner: "Enter an address..." is out of Local VS. (his friend was confused; LAN beacons show there by themselves). It stays in Zones, Online Zones, for zones in no directory,
+  behind a tunnel or a VPN.
+- Owner: "Directories..." beside Online Zones is called "Add Zone..." now and opens the same window (directories, or a zone's address).
+- Owner: kill messages in the middle of the screen as SubSpace/Continuum, ours in yellow (`kill_notes.rs`; "Kill messages over the game" in DESIGN).

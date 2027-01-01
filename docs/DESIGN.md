@@ -2259,6 +2259,11 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
   after our explosion, the seconds until we come back ("%.1f") in the
   font's deep red in the middle of the screen (`Game::respawn_countdown`).
 
+- **Kill messages over the game** (owner, 2026-12-31): "Name(bounty) killed by: Name", or "Name(bounty:flags) killed by: Name" for who carried flags (Continuum's own two
+  formats, `Continuum40-analysis/strings.txt` 0x4accd0 and 0x4acce8). Every kill in the arena in green, in yellow if we killed or were killed. Seven lines from 20 % of the
+  screen's width and 60 % of its height, five seconds each, a free line first, else the oldest's (nullspace `NotificationSystem`). Not proven from Continuum's own code: the
+  place, the time and that others' kills show; nullspace has green for them but leaves them out today. `?kill` writes the same words into the chat as well. (`client/src/kill_notes.rs`)
+
 ## Spectator lines, basing ship link (owner, 2026-12-03; v0.0.36)
 
 - **Spectating someone shows Continuum's lines about them** (owner;

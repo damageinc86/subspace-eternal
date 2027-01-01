@@ -286,8 +286,8 @@ pub struct Witness {
     kills: Vec<(String, String)>,
     /// A match is on, as far as we were told of its beginning.
     playing: bool,
-    /// Our deaths (by whom, when) and damage the host hasn't written down.
-    deaths: Vec<(String, u32)>,
+    /// Our deaths (by whom, when, his number) and damage the host hasn't written down.
+    deaths: Vec<(String, u32, u16)>,
     hurt: u64,
     reset: bool,
     now: u32,
@@ -613,7 +613,7 @@ impl Witness {
                     Some(k) if d.killer != self.me && !k.left => k.name.clone(),
                     _ => String::new(),
                 };
-                self.deaths.push((by, self.now));
+                self.deaths.push((by, self.now, d.killer));
                 // (We may die before we hear of the record; or never do.)
                 if self.signer.is_none() && self.deaths.len() > 100 {
                     self.deaths.remove(0);
@@ -1401,7 +1401,11 @@ impl Witness {
         for ((dead, by), n) in says {
             // Of our own deaths nobody tells us: we know them ourselves.
             let ours = Some(&dead) == me.as_ref();
-            let known = |d: &&(String, u32)| d.0 == by || d.0.is_empty() || by == dead;
+            // (While word of it was on the way another bot may have come in the
+            // place of the one who did it.)
+            let now = |id: &u16| self.seen.get(id).is_some_and(|s| s.bot && s.name == by);
+            let known =
+                |d: &&(String, u32, u16)| d.0 == by || d.0.is_empty() || by == dead || now(&d.2);
             let most = match ours {
                 true => self.deaths.iter().filter(known).count() as i64,
                 false => 0,

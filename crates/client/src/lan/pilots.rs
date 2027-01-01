@@ -258,7 +258,7 @@ fn all_talks(dir: &Path, directories: &[String], book: &Id) -> Result<Vec<Talk>,
     if all.is_empty() {
         return Err(why.unwrap_or_else(|| {
             "None of your directories knows these pilots. Ask for the address of the zone's \
-             directory, and add it under Zones, \"Directories...\"."
+             directory, and add it under Zones, \"Add Zone...\" beside Online Zones."
                 .into()
         }));
     }
@@ -289,7 +289,8 @@ pub fn any(dir: &Path, directories: &[String]) -> Result<Talk, String> {
     let (mut all, why) = talks(dir, directories);
     if all.is_empty() {
         return Err(why.unwrap_or_else(|| {
-            "You have no directory. Add one under Zones, \"Directories...\".".into()
+            "You have no directory. Add one under Zones, \"Add Zone...\" beside Online Zones."
+                .into()
         }));
     }
     Ok(all.swap_remove(0).1)
@@ -1048,7 +1049,7 @@ impl Window {
         }
         if self.directories.is_empty() {
             out.push(Line::from(grey(
-                "First add a directory: Zones, \"Directories...\", \"Add a directory...\".",
+                "First add a directory: Zones, \"Add Zone...\" beside Online Zones, \"Add a directory...\".",
             )));
         } else if self.dbs.is_empty() && self.looking.is_some() {
             out.push(Line::from(grey("Asking your directories...")));

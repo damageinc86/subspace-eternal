@@ -2116,6 +2116,58 @@ mod tests {
         }
     }
 
+    /// A bot goes and another one comes in his place in the same tick
+    /// (owner's test, 2026-12-31: "Indigo killing masterofpuppets, which
+    /// didn't happen"). The record has the name everybody sees.
+    #[test]
+    fn a_bot_in_the_place_of_another_kills_by_his_own_name() {
+        let set = |name: &str| {
+            let mut s = (bots::set::builtin_sets().into_iter())
+                .find(|s| s.name == bots::set::KILLER_WASP_SET)
+                .unwrap();
+            s.bots.truncate(1);
+            s.bots[0].name = name.into();
+            s
+        };
+        // Told at once, or while his word is on the way.
+        for late in [false, true] {
+            let mut l = Lan::new(5, 0, 0);
+            let a = l.join("Ann", 77);
+            l.join("Bob", 5);
+            {
+                let mut h = l.host.0.borrow_mut();
+                h.game.bots.lineup.load(&set("Indigo"));
+                h.game.bots.lineup.deploy_all = true;
+            }
+            l.run(1000, &[]);
+            let slot = |l: &Lan, name: &str| {
+                let h = l.host.0.borrow();
+                let ids = h.game.bots.ids();
+                ids.into_iter().find(|b| h.game.player_name(*b) == name)
+            };
+            let bot = slot(&l, "Indigo").expect("Indigo is there");
+            let kill = |l: &mut Lan| {
+                let here = l.pilots[a].session.here(bot).unwrap();
+                let g = &mut l.pilots[a].game;
+                let me = g.me as usize;
+                g.world.outside(|w| w.kill(me, here));
+            };
+            if late {
+                kill(&mut l);
+                l.run(1, &[]);
+            }
+            l.host.0.borrow_mut().game.bots.lineup.load(&set("Tide"));
+            l.run(if late { 1000 } else { 300 }, &[]);
+            assert_eq!(slot(&l, "Tide"), Some(bot), "in the same place");
+            if !late {
+                kill(&mut l);
+                l.run(1000, &[]);
+            }
+            settle(&mut l);
+            assert_eq!(l.faults(a), [""; 0], "late {late}");
+        }
+    }
+
     /// The host leaves out her deaths: she is told, in a quiet arena as in a
     /// busy one.
     #[test]

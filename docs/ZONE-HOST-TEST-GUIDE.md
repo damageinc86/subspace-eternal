@@ -36,7 +36,7 @@ come with the next step, Directory Host.
 
 ### Join it
 
-9. In the game: **Local VS.**, **Enter an address...**, and type `127.0.0.1:7650`. On the
+9. In the game: **Zones**, **Add Zone...** beside Online Zones, **Enter a zone's address...**, and type `127.0.0.1:7650`. On the
    second computer type the address behind "In your home".
 10. The second computer is asked whether it wants the zone's files. Click **[Download]**.
 
@@ -78,7 +78,7 @@ Your router keeps strangers out. You must tell it to let one "port" through.
    address from step 1. Save it.
 5. Search the web for "what is my IP". The number shown is your internet address.
 6. Give a friend that address with `:7650` behind it, for example `203.0.113.7:7650`. He
-   needs the same download, and types it at **Local VS.**, **Enter an address...**.
+   needs the same download, and types it at **Zones**, **Add Zone...** beside Online Zones, **Enter a zone's address...**.
 
 **No friend at hand?** Take the second computer off your Wi-Fi and connect it through
 your phone's hotspot. Then it comes in from outside, too.

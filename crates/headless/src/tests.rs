@@ -27,9 +27,13 @@ struct Pc {
 /// (Ports below 32768: above, any program may be given one at random.)
 impl Pc {
     fn new(name: &str, port: u16) -> Pc {
+        Pc::with(name, port, testzone::build, "warzone night")
+    }
+
+    fn with(name: &str, port: u16, build: fn(&Path), key: &str) -> Pc {
         let base = testzone::folder(name);
-        testzone::build(&base);
-        let bytes = beacon::export(&base, "warzone night", &[]).unwrap();
+        build(&base);
+        let bytes = beacon::export(&base, key, &[]).unwrap();
         let beacon = beacon::read(&bytes).unwrap();
         let data = base.join("pc");
         let (dir, mut s) = hosted::open(&data, &beacon);
@@ -181,6 +185,35 @@ fn arrive(mut h: Homecoming) -> Result<Home, String> {
         }
         assert!(Instant::now() < end, "never home");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Zones with the newer modes, made in the Game mode builder (the owner's
+/// server said "kind must be none, carry, ...": its program was older than
+/// Team versus).
+#[test]
+fn the_newer_modes_run_on_a_server() {
+    for (name, port, build, key, arenas) in [
+        (
+            "headless-duels",
+            29313,
+            testzone::build_duels as fn(&Path),
+            "duels",
+            2,
+        ),
+        ("headless-wasps", 29314, testzone::build_wasp, "wasps", 1),
+        ("headless-king", 29315, testzone::build_king, "crown", 1),
+    ] {
+        let pc = Pc::with(name, port, build, key);
+        let vps = pc.base.join("vps");
+        upload(&pc.make(), &vps);
+        let m = Machine::start(&vps);
+        let r = pc.controls();
+        assert_eq!(r.arenas.len(), arenas, "{name}");
+        assert!(last(&vps).contains("runs on port"), "{}", last(&vps));
+        drop(r);
+        m.pull_the_plug().unwrap();
+        let _ = std::fs::remove_dir_all(&pc.base);
     }
 }
 
