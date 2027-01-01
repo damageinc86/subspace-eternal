@@ -391,7 +391,10 @@ impl Desk {
     pub(super) fn note(&mut self, all: Vec<(Id, String)>) {
         for (id, why) in all {
             let name = self.people.shown(&id).unwrap_or_default();
-            self.log.push(format!("pilot \"{name}\": {why}"));
+            self.log.push(match self.tickets.given() {
+                true => format!("a pilot: {why}"),
+                false => format!("pilot \"{name}\": {why}"),
+            });
         }
     }
 

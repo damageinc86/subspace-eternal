@@ -4,7 +4,7 @@
 use accounts::desk::cluster::{self, Bad, InLine};
 use accounts::desk::{Linked, Order};
 use accounts::mail::{Sender, GMAIL};
-use directory::{lost, Pilots, Running, Settings, Shown, MOST_LINKS};
+use directory::{lost, Pilots, Running, Settings, Shown, DATABASE_PORT, MOST_LINKS};
 use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
 use look::widgets::TextField;
 use net::directory::{State, MAX_ADDRESS, MAX_NAME, PORT};
@@ -37,7 +37,7 @@ pub enum Page {
 pub enum Field {
     Name,
     Port,
-    /// Another directory, whose pilots are ours.
+    /// A pilot database, whose pilots are ours.
     Database,
     /// Another directory, to have the same pilots.
     Link,
@@ -505,7 +505,8 @@ impl App {
         };
         let t = net::directory::plain(&f.text, MAX_NAME);
         match field {
-            Field::Database => match net::quic::Target::read(f.text.trim(), PORT) {
+            Field::Database if f.text.trim().is_empty() => {}
+            Field::Database => match net::quic::Target::read(f.text.trim(), DATABASE_PORT) {
                 Ok(a) => self.change(|s| s.pilots = Pilots::At(a.text())),
                 Err(e) => self.tell(e),
             },
@@ -1148,6 +1149,23 @@ impl App {
             ]);
         }
         out.extend([
+            head("Is there a pilot database? Then this directory only lists zones:"),
+            Line::default(),
+            match &self.typing {
+                Some((Field::Database, _)) => {
+                    Line::from(grey("  Address:  ")).and(self.value(Field::Database, String::new()))
+                }
+                _ => Line::from(button(
+                    "[Use a pilot database, at this address...]",
+                    Hit::Type(Field::Database),
+                )),
+            },
+            Line::from(grey(
+                "  It looks like 203.0.113.7:7701. The window of Pilot Database says it.",
+            )),
+            Line::default(),
+            head("Or, as until now, without one:"),
+            Line::default(),
             Line::from(grey(
                 "This program keeps a safe copy of all pilots, together with the other directories of the \
                  network. If one of them is gone, the others go on.",
@@ -1242,7 +1260,7 @@ impl App {
                 out.push(Line::from(text("  ")).and(button("[This is the copy]", Hit::IsCopy)));
             }
         } else if let Pilots::At(a) = &self.settings.pilots {
-            out.push(label("Pilots:").and(text(format!("those of the directory at {a}"))));
+            out.push(label("Pilots:").and(text(format!("those of the pilot database at {a}"))));
         }
         out.push(Line::default());
         out.push(Line::from(match on {
@@ -1371,6 +1389,10 @@ impl App {
             Pilots::Off => {
                 out.extend([
                     label("Pilot database:").and(text("none yet")),
+                    Line::from(button(
+                        "[Use a pilot database, at this address...]",
+                        Hit::Type(Field::Database),
+                    )),
                     Line::default(),
                     Line::from(grey(
                         "Point it to a directory that runs already, any one of the network: this one \
@@ -1385,7 +1407,7 @@ impl App {
             ),
             Pilots::At(a) => out.push(
                 label("Pilot database:")
-                    .and(text(format!("of the directory at {a}")))
+                    .and(text(format!("at {a}")))
                     .end(button("[Change]", Hit::Type(Field::Database)))
                     .end(button("[Turn off]", Hit::Database(false))),
             ),
@@ -1407,12 +1429,6 @@ impl App {
                 "[All directories are gone: go on from a copy...]",
                 Hit::Lost,
             )));
-            if self.settings.pilots == Pilots::Off {
-                out.push(Line::from(button(
-                    "[Only send players to another directory...]",
-                    Hit::Type(Field::Database),
-                )));
-            }
         }
         for f in [Field::Database, Field::Link] {
             let here = self.settings.pilots.is_here();
@@ -2045,7 +2061,7 @@ mod tests {
         loop {
             match talk(port) {
                 Ok(Found::Elsewhere(at)) => {
-                    assert_eq!(at, "dir.example.com:7700");
+                    assert_eq!(at, "dir.example.com:7701");
                     break;
                 }
                 _ => assert!(began.elapsed() < Duration::from_secs(5)),
@@ -2057,7 +2073,7 @@ mod tests {
         assert!(log.contains("new pilot \"Dave\""), "{log}");
         assert!(!log.contains("abcd") && !log.contains("gmail"));
         let s = Settings::open(&a.dir());
-        assert_eq!(s.pilots, Pilots::At("dir.example.com:7700".into()));
+        assert_eq!(s.pilots, Pilots::At("dir.example.com:7701".into()));
     }
 
     fn until(apps: &mut [&mut App], i: usize, t: &str) {
@@ -2206,6 +2222,18 @@ mod tests {
     }
 
     /// A new owner: one address, and it runs and has all pilots.
+    /// The first choice of a new one: then it only lists zones.
+    #[test]
+    fn a_new_one_points_to_a_pilot_database() {
+        let mut a = app("points");
+        a.advanced = false;
+        write(&mut a, Field::Database, "203.0.113.7");
+        assert_eq!(a.settings.pilots, Pilots::At("203.0.113.7:7701".into()));
+        let t = all_text(&a);
+        assert!(t.contains("the pilot database at 203.0.113.7:7701"), "{t}");
+        assert!(t.contains("[Start the directory]"), "{t}");
+    }
+
     #[test]
     fn a_new_one_asks_one_thing() {
         use accounts::pilot::{make, Found};
@@ -2230,7 +2258,14 @@ mod tests {
             let all = all.iter().flat_map(|l| l.left.iter().chain(&l.right));
             all.filter_map(|p| p.hit).collect::<Vec<_>>()
         };
-        assert_eq!(buttons(&b), [Hit::Connect, Hit::Advanced(true)]);
+        assert_eq!(
+            buttons(&b),
+            [
+                Hit::Type(Field::Database),
+                Hit::Connect,
+                Hit::Advanced(true)
+            ]
+        );
         assert!(b.tabs().is_empty());
         // Nothing typed, or nobody there: it asks on.
         press(&mut b, Hit::Connect);

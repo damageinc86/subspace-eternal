@@ -1442,8 +1442,11 @@ impl Desk {
         }
         self.labels(&id, &n.steps, &n.label, now);
         self.news.push((id, 0));
-        self.log
-            .push(format!("new pilot \"{}\"", plain(&n.name, 40)));
+        // (Whoever runs a pilot database has no business with who is in it.)
+        self.log.push(match self.tickets.given() {
+            true => "a new pilot".into(),
+            false => format!("new pilot \"{}\"", plain(&n.name, 40)),
+        });
         Ok(Tell::Done)
     }
 

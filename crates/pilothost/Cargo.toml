@@ -1,0 +1,18 @@
+[package]
+name = "pilothost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "subspace-eternal-pilot-database"
+path = "src/main.rs"
+
+[dependencies]
+accounts = { path = "../accounts" }
+directory = { path = "../directory" }
+look = { path = "../look" }
+macroquad = { version = "0.4", default-features = false }
+net = { path = "../net" }
+zones = { path = "../zones" }

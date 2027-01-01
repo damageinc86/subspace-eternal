@@ -202,6 +202,17 @@ impl Settings {
         }
     }
 
+    /// Of the pilot database in `dir`, or of a new one.
+    pub fn open_database(dir: &Path) -> Settings {
+        let mut s = match dir.join(SETTINGS).exists() {
+            true => Settings::open(dir),
+            false => Settings::database(),
+        };
+        (s.zones, s.pilots) = (false, Pilots::Here);
+        s.alone();
+        s
+    }
+
     pub fn open(dir: &Path) -> Settings {
         let b = veil::read(&dir.join(SETTINGS), Lock::default()).unwrap_or_default();
         Settings::parse(&String::from_utf8_lossy(&b))
