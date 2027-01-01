@@ -491,11 +491,15 @@ pub struct Pass {
     pub name: String,
     /// His story; it proves itself. (None: too long, the zone knows it.)
     pub told: Option<Told>,
+    /// For this zone ([`crate::ticket`]).
+    pub ticket: Option<Vec<u8>>,
 }
 
 impl Pass {
     pub fn encode(&self) -> Vec<u8> {
-        let w = W::new(3).text(&self.name).u8(u8::from(self.told.is_some()));
+        let w = W::new(4).text(&self.name);
+        let w = w.bytes(self.ticket.as_deref().unwrap_or_default());
+        let w = w.u8(u8::from(self.told.is_some()));
         match &self.told {
             Some(t) => t.write(w),
             None => w,
@@ -505,11 +509,12 @@ impl Pass {
 
     pub fn decode(b: &[u8]) -> Option<Pass> {
         let mut r = R(b);
-        if r.u8()? != 3 {
+        if r.u8()? != 4 {
             return None;
         }
         Some(Pass {
             name: r.text(64)?,
+            ticket: Some(r.bytes(crate::ticket::LONGEST)?).filter(|t| !t.is_empty()),
             told: match r.flag()? {
                 true => Some(Told::read(&mut r)?),
                 false => None,
@@ -823,6 +828,7 @@ impl Account {
         Pass {
             name: self.name.clone(),
             told: told.filter(|t| t.write(W(Vec::new())).0.len() <= PASS),
+            ticket: None,
         }
     }
 

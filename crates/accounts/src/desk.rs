@@ -900,6 +900,12 @@ impl Desk {
                 self.about_names(v, now);
                 return fine;
             }
+            Say::Join(_) if self.tickets.given() => {
+                // (He would get a copy of everybody, and a say in names.)
+                v.link
+                    .close("This is a pilot database: it can't be linked with directories.");
+                return false;
+            }
             Say::Join(c) => return self.joined_by(v, *c, now),
             _ => {}
         }

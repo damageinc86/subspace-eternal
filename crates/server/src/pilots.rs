@@ -3,19 +3,20 @@
 
 use crate::arena::House;
 use crate::book::Book;
+use crate::gate::{Gate, Knock, ANOTHER};
 use crate::played::Played;
 use accounts::board::zone_line;
 use accounts::book::{Deed, WAIT};
 use accounts::people::{Parcel, People, Word};
 use accounts::pilot::{unix, Pass};
-use accounts::say::{proven_directory, Say, Tell};
+use accounts::say::{proven_directory, ticket_words, Say, Tell};
 use accounts::swap::{Kind, Mate};
 use accounts::talk::{Down, Up, MOST_OFFERED};
 use net::cert::Identity;
 use net::directory::PORT;
 use net::link::{Link, LinkEvent};
 use net::msg::W;
-use net::player::Id;
+use net::player::{signed_words, Id, NOBODY};
 use net::quic::{connect_to, is_home, Reach, Target};
 use net::veil::{self, Lock};
 use std::collections::{HashMap, VecDeque};
@@ -55,6 +56,10 @@ struct Inner {
     /// The group of our directory's new pilots; none: it never had any.
     mark: Option<Id>,
     now: PilotsNow,
+    /// Who has a ticket, or needs none.
+    gate: Gate,
+    /// The line to the database stands.
+    there: bool,
 }
 
 pub struct Roll {
@@ -82,6 +87,17 @@ fn read_id(t: &str) -> Option<Id> {
         *b = u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()?;
     }
     Some(id)
+}
+
+/// What everybody may know of them.
+#[derive(Clone, Copy, Debug)]
+pub struct AboutPilots {
+    /// Which group, if any.
+    pub pilots: Option<Id>,
+    /// Whether guests may come in.
+    pub guests: bool,
+    /// Pilots need tickets ([`crate::gate`]).
+    pub tickets: bool,
 }
 
 /// Somebody at the door, as the zone takes him.
@@ -183,12 +199,16 @@ impl Roll {
             pilots: people.len() as u32,
             ..Default::default()
         };
+        let mut gate = Gate::open(dir);
+        log.extend(gate.wrong.take().map(|w| format!("ERROR {w}")));
         let roll = Roll {
             dir: dir.to_owned(),
             inner: Mutex::new(Inner {
                 people,
                 mark,
                 now: state,
+                gate,
+                there: false,
             }),
             off: (last, now),
             guests: AtomicBool::new(guests),
@@ -201,11 +221,14 @@ impl Roll {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Which group of pilots, if any, and whether guests may come in: for
-    /// the games.
-    pub fn about(&self) -> (Option<Id>, bool) {
-        let id = self.inner().mark;
-        (id, id.is_none() || self.guests.load(Relaxed))
+    /// For the games.
+    pub fn about(&self) -> AboutPilots {
+        let i = self.inner();
+        AboutPilots {
+            pilots: i.mark,
+            guests: i.mark.is_none() || self.guests.load(Relaxed),
+            tickets: i.gate.asks(),
+        }
     }
 
     pub fn now(&self) -> PilotsNow {
@@ -217,9 +240,28 @@ impl Roll {
         self.inner().now.guests = may;
     }
 
-    /// Who has this key (proven already) and brings this pass along. `Err`:
-    /// he doesn't get in, and why.
-    pub fn take(&self, key: &Id, name: &str, pass: Option<&Pass>) -> Result<Taken, String> {
+    /// The owner's word: the pilot database that is there now is the right one.
+    pub fn take_new_database(&self) {
+        let mut i = self.inner();
+        i.gate.take_new_one();
+        i.now.other = false;
+        self.now.store(true, Relaxed);
+    }
+
+    /// (Written down now and then, and at the end.)
+    fn keep_gate(&self) -> Result<(), String> {
+        self.inner().gate.save()
+    }
+
+    /// Who has this key (proven already, for this connection) and brings this
+    /// pass along. `Err`: he doesn't get in, and why.
+    pub fn take(
+        &self,
+        key: &Id,
+        name: &str,
+        pass: Option<&Pass>,
+        connection: &[u8; 32],
+    ) -> Result<Taken, String> {
         // ("^" in front is the zone's to give.)
         let typed = crate::name::clean(name.trim_start_matches(['^', ' ']));
         let now = unix();
@@ -250,6 +292,17 @@ impl Roll {
         match who {
             Some((id, true)) => {
                 let s = p.story(&id).ok_or("?")?;
+                let knock = Knock {
+                    pilot: id,
+                    device: *key,
+                    last: s.face().last,
+                    ticket: pass.and_then(|p| p.ticket.as_deref()),
+                    connection: *connection,
+                    there: i.there,
+                };
+                i.gate.lets_in(&knock, now)?;
+                let p = &i.people;
+                let s = p.story(&id).ok_or("?")?;
                 let f = s.view(now);
                 let story = match f.open.is_empty() {
                     true => Vec::new(),
@@ -259,7 +312,7 @@ impl Roll {
                         t.write(W(Vec::new())).0
                     }
                 };
-                let name = name(&id);
+                let name = p.shown(&id).unwrap_or_default();
                 Ok(Taken::Pilot {
                     warnings: (f.open.iter())
                         .map(|o| warning(&name, &o.deed, s.due(o)))
@@ -345,6 +398,21 @@ impl Roll {
         (all, unknown.filter(|_| !self.inner().people.is_empty()))
     }
 
+    /// The database at the other end, as it proved: is it ours? `own`: one of
+    /// the zone's own directories led there; nobody else's brings a new one.
+    fn meet(&self, own: bool, key: &Id, tickets: Option<&Id>, its: u64) -> Result<(), String> {
+        let mut i = self.inner();
+        if !own && !i.gate.has_met() {
+            return match i.gate.asks() || tickets.is_some() {
+                true => Err(ANOTHER.into()),
+                false => Ok(()),
+            };
+        }
+        i.gate.met(key, tickets, its, unix())?;
+        i.now.other = false;
+        Ok(())
+    }
+
     fn stamp(&self) {
         let at = self.dir.join("on.txt");
         let _ = veil::write(&at, Lock::default(), unix().to_string().as_bytes());
@@ -417,6 +485,7 @@ impl Clerk {
         zone: (&Identity, &str),
     ) -> Clerk {
         let mut log = Vec::new();
+        roll.inner().gate.zone = zone.0.fingerprint();
         let played = Played::open(&roll.dir, zone.0.clone());
         let played = played.map_err(|e| log.push(format!("ERROR {e}"))).ok();
         let known = veil::read_text(&roll.dir.join("known.txt"), Lock::default());
@@ -455,6 +524,9 @@ impl Clerk {
     pub fn tick(&mut self, now: u32, directories: &[String]) {
         if now.is_multiple_of(STAMP) {
             self.roll.stamp();
+            if let Err(e) = self.roll.keep_gate() {
+                self.log.push(format!("ERROR {e}"));
+            }
         }
         if now.is_multiple_of(LOOK) {
             self.look();
@@ -629,6 +701,7 @@ impl Clerk {
     /// The zone stops.
     pub fn shut_down(&mut self) -> Result<(), String> {
         self.roll.stamp();
+        self.roll.keep_gate()?;
         self.played.as_mut().map_or(Ok(()), |p| p.close(unix()))?;
         self.send_played();
         Ok(())
@@ -636,6 +709,7 @@ impl Clerk {
 
     fn hang_up(&mut self) {
         (self.welcome, self.has) = (false, None);
+        self.roll.inner().there = false;
         if let Some(mut l) = self.link.take() {
             l.close("");
         }
@@ -742,6 +816,7 @@ impl Clerk {
                 Some(Down::Welcome) => {
                     let here = self.played.as_ref().map(Played::all);
                     self.welcome = true;
+                    self.roll.inner().there = true;
                     // (Perhaps another directory than before.)
                     self.offered.clear();
                     self.wanted.clear();
@@ -805,6 +880,9 @@ impl Clerk {
                     mark,
                     marks,
                     known,
+                    now,
+                    tickets,
+                    tickets_sig,
                     ..
                 }),
                 Step::Which,
@@ -813,14 +891,21 @@ impl Clerk {
                 if !proven_directory(&key, &c, &proof) {
                     return Err("The directory couldn't prove which one it is.".into());
                 }
-                if self.roll.about().0.is_none() {
+                if self.roll.about().pilots.is_none() {
                     self.log.push("pilots: this zone knows pilots now".into());
                 }
                 let all = self.places();
                 let own = self.directories.contains(&all[self.turn % all.len()]);
+                let gives = tickets != NOBODY;
+                if gives && !signed_words(&key, &ticket_words(&tickets), &tickets_sig) {
+                    return Err("The directory couldn't prove which one it is.".into());
+                }
+                self.roll
+                    .meet(own, &key, gives.then_some(&tickets), now)
+                    .inspect_err(|_| self.roll.inner().now.other = true)?;
                 // (Another group's directory changes nothing for the games
                 // while one of our own is only away.)
-                if own || self.roll.about().0.is_none() {
+                if own || self.roll.about().pilots.is_none() {
                     self.roll.follow(mark)?;
                 }
                 self.learn_places(known);

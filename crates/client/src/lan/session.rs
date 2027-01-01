@@ -3339,7 +3339,7 @@ mod tests {
         let k = w.allowed(l.id(a), sim::weapon::WeaponKind::Bomb(bomb));
         let b = k.bomb().unwrap();
         assert!(b.shrapnel_count <= most.shrapnel_max && b.emp == most.emp_bomb);
-        assert_eq!(b.remaining_bounces, most.bomb_bounce_count.into());
+        assert_eq!(b.remaining_bounces, u32::from(most.bomb_bounce_count));
     }
 
     fn deploys_bots(delay: u32, loss: u32, jitter: u32) {

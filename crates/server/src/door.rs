@@ -137,6 +137,10 @@ impl Door {
                             c.roll.set_guests(*may);
                             (self.keep_guests.as_mut()).map_or(Ok(()), |k| k(*may))
                         }
+                        (Wish::NewDatabase, Some(c)) => {
+                            c.roll.take_new_database();
+                            Ok(())
+                        }
                         _ => l.wish(&wish),
                     };
                     if let Err(why) = done {
@@ -291,7 +295,6 @@ impl Door {
     fn show(&mut self, v: &mut Visitor) {
         let a = &self.about;
         let known = self.clerk.as_ref().map(|c| c.roll.about());
-        let (pilots, guests) = known.unwrap_or((None, true));
         let zone = ToClient::Zone {
             zone: a.zone.clone(),
             zone_name: a.zone_name.clone(),
@@ -299,8 +302,9 @@ impl Door {
             arenas: a.arenas.clone(),
             files: a.files.len() as u16,
             public: a.public,
-            pilots,
-            guests,
+            pilots: known.and_then(|k| k.pilots),
+            guests: known.is_none_or(|k| k.guests),
+            tickets: known.is_some_and(|k| k.tickets),
         };
         v.link.send(true, zone.encode());
         for some in a.files.chunks(LISTED) {

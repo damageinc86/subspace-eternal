@@ -39,6 +39,9 @@ const MOST_MESSAGES: u32 = 40;
 const CLOSED: &str = "Players can't reach your zone from the internet. Its port is probably \
                       closed on your router: press [How?] on the Zone page.";
 
+/// To who asks a pilot database for zones.
+pub const NO_ZONES: &str = "This is a pilot database. It has no list of zones: type the address \
+                            of a directory.";
 /// To who asks a directory that knows none.
 pub const NO_PILOTS: &str = "This directory has no pilot database.";
 
@@ -169,6 +172,8 @@ impl Keeper {
 
 pub struct List {
     pub pilots: Keeper,
+    /// It lists zones; else it is here for pilots only.
+    pub lists: bool,
     outside: Box<dyn Acceptor>,
     fingerprint: Fingerprint,
     pub name: String,
@@ -214,6 +219,7 @@ impl List {
     pub fn new(outside: Box<dyn Acceptor>, fingerprint: Fingerprint, name: &str) -> List {
         List {
             pilots: Keeper::Off,
+            lists: true,
             outside,
             fingerprint,
             name: name.to_owned(),
@@ -358,6 +364,9 @@ impl List {
                             build of Subspace Eternal."
                         .into(),
                 );
+            }
+            if !self.lists {
+                return Err(NO_ZONES.into());
             }
             match (Ask::decode(&m), &mut v.kind) {
                 (Some(Ask::List), Kind::New | Kind::Game) => {

@@ -74,6 +74,8 @@ pub enum Hit {
     RemoveDirectory(usize),
     /// May players without an account come in?
     Guests(bool),
+    /// The pilot database that is there now is the right one.
+    NewDatabase,
     /// Arena and player: an owner or no longer.
     Owner(u16, u16, bool),
     /// Arena and player: put him out; the same for one who left lately.
@@ -709,7 +711,7 @@ impl App {
         let checked = match &w {
             Wish::Add(d) => directory_address(d).map(Wish::Add),
             Wish::Address(a) => players_address(a).map(Wish::Address),
-            Wish::Remove(_) | Wish::Guests(_) => Ok(w),
+            Wish::Remove(_) | Wish::Guests(_) | Wish::NewDatabase => Ok(w),
         };
         let w = match checked {
             Ok(w) => w,
@@ -736,6 +738,8 @@ impl App {
                 Wish::Remove(d) => s.directories.retain(|x| *x != d),
                 Wish::Address(a) => s.address = a,
                 Wish::Guests(may) => s.guests = may,
+                // (Asked only of a zone that runs.)
+                Wish::NewDatabase => {}
             }
         }
         self.save();
@@ -993,6 +997,7 @@ impl App {
                 }
             }
             Hit::Guests(may) => self.wish(Wish::Guests(may)),
+            Hit::NewDatabase => self.wish(Wish::NewDatabase),
             Hit::Owner(arena, player, is) => {
                 if let Some(r) = self.controls() {
                     let there = r.arenas.get(arena as usize).map(|a| &a.1.people);
@@ -1443,6 +1448,10 @@ impl App {
             });
             if p.knows && p.state != "in use" {
                 out.push(Line::from(bad(format!("    {}", p.state))));
+                if p.other {
+                    let b = button("[Take the new one]", Hit::NewDatabase);
+                    out.push(Line::from(grey("    Only if you know why: ")).end(b));
+                }
             }
         }
         let (word, other) = if guests {
@@ -2088,7 +2097,11 @@ mod tests {
     }
 
     fn until(a: &mut App, f: impl Fn(&App) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        until_in(a, 20, f);
+    }
+
+    fn until_in(a: &mut App, seconds: u64, f: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(seconds);
         while !f(a) {
             a.update(Input::default());
             assert!(
@@ -2839,6 +2852,143 @@ mod tests {
         let log = a.log.iter().cloned().collect::<Vec<_>>().join("\n");
         assert!(!log.contains("127.0.0.1"), "{log}");
         drop(d);
+    }
+
+    /// A pilot database of its own, and a directory that points to it.
+    #[test]
+    fn a_zone_asks_for_tickets() {
+        use accounts::pilot::{make, Account, Found, Talk};
+        use net::link::Link;
+        use net::msg::Who;
+        accounts::lock::light_work();
+        let (mut a, base) = app("app-tickets");
+        a.load(&a.found[0].path.clone());
+        write(&mut a, Field::Port, "29230");
+        let set = directory::Settings {
+            port: 29240,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&base.join("db"), &set).unwrap();
+        let to_it = directory::Settings {
+            port: 29250,
+            pilots: directory::Pilots::At(format!("127.0.0.1:{}", db.port())),
+            ..Default::default()
+        };
+        let d = directory::start(&base.join("dir"), &to_it).unwrap();
+        write(&mut a, Field::Directory, &format!("127.0.0.1:{}", d.port()));
+        a.start();
+        until(&mut a, |a| a.connected() && all_text(a).contains("0 known"));
+        let talk = |port: u16| {
+            let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+            match Talk::begin(Box::new(net::quic::connect(to, None).unwrap())) {
+                Ok(Found::Here(t)) => t,
+                _ => panic!(),
+            }
+        };
+        let pw = "seven red tigers";
+        let mut dave = make(
+            &base.join("home"),
+            &mut talk(db.port()),
+            ("Dave", pw, ""),
+            "",
+            None,
+        )
+        .unwrap();
+        let port = a.port();
+        let zone = {
+            let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+            let l = net::quic::connect(to, None).unwrap();
+            let began = Instant::now();
+            loop {
+                if let Some(f) = l.server() {
+                    break f;
+                }
+                assert!(began.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let with = |d: &Account, ticket: Option<Vec<u8>>| {
+            let pass = accounts::pilot::Pass { ticket, ..d.pass() };
+            Who::Pass(pass.encode())
+        };
+        // (The line to the database has to stand.)
+        until(&mut a, |a| {
+            all_text(a).contains("in use") || all_text(a).contains("1 known")
+        });
+        let no = knock(port, &dave.key, with(&dave, None)).unwrap_err();
+        assert!(no.contains("got no ticket"), "{no}");
+        let t = dave.ticket(&mut talk(db.port()), &zone).unwrap();
+        let in_he_is = knock(port, &dave.key, with(&dave, Some(t.clone())));
+        assert_eq!(in_he_is.unwrap().0, "Dave");
+        let no = knock(port, &dave.key, with(&dave, Some(t))).unwrap_err();
+        assert!(no.contains("no longer good"), "{no}");
+        let guest = net::player::Key::at(&base.join("guest.key")).unwrap();
+        let eve = knock(port, &guest, Who::Guest("Eve".into()));
+        assert_eq!(eve.unwrap().0, "^Eve");
+        // To another arena: the same connection, and no ticket any more.
+        let t = dave.ticket(&mut talk(db.port()), &zone).unwrap();
+        let mut l = enter(port, &dave.key, with(&dave, Some(t)));
+        until(&mut a, |a| all_text(a).contains("1 known"));
+        let c = l.connection().unwrap();
+        let again = net::msg::ToServer::Hello {
+            protocol: net::msg::PROTOCOL,
+            version: "x".into(),
+            arena: 0,
+            who: with(&dave, None),
+            ship: 0,
+            host_secret: 0,
+            key: dave.key.id(),
+            proof: dave.key.prove(&c),
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        l.send(true, again.encode());
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(1) {
+            if let Some(net::link::LinkEvent::Closed(why)) = l.poll() {
+                panic!("{why}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        l.close("");
+        // The database is away: he was here lately; Ann never was.
+        let mut ann = make(
+            &base.join("pc"),
+            &mut talk(db.port()),
+            ("Ann", pw, ""),
+            "",
+            None,
+        )
+        .unwrap();
+        ann.refresh(&mut talk(db.port())).unwrap();
+        drop(db);
+        until(&mut a, |a| {
+            all_text(a).contains("doesn't answer") || all_text(a).contains("shut down")
+        });
+        assert_eq!(knock(port, &dave.key, with(&dave, None)).unwrap().0, "Dave");
+        let no = knock(port, &ann.key, with(&ann, None)).unwrap_err();
+        assert!(no.contains("can't be reached"), "{no}");
+        // Another one in its place isn't taken before the owner says so.
+        std::fs::remove_dir_all(base.join("db")).unwrap();
+        let db = directory::start(&base.join("db"), &set).unwrap();
+        // (It looks again after half a minute.)
+        until_in(&mut a, 70, |a| {
+            all_text(a).contains("another pilot database than before")
+        });
+        let who = ("Carl", pw, "");
+        let mut carl = make(&base.join("lap"), &mut talk(db.port()), who, "", None).unwrap();
+        let t = carl.ticket(&mut talk(db.port()), &zone).unwrap();
+        assert!(knock(port, &carl.key, with(&carl, Some(t))).is_err());
+        press(&mut a, Hit::NewDatabase);
+        until_in(&mut a, 70, |a| {
+            all_text(a).contains("in use")
+                || a.remote
+                    .as_ref()
+                    .is_some_and(|r| r.pilots.state == "in use")
+        });
+        let t = carl.ticket(&mut talk(db.port()), &zone).unwrap();
+        let in_he_is = knock(port, &carl.key, with(&carl, Some(t)));
+        assert_eq!(in_he_is.unwrap().0, "Carl");
+        drop((db, d));
     }
 
     #[test]

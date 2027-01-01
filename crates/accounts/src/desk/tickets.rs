@@ -18,6 +18,12 @@ const NONE: &str = "This directory gives no tickets.";
 #[derive(Default)]
 pub(super) struct Tickets(Option<[u8; 32]>);
 
+impl Tickets {
+    pub(super) fn given(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 impl Desk {
     /// From now on, as in every start before.
     pub fn give_tickets(&mut self) -> Result<(), String> {

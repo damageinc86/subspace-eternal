@@ -16,6 +16,7 @@ pub mod pilots;
 mod place;
 pub mod profile;
 pub mod session;
+mod ticket;
 pub mod witness;
 
 #[cfg(test)]
@@ -101,6 +102,9 @@ enum Stage {
     Getting(From, Download),
     /// Files go into the folders, and the zone is made ready.
     Placing(PlacingThread),
+    /// The zone is ready; our pilot's ticket for its door is fetched. (Not
+    /// before: it is good for minutes only.)
+    Ticket(ticket::Fetching),
     /// Said hello.
     Waiting,
     /// Let in: what comes after waits for [`Lan::enter`].
@@ -120,6 +124,10 @@ struct Joining {
     agreed: Option<bool>,
     /// The same once more, after a question.
     again: Then,
+    /// The zone wants tickets of pilots.
+    tickets: bool,
+    /// Why we have none.
+    without: Option<String>,
 }
 
 /// So long the beacon has for our last page when we leave.
@@ -1597,6 +1605,8 @@ impl Lan {
             home,
             agreed: None,
             again,
+            tickets: false,
+            without: None,
         });
         Ok(())
     }
@@ -1632,12 +1642,13 @@ impl Lan {
     }
 
     /// `connection`: this connection's number, which our key proves us on.
+    /// `pass`: with a ticket in it, for a zone that wants one.
     fn hello(
         &self,
         connection: Option<[u8; 32]>,
         arena: u16,
-        ship: ShipKind,
-        own: bool,
+        (ship, own): (ShipKind, bool),
+        pass: Option<accounts::pilot::Pass>,
     ) -> ToServer {
         // (A pilot's key and pass go to public zones only.)
         let pilot = self.account.as_ref().filter(|_| self.online && !own);
@@ -1648,7 +1659,7 @@ impl Lan {
             version: VERSION.into(),
             arena,
             who: match pilot {
-                Some(a) => Who::Pass(a.pass().encode()),
+                Some(a) => Who::Pass(pass.unwrap_or_else(|| a.pass()).encode()),
                 None => Who::Guest(self.profile.name.clone()),
             },
             ship: ship.index() as u8,
@@ -1657,6 +1668,25 @@ impl Lan {
             key: me.as_ref().map_or(net::player::NOBODY, |(k, _)| k.id()),
             proof: me.map_or([0; 64], |(k, c)| k.prove(&c)),
         }
+    }
+
+    /// Everything is ready: in, or first a ticket for our pilot.
+    fn at_the_door(&mut self, j: &mut Joining) -> Stage {
+        let who = self.account.as_ref().map(|a| (a.book, a.id));
+        let who = who.filter(|_| j.tickets && self.online && !j.own);
+        match who.zip(j.link.server()) {
+            Some((who, zone)) => {
+                let all = self.directories.addresses();
+                Stage::Ticket(ticket::fetch(&self.folder(), all, who, zone))
+            }
+            None => self.say_hello(j, None),
+        }
+    }
+
+    fn say_hello(&mut self, j: &mut Joining, pass: Option<accounts::pilot::Pass>) -> Stage {
+        let hello = self.hello(j.link.connection(), 0, (j.ship, j.own), pass);
+        j.link.send(true, hello.encode());
+        Stage::Waiting
     }
 
     /// `?go`: from the arena we're in to another of the zone. False if we
@@ -1670,7 +1700,7 @@ impl Lan {
         let own = s.welcome.host && !self.online;
         s.finish(GOODBYE);
         let mut link = s.into_link();
-        let hello = self.hello(link.connection(), arena as u16, ship, own);
+        let hello = self.hello(link.connection(), arena as u16, (ship, own), None);
         link.send(true, hello.encode());
         self.joining = Some(Joining {
             link,
@@ -1680,6 +1710,8 @@ impl Lan {
             home: !self.online,
             agreed: None,
             again: Then::Nothing,
+            tickets: false,
+            without: None,
         });
         true
     }
@@ -1706,6 +1738,7 @@ impl Lan {
             }
             Stage::Asking(..) => Some("Waiting for your answer".into()),
             Stage::Placing(_) => Some("Downloading zone: 100%".into()),
+            Stage::Ticket(_) => Some("Getting your ticket".into()),
             _ => None,
         }
     }
@@ -1767,11 +1800,7 @@ impl Lan {
         }
         // Work done elsewhere goes on whether or not something arrives.
         j.stage = match std::mem::replace(&mut j.stage, Stage::LetIn) {
-            Stage::Connecting if j.link.connection().is_some() => {
-                let hello = self.hello(j.link.connection(), 0, j.ship, j.own);
-                j.link.send(true, hello.encode());
-                Stage::Waiting
-            }
+            Stage::Connecting if j.link.connection().is_some() => self.say_hello(j, None),
             Stage::Checking(from, list, t) if t.is_finished() => {
                 let have = t.join().map_err(|_| "Your files can't be read.")?;
                 let d = Download::new(list, have);
@@ -1799,10 +1828,30 @@ impl Lan {
                 self.zone = Some(Arc::new(zone));
                 self.said.extend(said);
                 self.new_files = true;
-                let hello = self.hello(j.link.connection(), 0, j.ship, j.own);
-                j.link.send(true, hello.encode());
-                Stage::Waiting
+                self.at_the_door(j)
             }
+            Stage::Ticket(t) => match t.done() {
+                None => Stage::Ticket(t),
+                Some((r, took)) => {
+                    let ms = took.as_millis();
+                    let pass = match r {
+                        Ok(p) => {
+                            event(format_args!("lan: a ticket after {ms} ms"));
+                            // (What is new about him came with it.)
+                            let who = self.account.as_ref().map(|a| (a.book, a.id));
+                            let new = who.and_then(|w| pilots::open(&self.folder(), w).ok());
+                            self.account = new.or(self.account.take());
+                            Some(p)
+                        }
+                        Err(why) => {
+                            event(format_args!("lan: no ticket after {ms} ms: {why}"));
+                            j.without = Some(why);
+                            None
+                        }
+                    };
+                    self.say_hello(j, pass)
+                }
+            },
             Stage::Getting(from, mut d) => {
                 for a in d.asks() {
                     j.link.send(true, a.encode());
@@ -1820,7 +1869,13 @@ impl Lan {
             let m = match e {
                 LinkEvent::Message(m) => m,
                 LinkEvent::Closed(why) if why.is_empty() => return Err(session::LOST.into()),
-                LinkEvent::Closed(why) => return Err(why),
+                LinkEvent::Closed(why) => {
+                    // (The zone can't know what went wrong here.)
+                    return Err(match j.without.take() {
+                        Some(w) if why.contains("got no ticket") => format!("{why} ({w})"),
+                        _ => why,
+                    });
+                }
             };
             let Some(said) = ToClient::decode(&m) else {
                 event(format_args!(
@@ -1856,8 +1911,10 @@ impl Lan {
                     public,
                     pilots,
                     guests,
+                    tickets,
                 },
             ) => {
+                j.tickets = tickets;
                 self.set_online(public || !j.home);
                 self.zone_book = pilots;
                 if let Some(book) = pilots.filter(|_| self.online) {
@@ -1894,9 +1951,7 @@ impl Lan {
                 self.host_of = server::name::clean(&host);
                 if files == 0 {
                     self.zone = Some(Arc::new(Zone::built_in(&zone)?));
-                    let hello = self.hello(j.link.connection(), 0, j.ship, j.own);
-                    j.link.send(true, hello.encode());
-                    j.stage = Stage::Waiting;
+                    j.stage = self.at_the_door(j);
                 } else {
                     *about = Some((zone, host, files));
                 }
@@ -2239,6 +2294,8 @@ mod tests {
             home: true,
             agreed: None,
             again: Then::Nothing,
+            tickets: false,
+            without: None,
         });
         for id in [0, 5] {
             let at = Position::default();
@@ -2269,6 +2326,8 @@ mod tests {
             home: true,
             agreed: None,
             again: Then::Nothing,
+            tickets: false,
+            without: None,
         });
         beacon.send(true, vec![250, 1]);
         assert!(matches!(l.poll_joining(), Some(Err(e)) if e.contains("can't read")));
@@ -2578,11 +2637,14 @@ mod tests {
                 home: true,
                 agreed: None,
                 again: Then::Nothing,
+                tickets: false,
+                without: None,
             });
             let mut host = net.acceptor().accept().unwrap();
             let zone = ToClient::Zone {
                 pilots: None,
                 guests: true,
+                tickets: false,
                 zone: "x".into(),
                 zone_name: "X".into(),
                 host: "Eve".into(),
@@ -2853,10 +2915,13 @@ mod tests {
                 home,
                 agreed: None,
                 again: Then::Nothing,
+                tickets: false,
+                without: None,
             });
             let zone = ToClient::Zone {
                 pilots: None,
                 guests: true,
+                tickets: false,
                 zone: "svs".into(),
                 zone_name: "SVS".into(),
                 host: "Eve".into(),
@@ -3053,6 +3118,112 @@ mod tests {
         w.lines().iter().map(line).collect::<Vec<_>>().join("\n") + &q
     }
 
+    /// A public zone in the directory at `at`, with svs in two arenas.
+    fn night(h: &Lan, at: &str, port: u16) -> (Beacon, Arc<server::pilots::Roll>) {
+        let zone = Arc::new(Zone::built_in("svs").unwrap());
+        let about = About {
+            zone: zone.key.clone(),
+            zone_name: "Night".into(),
+            arenas: vec!["one".into(), "two".into()],
+            copies: zone.copies(),
+            version: VERSION.into(),
+            ..Default::default()
+        };
+        let arenas = (0..2)
+            .map(|_| -> server::Maker {
+                let zone = zone.clone();
+                Box::new(move || Ok(Box::new(host::Host::new(zone.host(0)?, "1"))))
+            })
+            .collect();
+        let roll = Arc::new(server::pilots::Roll::open(&h.base.join("roll"), true).0);
+        let public = server::Public {
+            bans: Default::default(),
+            roll: Some((roll.clone(), Box::new(|_| Ok(())))),
+            grounds: None,
+            port,
+            most: 9,
+            owner: [1; 32],
+            owners: Default::default(),
+            description: String::new(),
+            news: String::new(),
+            listed: server::listing::Listed {
+                directories: vec![at.to_owned()],
+                ..Default::default()
+            },
+        };
+        let id = Identity::make().unwrap();
+        let b = Beacon::start_public(about, &id, arenas, None, public).unwrap();
+        (b, roll)
+    }
+
+    /// The database is a program of its own; the directory points to it.
+    #[test]
+    fn a_pilot_enters_with_a_ticket() {
+        accounts::lock::light_work();
+        let _alone = alone();
+        let h = lan("tickethost");
+        let set = directory::Settings {
+            port: 47510,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let to_it = directory::Settings {
+            port: 47520,
+            pilots: directory::Pilots::At(format!("127.0.0.1:{}", db.port())),
+            ..Default::default()
+        };
+        let d = directory::start(&h.base.join("dir"), &to_it).unwrap();
+        let at = format!("127.0.0.1:{}", d.port());
+        let (b, roll) = night(&h, &at, 47530);
+        let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
+        wait(|| roll.about().pilots);
+        wait(|| (roll.now().state == "in use").then_some(()));
+        assert!(roll.about().tickets);
+        let player = |name: &str| {
+            let mut g = lan(name);
+            g.directories.add(&at).unwrap();
+            let folder = g.dir.join(ONLINE);
+            let mut t = pilots::any(&folder, std::slice::from_ref(&at)).unwrap();
+            let who = (name, "seven red tigers", "");
+            accounts::pilot::make(&folder, &mut t, who, "", None).unwrap();
+            g
+        };
+        let (mut ann, mut bob) = (player("Ann"), player("Bob"));
+        let ship = ShipKind::Warbird;
+        // At a typed address: whose zone it is the connection says.
+        ann.join(to.into(), None, Way::Typed, ship).unwrap();
+        let w = wait(|| ann.poll_joining()).unwrap();
+        assert_eq!((&w.name[..], w.pilot, w.arena), ("Ann", true, 0));
+        ann.enter(w, ship).unwrap();
+        // The database is gone. She goes on to another arena.
+        drop(db);
+        wait(|| (roll.now().state != "in use").then_some(()));
+        assert!(ann.go_to_arena(1, ship));
+        let w = wait(|| ann.poll_joining()).unwrap();
+        assert_eq!((&w.name[..], w.arena), ("Ann", 1));
+        ann.enter(w, ship).unwrap();
+        ann.leave();
+        // She comes back: she was here. Bob wasn't. Neither waits for long.
+        let began = Instant::now();
+        let w = wait(|| {
+            ann.join(to.into(), None, Way::Typed, ship).unwrap();
+            wait(|| ann.poll_joining()).ok()
+        });
+        assert_eq!(&w.name[..], "Ann");
+        bob.join(to.into(), None, Way::Typed, ship).unwrap();
+        let why = wait(|| bob.poll_joining()).unwrap_err();
+        assert!(why.contains("can't be reached"), "{why}");
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+        // It is back.
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let w = wait(|| {
+            bob.join(to.into(), None, Way::Typed, ship).unwrap();
+            wait(|| bob.poll_joining()).ok()
+        });
+        assert_eq!(&w.name[..], "Bob");
+        drop((db, d));
+    }
+
     /// A pilot is made in the window, flies in a zone, is asked for by a
     /// thief, and stopped; each through the real network code.
     #[test]
@@ -3105,7 +3276,7 @@ mod tests {
         let book = Some((Arc::new(book), places));
         let b = Beacon::start_public(about, &id, arenas, book, public).unwrap();
         let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
-        let known = wait(|| roll.about().0);
+        let known = wait(|| roll.about().pilots);
 
         let mut g = lan("pilotguest");
         g.profile.name = "Ann".into();

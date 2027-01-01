@@ -353,6 +353,7 @@ impl Desk {
                     }
                     // (An address may be somebody's home.)
                     Order::Listing(Wish::Address(_)) => "order: another address for players".into(),
+                    Order::Listing(Wish::NewDatabase) => "order: another pilot database".into(),
                     Order::Listing(Wish::Guests(_)) => "order: about pilots".into(),
                     Order::Listing(_) => "order: other directories".into(),
                     Order::Settings(_) => "order: other settings".into(),

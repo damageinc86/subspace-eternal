@@ -25,7 +25,7 @@ type Piece = panel::Piece<Hit>;
 type Input = panel::Input<Hit>;
 
 /// Which account: its book, and the pilot in it.
-type Which = (Id, Id);
+pub type Which = (Id, Id);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {

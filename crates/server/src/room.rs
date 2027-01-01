@@ -1531,7 +1531,7 @@ impl Room {
             return refuse("Too many are coming in at once. Try again in a moment.".into());
         }
         let taken = match &self.config.roll {
-            Some(r) => match r.take(&key, &wanted, pass.as_ref()) {
+            Some(r) => match r.take(&key, &wanted, pass.as_ref(), &connection) {
                 Ok(t) => t,
                 Err(why) => return refuse(why),
             },

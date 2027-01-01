@@ -23,6 +23,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zones::hosted::lock;
 
+pub use list::NO_ZONES;
+
+/// A pilot database's port, if none is typed. (A directory may run beside it.)
+pub const DATABASE_PORT: u16 = 7701;
 const SETTINGS: &str = "directory.txt";
 /// The account recovery codes are sent from.
 const MAIL: &str = "mail.txt";
@@ -66,6 +70,10 @@ pub struct Settings {
     pub links: Vec<String>,
     /// To begin a test network of its own, once, at the next start.
     pub begin: bool,
+    /// It lists zones. If not, it is a pilot database and nothing else: it
+    /// gives tickets for the doors of zones, and no directory links to it
+    /// (owner, 2026-12-31).
+    pub zones: bool,
 }
 
 /// For tests: how long the first directory may be gone until the next one stands in for it, and
@@ -92,11 +100,24 @@ impl Default for Settings {
             pilots: Pilots::Off,
             links: Vec::new(),
             begin: false,
+            zones: true,
         }
     }
 }
 
 impl Settings {
+    /// Of a new pilot database.
+    pub fn database() -> Settings {
+        Settings {
+            name: "Pilot database".into(),
+            port: DATABASE_PORT,
+            pilots: Pilots::Here,
+            begin: true,
+            zones: false,
+            ..Settings::default()
+        }
+    }
+
     pub fn text(&self) -> String {
         let mut out = format!(
             "; A directory of Directory Database Host (Subspace Eternal)\nname = {}\nport = {}\n",
@@ -117,6 +138,9 @@ impl Settings {
         for l in &self.links {
             out += &format!("link = {l}\n");
         }
+        if !self.zones {
+            out += "zones = no\n";
+        }
         if self.begin {
             out += "network = new test\n";
         }
@@ -132,12 +156,18 @@ impl Settings {
                 "name" if !v.is_empty() => s.name = plain(v, MAX_NAME),
                 "port" => s.port = v.parse().ok().filter(|p| *p >= 1024).unwrap_or(s.port),
                 "relay" => s.relay = v == "yes",
+                "zones" => s.zones = v != "no",
                 "network" => s.begin = v == "new test",
                 "pilots" if v == "here" => s.pilots = Pilots::Here,
                 "pilots" => {
                     // (Of before directories were equals.)
                     let backup = v.strip_prefix("backup of ");
-                    let a = Target::read(backup.unwrap_or(v), PORT).map(|a| a.text());
+                    let port = if backup.is_some() {
+                        PORT
+                    } else {
+                        DATABASE_PORT
+                    };
+                    let a = Target::read(backup.unwrap_or(v), port).map(|a| a.text());
                     s.pilots = match a {
                         Err(_) => Pilots::Off,
                         Ok(a) if backup.is_some() => {
@@ -161,7 +191,15 @@ impl Settings {
                 _ => {}
             }
         }
+        s.alone();
         s
+    }
+
+    /// A pilot database has no others to keep up with.
+    fn alone(&mut self) {
+        if !self.zones {
+            self.links.clear();
+        }
     }
 
     pub fn open(dir: &Path) -> Settings {
@@ -267,7 +305,13 @@ fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, String> {
+/// Who answers for pilots, as the settings say. `tickets`: it is a database.
+fn keeper(
+    dir: &Path,
+    p: &Pilots,
+    tickets: bool,
+    mail: &Arc<Mutex<Sender>>,
+) -> Result<Keeper, String> {
     Ok(match p {
         Pilots::Off => Keeper::Off,
         Pilots::At(a) => Keeper::At(a.clone()),
@@ -288,6 +332,9 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
                 let l = connect_to(Target::read(a, PORT)?, None, reach)?;
                 Ok(Box::new(l) as Box<dyn Link>)
             }));
+            if tickets {
+                desk.give_tickets()?;
+            }
             Keeper::Here(Box::new(desk))
         }
     })
@@ -363,6 +410,7 @@ fn written(
             )),
         }
     }
+    s.alone();
     *s != was
 }
 
@@ -421,8 +469,10 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let port = server.port();
     let mut list = List::new(Box::new(server), id.fingerprint(), &settings.name);
     list.relay = settings.relay;
+    list.lists = settings.zones;
+    let tickets = !settings.zones;
     let mail = Arc::new(Mutex::new(mail_account(dir)));
-    list.pilots = keeper(dir, &settings.pilots, &mail)?;
+    list.pilots = keeper(dir, &settings.pilots, tickets, &mail)?;
     let was = settings.pilots.clone();
     let settings = Arc::new(Mutex::new(settings.clone()));
     let (shown, log) = (Arc::<Mutex<Shown>>::default(), Arc::default());
@@ -451,7 +501,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                 while !stop.load(Relaxed) {
                     let wanted = held(&settings).pilots.clone();
                     if wanted != was {
-                        match keeper(&dir, &wanted, &mail) {
+                        match keeper(&dir, &wanted, tickets, &mail) {
                             Ok(k) => {
                                 list.pilots.shut_down();
                                 list.pilots = k;
@@ -502,11 +552,11 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                             list.log.push(format!("pilots: {why}"));
                         }
                         drop(s);
-                        let new = done.and_then(|()| keeper(&dir, &was, &mail));
+                        let new = done.and_then(|()| keeper(&dir, &was, tickets, &mail));
                         match new.or_else(|e| {
                             *held(&failed) = Some(e.clone());
                             list.log.push(format!("ERROR {e}"));
-                            keeper(&dir, &was, &mail)
+                            keeper(&dir, &was, tickets, &mail)
                         }) {
                             Ok(k) => list.pilots = k,
                             Err(e) => *held(&failed) = Some(e),
@@ -527,7 +577,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                                 *held(&failed) = Some(e);
                             }
                         }
-                        match keeper(&dir, &was, &mail) {
+                        match keeper(&dir, &was, tickets, &mail) {
                             Ok(k) => list.pilots = k,
                             Err(e) => *held(&failed) = Some(e),
                         }

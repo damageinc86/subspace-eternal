@@ -8,8 +8,8 @@ use crate::player::Note;
 /// Raised whenever the messages change, or the rules every player's game
 /// must share (20: walls as solid as they look; 21: King of the Hill; 22:
 /// Killer Wasp; 23: its numbers, and Team versus; 24: several of its matches
-/// at once); other versions are refused.
-pub const PROTOCOL: u16 = 24;
+/// at once; 25: tickets of a pilot database); other versions are refused.
+pub const PROTOCOL: u16 = 25;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -551,6 +551,8 @@ pub enum ToClient {
         /// without an account may come in.
         pilots: Option<crate::player::Id>,
         guests: bool,
+        /// Pilots need a ticket of its pilot database.
+        tickets: bool,
     },
     /// Some of the files, in order. The first of all is the crate.
     Files(Vec<FileInfo>),
@@ -1437,6 +1439,7 @@ impl ToClient {
                 public,
                 pilots,
                 guests,
+                tickets,
             } => W::new(24)
                 .text(cut(zone, MAX_NAME))
                 .text(cut(zone_name, MAX_NAME))
@@ -1446,7 +1449,8 @@ impl ToClient {
                 .u8(u8::from(*public))
                 .u8(u8::from(pilots.is_some()))
                 .raw(&pilots.unwrap_or_default())
-                .u8(u8::from(*guests)),
+                .u8(u8::from(*guests))
+                .u8(u8::from(*tickets)),
             ToClient::Files(f) => W::new(25).list(f, |w, f| {
                 let mut w = w.text(cut(&f.path, MAX_PATH)).u32(f.size);
                 w.0.extend(f.sha);
@@ -1624,6 +1628,7 @@ impl ToClient {
                     has.then_some(id)
                 },
                 guests: r.flag()?,
+                tickets: r.flag()?,
             },
             25 => ToClient::Files(r.list(|r| {
                 Some(FileInfo {
@@ -2085,6 +2090,7 @@ mod tests {
                 public: true,
                 pilots: Some([6; 32]),
                 guests: true,
+                tickets: true,
             },
             ToClient::Files(vec![FileInfo {
                 path: "maps/red/redstar.lvl".into(),

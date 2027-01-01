@@ -11,6 +11,7 @@ pub mod book;
 pub mod chain;
 pub mod control;
 pub mod door;
+pub mod gate;
 pub mod listing;
 pub mod name;
 pub mod pilots;
