@@ -250,6 +250,12 @@ that it still happens before fixing it.
 - **L76. `^` scores of somebody who has a pilot** (2027-01-01): what he plays as `^Name` while the PFRS is away doesn't count for his pilot. Scores from before he made his pilot do.
 - **L77. Directories with pilots of their own** (2027-01-01): the game makes no pilots there any more; the page for it in Directory Database Host goes with step 4. Until then such a directory's zones have `^` players only.
 - **L78. A PFRS set back to an older copy** (2027-01-01): passwords changed since then are the old ones again. Belongs to step 3.
+- **L79. The PFRS sends its emails itself** (owner, 2027-01-01: "ok that sounds good"), without a mail account: once the
+  game has a domain and a permanent server. Needs port 25 open, SPF or DKIM, and reverse DNS there; built into the
+  PFRS, no Haraka. Until then an account made for it. (Proton Mail: only paid, with a domain of one's own.)
+- **L80. A zone's address typed as a directory's** (2027-01-01; asked, not answered): Zone Host said "your program is
+  older" when the owner typed port 7650 instead of 7700. Say: "That is a zone, not a directory. A directory's port is
+  usually 7700."
 - **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
 
 - **L1.** Online play: designed and approved 2026-12-25
