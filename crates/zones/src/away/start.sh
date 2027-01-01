@@ -22,13 +22,25 @@ if ! ./"$program" --version; then
     exit 1
 fi
 
+# The download for a pilot database: one question, once.
+if [ -f new-database.txt ] && [ ! -f made.txt ]; then
+    echo
+    printf 'This makes a new pilot database here. What is it called? (Enter: Pilot database) '
+    read -r called || called=
+    ./"$program" --new-database "${called:-Pilot database}" || exit 1
+    [ "$(id -u)" != 0 ] || chown -R "$(stat -c %u:%g "$program")" made.txt data
+    echo
+fi
+
 # The download for a new directory: two questions, once.
 if [ -f new-directory.txt ] && [ ! -f made.txt ]; then
     echo
     echo "This makes a new directory here. Two questions:"
-    echo "Which directory shall it back up? Type the address of any one of the network."
+    echo "Who knows its pilots? For a pilot database type db and its address, such as:"
+    echo "  db 203.0.113.7:7701"
+    echo "Without one, type the address of any directory of the network: this one backs it up."
     printf '(Only for trying things out: type TEST for a network of its own.) '
-    while read -r other && [ -z "$other" ]; do printf 'Its address, or TEST: '; done
+    while read -r other && [ -z "$other" ]; do printf 'db and its address, another address, or TEST: '; done
     [ -n "$other" ] || exit 1
     case "$other" in [Tt][Ee][Ss][Tt]) other= ;; esac
     printf 'What is it called, for players? (Enter: My directory) '

@@ -44,6 +44,19 @@ fn main() -> std::process::ExitCode {
                 }
             }
         }
+        Some("--new-database") => {
+            let name = std::env::args().nth(2).unwrap_or_default();
+            match run::new_database(&root, &name) {
+                Ok(t) => {
+                    println!("{t}");
+                    0.into()
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1.into()
+                }
+            }
+        }
         Some(_) => {
             eprintln!("Run it without anything behind its name. See \"START HERE.txt\".");
             2.into()

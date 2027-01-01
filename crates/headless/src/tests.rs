@@ -641,6 +641,81 @@ fn real_2_reach() {
     }
 }
 
+/// A pilot database on a server, and a directory there that points to it.
+#[test]
+fn a_database_is_made_and_runs() {
+    use accounts::pilot::{enter, make, Found, Talk};
+    accounts::lock::light_work();
+    let base = testzone::folder("headless-database");
+    let (one, two) = (base.join("one"), base.join("two"));
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    run::new_database(&one, " Our pilots ").unwrap();
+    assert!(run::new_database(&one, "Again").is_err(), "it stays");
+    assert_eq!(run::port(&one), directory::DATABASE_PORT);
+    let port = |root: &Path, p: u16| {
+        let dir = root.join("data/directory");
+        let mut s = directory::Settings::open(&dir);
+        s.port = p;
+        s.save(&dir).unwrap();
+    };
+    port(&one, 29451);
+    assert!(run::new_directory(&two, "Two", "db no address at all").is_err());
+    run::new_directory(&two, "Two", "db 127.0.0.1:29451").unwrap();
+    port(&two, 29452);
+    let says = |at: &Path, what: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !run::last(at).contains(what) {
+            assert!(Instant::now() < end, "{what}: {}", run::last(at));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let (m, d) = (Machine::start(&one), Machine::start(&two));
+    says(
+        &one,
+        "The pilot database \"Our pilots\" runs on port 29451.",
+    );
+    says(&one, "Recovery emails: off");
+    says(
+        &two,
+        "Its pilots are those of the pilot database at 127.0.0.1:29451.",
+    );
+    let talk = |port: u16| {
+        let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+        Talk::begin(Box::new(net::quic::connect(to, None).unwrap())).unwrap()
+    };
+    let there = |port: u16| match talk(port) {
+        Found::Here(t) => t,
+        Found::Elsewhere(_) => panic!(),
+    };
+    assert!(matches!(talk(29452), Found::Elsewhere(a) if a == "127.0.0.1:29451"));
+    let who = ("Davefirst", "seven red tigers", "");
+    let dave = make(&base.join("pc"), &mut there(29451), who, "", None).unwrap();
+    // An account for emails is typed into a file, and taken from there.
+    let mail = one.join("mail.txt");
+    std::fs::write(&mail, "address = me@gmail.com\npassword = abcd efgh\n").unwrap();
+    says(&one, "Recovery emails: on");
+    assert!(!mail.exists());
+    says(&one, "Pilots: 1, 0 of them online.");
+    let t = run::last(&one);
+    assert!(!t.contains("Davefirst") && !t.contains("gmail"), "{t}");
+    // Nobody may say there whose name it is.
+    let orders = one.join("data/directory/directories.txt");
+    std::fs::write(&orders, "release Davefirst\n127.0.0.1:29452\n").unwrap();
+    while orders.exists() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    m.pull_the_plug().unwrap();
+    let m = Machine::start(&one);
+    says(&one, "Pilots: 1");
+    says(&one, "Recovery emails: on");
+    let who = ("Davefirst", "seven red tigers", dave.code());
+    let lap = enter(&base.join("laptop"), &mut there(29451), who, "").unwrap();
+    assert_eq!((lap.id, &lap.name[..]), (dave.id, "Davefirst"));
+    m.pull_the_plug().unwrap();
+    d.pull_the_plug().unwrap();
+}
+
 /// The download for a new directory: made where it runs, with nothing from home.
 #[test]
 fn a_directory_begins_on_the_server() {

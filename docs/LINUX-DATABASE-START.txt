@@ -1,0 +1,69 @@
+A PILOT DATABASE FOR A LINUX SERVER
+(Subspace Eternal)
+
+It knows the pilots of all zones: names, passwords (locked, nobody can read them)
+and squads. There is one for a whole community; directories point to it.
+
+It has no window and needs no graphics card, no desktop and nothing to be
+installed. It needs an ordinary 64-bit processor (x86-64).
+
+TO START IT
+1. Copy the file ending in .tar.gz to the server. (On a Windows PC the free
+   program WinSCP does that: your PC on the left, the server on the right.)
+2. Open the server's command line. (On your PC press the Windows key, type cmd,
+   press Enter, and type:  ssh root@ADDRESS  with the server's address.)
+3. Type these three lines, each followed by Enter:
+
+      tar xzf subspace-eternal-database-linux.tar.gz
+      cd subspace-eternal-database
+      sh start.sh
+
+4. It asks, only this once, what it is called. Press Enter for "Pilot database".
+5. It runs now, and by itself whenever the server starts.
+
+IF IT CAN'T BE REACHED
+Many providers have a firewall of their own. On the provider's website let
+port 7701, kind UDP, through. (Players' games connect to it, too.)
+
+TO POINT A DIRECTORY TO IT
+In Directory Database Host: [Use a pilot database, at this address...], and type
+the server's address with :7701 behind it. For a directory on a Linux server, in
+its folder:
+      echo "pilot database 203.0.113.7:7701" > data/directory/directories.txt
+
+HOW IS IT?
+      cat status.txt
+It says how many pilots there are, never who.
+
+EMAILS FOR FORGOTTEN PASSWORDS
+Make a new Google account only for this, turn on "2-Step Verification", and make
+an "app password" at myaccount.google.com/apppasswords (16 letters). Then make a
+file mail.txt in this folder with these two lines:
+      address = THE NEW ACCOUNT'S ADDRESS
+      password = THE 16 LETTERS
+Within seconds it is read and deleted, and status.txt says "Recovery emails: on".
+(Another provider: add lines "server = ..." and "port = ...".)
+
+COPIES
+The folder data/directory/copies has a copy of each of the last seven days, and
+one of each of the four weeks before. Only if a fault damaged the pilots:
+      echo "go back to 2026-12-28" > data/directory/directories.txt
+They are on the same disk: copy the whole folder "data" to another computer of
+yours now and then, while it is stopped.
+
+TO THROW ALL PILOTS AWAY AND BEGIN ANEW (while testing)
+      echo "new test network" > data/directory/directories.txt
+They are put aside, in a folder "pilots-old". Each zone must be told then that the
+new one is right: Zone Host, page Zone, [Take the new one].
+
+TO STOP IT
+      sh stop.sh
+
+A NEWER VERSION
+Stop it, unpack the newer file over this folder the same way, and start it. The
+pilots stay: they are in the folder "data". Don't delete that one.
+
+KEEP THE FOLDER "data" TO YOURSELF
+Whoever has it can pretend to be your pilot database.
+
+If something is wrong, the newest file in the folder "logs" says why.

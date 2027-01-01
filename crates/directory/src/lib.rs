@@ -232,11 +232,12 @@ impl Settings {
 /// The account codes are sent from, as kept in `dir`.
 pub fn mail_account(dir: &Path) -> Sender {
     let b = veil::read(&dir.join(MAIL), Lock::default()).unwrap_or_default();
-    let mut s = Sender::default();
-    for (k, v) in String::from_utf8_lossy(&b)
-        .lines()
-        .filter_map(|l| l.split_once('='))
-    {
+    read_mail(&String::from_utf8_lossy(&b), Sender::default())
+}
+
+/// What is written there; the rest as in `s`.
+pub fn read_mail(text: &str, mut s: Sender) -> Sender {
+    for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         let v = v.trim().to_owned();
         match k.trim() {
             "server" => s.server = v,
@@ -354,7 +355,8 @@ fn keeper(
 /// For a server without a window: addresses of other directories, one a line,
 /// in `directories.txt` beside the settings ("remove ..." takes one away; "this
 /// is the copy" gives a copied folder a key of its own; "new test network"
-/// puts the pilots aside and begins anew; in a test network "lead" makes this
+/// puts the pilots aside and begins anew; "pilot database 203.0.113.7:7701" has the pilots
+/// kept there; in a test network "lead" makes this
 /// directory the first one, "short times" and "real times" say how long the first one may be
 /// gone, "power cut" and "gone for good" let the first one play dead, and "catastrophe" makes it
 /// lose all it has, "release NAME" takes a name from the pilot who has it first; "go back to 2026-12-28" takes that day's copy of the pilots). It is deleted
@@ -375,6 +377,19 @@ fn written(
     }
     let was = s.clone();
     for l in t.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let begins = |w: &str| l.to_ascii_lowercase().starts_with(w);
+        // (A pilot database is nobody's to lead, or to give names with.)
+        if !s.zones && !begins("new test network") && !begins("go back to ") {
+            log.push("ERROR directories.txt: that isn't for a pilot database".into());
+            continue;
+        }
+        if begins("pilot database ") {
+            match Target::read(l["pilot database ".len()..].trim(), DATABASE_PORT) {
+                Ok(a) => s.pilots = Pilots::At(a.text()),
+                Err(e) => log.push(format!("ERROR directories.txt: {e}")),
+            }
+            continue;
+        }
         if l.eq_ignore_ascii_case("this is the copy") {
             copy.store(true, Relaxed);
             continue;

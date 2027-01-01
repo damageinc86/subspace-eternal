@@ -2988,6 +2988,9 @@ mod tests {
         let t = carl.ticket(&mut talk(db.port()), &zone).unwrap();
         let in_he_is = knock(port, &carl.key, with(&carl, Some(t)));
         assert_eq!(in_he_is.unwrap().0, "Carl");
+        // Nothing in the log opens a door, or says where somebody is.
+        let log = a.log.iter().cloned().collect::<Vec<_>>().join("\n");
+        assert!(!log.contains("eyJ") && !log.contains("127.0.0.1"), "{log}");
         drop((db, d));
     }
 
