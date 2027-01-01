@@ -4,7 +4,7 @@
 use crate::arena::SharedFile;
 use crate::control::Desk;
 use crate::listing::Listing;
-use crate::pilots::Clerk;
+use crate::pilots::{Clerk, Roll};
 use net::control::Wish;
 use net::directory::read_question;
 use net::link::{Acceptor, Link, LinkEvent, Met, Nobody};
@@ -59,6 +59,8 @@ pub struct Door {
     outside: Box<dyn Acceptor>,
     /// To each arena.
     arenas: Vec<Sender<Guest>>,
+    /// Where pilots are looked at first, on the way there ([`receive`]).
+    pub reception: Option<Sender<(usize, Guest)>>,
     /// From the arenas: players who go to another one.
     moving: Receiver<Guest>,
     visitors: Vec<Visitor>,
@@ -90,6 +92,17 @@ impl Acceptor for Corridor {
     }
 }
 
+/// Looks at those who come, one after the other, and sends them on: what takes
+/// time there (signatures, the disk) holds up no arena. Ends with the door.
+pub fn receive(roll: &Roll, from: &Receiver<(usize, Guest)>, arenas: &[Sender<Guest>]) {
+    for (arena, (link, hello)) in from {
+        roll.receive(&hello, &*link);
+        if let Some(Err(mut e)) = arenas.get(arena).map(|a| a.send((link, hello))) {
+            e.0 .0.close("This arena doesn't run any more.");
+        }
+    }
+}
+
 impl Door {
     pub fn new(
         about: Arc<About>,
@@ -102,6 +115,7 @@ impl Door {
             about,
             outside,
             arenas,
+            reception: None,
             moving,
             visitors: Vec::new(),
             log: Vec::new(),
@@ -130,6 +144,8 @@ impl Door {
         }
         if let Some(d) = &mut self.desk {
             self.log.extend(d.tick());
+            self.log
+                .extend(d.bans.trouble().map(|e| format!("ERROR {e}")));
             if let Some(l) = &mut self.listing {
                 for (seat, wish) in std::mem::take(&mut d.wanted) {
                     let done = match (&wish, &self.clerk) {
@@ -194,6 +210,15 @@ impl Door {
             _ => 0,
         };
         match self.arenas.get(arena) {
+            Some(_) if self.reception.is_some() => {
+                let to = self
+                    .reception
+                    .as_ref()
+                    .map(|r| r.send((arena, (link, hello))));
+                if let Some(Err(mut e)) = to {
+                    e.0 .1 .0.close("This zone doesn't run any more.");
+                }
+            }
             Some(a) => {
                 if let Err(mut e) = a.send((link, hello)) {
                     e.0 .0.close("This arena doesn't run any more.");

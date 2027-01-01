@@ -166,10 +166,10 @@ impl Gate {
         r.0.is_empty().then_some(())
     }
 
-    /// (Only if something is new.)
-    pub fn save(&mut self) -> Result<(), String> {
+    /// Where, and what, if something is new.
+    pub fn to_save(&mut self) -> Option<(PathBuf, Vec<u8>)> {
         if !self.changed {
-            return Ok(());
+            return None;
         }
         let none = Met {
             key: [0; 32],
@@ -191,9 +191,21 @@ impl Gate {
         for (n, t) in &self.used {
             w = w.raw(n).u64(*t);
         }
-        veil::write(&self.dir.join(FILE), Lock::default(), &w.0)?;
         self.changed = false;
-        Ok(())
+        Some((self.dir.join(FILE), w.0))
+    }
+
+    /// The next time, then.
+    pub fn not_saved(&mut self) {
+        self.changed = true;
+    }
+
+    #[cfg(test)]
+    fn save(&mut self) -> Result<(), String> {
+        let Some((at, b)) = self.to_save() else {
+            return Ok(());
+        };
+        veil::write(&at, Lock::default(), &b)
     }
 
     /// Pilots need a ticket here.

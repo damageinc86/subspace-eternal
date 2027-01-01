@@ -80,6 +80,15 @@ struct All {
 pub struct Bans {
     all: Mutex<All>,
     file: Option<PathBuf>,
+    /// The last one that writes, and what went wrong.
+    saving: Mutex<Option<std::thread::JoinHandle<()>>>,
+    trouble: std::sync::Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for Bans {
+    fn drop(&mut self) {
+        self.settle();
+    }
 }
 
 /// (Keys and homes are nobody's business.)
@@ -132,6 +141,8 @@ impl Bans {
         Ok(Bans {
             all: Mutex::new(all),
             file: Some(file),
+            saving: Mutex::default(),
+            trouble: Default::default(),
         })
     }
 
@@ -139,10 +150,37 @@ impl Bans {
         self.all.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// On a thread of its own, one after the other: a slow disk holds up
+    /// neither an arena nor who is at the door.
     fn save(&self, all: &All) -> Result<(), String> {
-        let Some(f) = &self.file else { return Ok(()) };
-        veil::write(f, Lock::default(), &write(&all.bans))
-            .map_err(|e| format!("The list of bans can't be saved ({e})."))
+        let Some(f) = self.file.clone() else {
+            return Ok(());
+        };
+        let b = write(&all.bans);
+        let mut last = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let (before, trouble) = (last.take(), self.trouble.clone());
+        let save = move || {
+            let _ = before.map(std::thread::JoinHandle::join);
+            if let Err(e) = veil::write(&f, Lock::default(), &b) {
+                let e = format!("The list of bans can't be saved ({e}).");
+                *trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+            }
+        };
+        let t = std::thread::Builder::new().name("bans".into()).spawn(save);
+        *last = Some(t.map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    /// Why the last change couldn't be saved; said once.
+    pub fn trouble(&self) -> Option<String> {
+        let mut t = self.trouble.lock().unwrap_or_else(|e| e.into_inner());
+        t.take()
+    }
+
+    /// Until all is on the disk.
+    pub fn settle(&self) {
+        let last = (self.saving.lock().unwrap_or_else(|e| e.into_inner())).take();
+        let _ = last.map(std::thread::JoinHandle::join);
     }
 
     /// Why he may not come in.
@@ -367,6 +405,7 @@ mod tests {
         assert_eq!(b.keeps_out(&eve, T), None);
         b.add(&eve, 10, "spam.", T).unwrap();
         // (After a restart of the zone, too.)
+        b.settle();
         let b = Bans::open(&dir).unwrap();
         assert_eq!(
             b.keeps_out(&eve, T + 90).unwrap(),

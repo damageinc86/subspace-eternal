@@ -506,7 +506,10 @@ impl Room {
         };
         let all: Vec<Id> = self.players.iter().map(|p| p.who.key).collect();
         let mut news = Vec::new();
-        for (p, s) in self.players.iter_mut().zip(roll.squads(&all)) {
+        let Some(squads) = roll.squads(&all) else {
+            return;
+        };
+        for (p, s) in self.players.iter_mut().zip(squads) {
             if !p.guest && p.squad != s {
                 news.push((p.id, s.clone()));
                 p.squad = s;
@@ -514,6 +517,15 @@ impl Room {
         }
         if !news.is_empty() {
             self.tell_others(usize::MAX, true, &ToClient::Squads(news));
+        }
+    }
+
+    /// What came in since the last tick goes on at once, as in the original's
+    /// servers: waiting for `next`, the tick it belongs to, would cost 5 ms on
+    /// average.
+    pub fn pass_on(&mut self, next: u32) {
+        for i in 0..self.players.len() {
+            self.listen(i, next);
         }
     }
 
@@ -2494,6 +2506,22 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(xs, [100, 103]);
         assert_eq!(all(&mut a), [], "nobody hears about himself");
+    }
+
+    /// A position doesn't wait for the next tick.
+    #[test]
+    fn what_comes_in_goes_on_at_once() {
+        let mut t = Test::new();
+        let (mut a, mut b) = (t.join("a"), t.join("b"));
+        t.run(3);
+        all(&mut b);
+        a.send(false, ToServer::Position(at(t.now, 8000)).encode());
+        t.net.advance();
+        t.room.pass_on(t.now + 1);
+        t.net.advance();
+        let came = all(&mut b);
+        let is = |m: &ToClient| matches!(m, ToClient::Position { at, .. } if at.x == 8000);
+        assert!(came.iter().any(is), "{came:?}");
     }
 
     #[test]

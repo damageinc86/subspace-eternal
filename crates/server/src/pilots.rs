@@ -15,14 +15,14 @@ use accounts::talk::{Down, Up, MOST_OFFERED};
 use net::cert::Identity;
 use net::directory::PORT;
 use net::link::{Link, LinkEvent};
-use net::msg::W;
-use net::player::{signed_words, Id, NOBODY};
+use net::msg::{ToServer, Who, PROTOCOL, W};
+use net::player::{proven, signed_words, Id, NOBODY};
 use net::quic::{connect_to, is_home, Reach, Target};
 use net::veil::{self, Lock};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard, Weak};
+use std::sync::{Mutex, MutexGuard, TryLockError, Weak};
 
 /// A directory without an answer is tried again.
 const AGAIN: u32 = 3000;
@@ -73,6 +73,18 @@ pub struct Roll {
     guests: AtomicBool,
     /// The owner changed something: don't wait until the next try.
     now: AtomicBool,
+    /// What [`Roll::receive`] found out about who is on his way to an arena.
+    received: Mutex<HashMap<[u8; 32], Received>>,
+    /// Since when those who came are known.
+    came: Mutex<HashMap<Id, u64>>,
+}
+
+/// Looked at already: an arena never waits for the disk or a signature, as all
+/// who fly there would (owner, 2027-01-01).
+struct Received {
+    key: Id,
+    life: Weak<()>,
+    said: Result<Taken, String>,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -103,7 +115,7 @@ pub struct AboutPilots {
 }
 
 /// Somebody at the door, as the zone takes him.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Taken {
     /// The zone knows no pilots: names are as they are typed.
     AsTyped(String),
@@ -215,6 +227,8 @@ impl Roll {
             off: (last, now),
             guests: AtomicBool::new(guests),
             now: AtomicBool::new(false),
+            received: Mutex::default(),
+            came: Mutex::default(),
         };
         (roll, log)
     }
@@ -252,12 +266,62 @@ impl Roll {
 
     /// (Written down now and then, and at the end.)
     fn keep_gate(&self) -> Result<(), String> {
-        self.inner().gate.save()
+        // (Written without the lock: the next at the door needn't wait.)
+        let Some((at, b)) = self.inner().gate.to_save() else {
+            return Ok(());
+        };
+        veil::write(&at, Lock::default(), &b).inspect_err(|_| self.inner().gate.not_saved())
+    }
+
+    /// Before an arena lets him in, on a thread that may take its time.
+    pub fn receive(&self, hello: &[u8], link: &dyn Link) {
+        let Some(ToServer::Hello {
+            protocol: PROTOCOL,
+            who: Who::Pass(b),
+            key,
+            proof,
+            ..
+        }) = ToServer::decode(hello)
+        else {
+            return;
+        };
+        let (Some(c), Some(p)) = (link.connection(), Pass::decode(&b)) else {
+            return;
+        };
+        if key == NOBODY || !proven(&key, &c, &proof) {
+            return;
+        }
+        let said = self.look(&key, &p.name, Some(&p), (c, link.life()));
+        if let Ok(Taken::Pilot { id, .. }) = &said {
+            let since = self.known_since(id);
+            let mut came = self.came.lock().unwrap_or_else(|e| e.into_inner());
+            came.insert(*id, since);
+        }
+        let mut all = self.received.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, r| r.life.strong_count() > 0);
+        let life = link.life();
+        all.insert(c, Received { key, life, said });
     }
 
     /// Who has this key (proven already, for this connection) and brings this
     /// pass along. `Err`: he doesn't get in, and why.
     pub fn take(
+        &self,
+        key: &Id,
+        name: &str,
+        pass: Option<&Pass>,
+        (connection, life): ([u8; 32], Weak<()>),
+    ) -> Result<Taken, String> {
+        {
+            let all = self.received.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = all.get(&connection).filter(|r| r.key == *key) {
+                return r.said.clone();
+            }
+        }
+        self.look(key, name, pass, (connection, life))
+    }
+
+    fn look(
         &self,
         key: &Id,
         name: &str,
@@ -363,16 +427,28 @@ impl Roll {
 
     /// Since when this pilot is known here; 0: he isn't.
     pub fn since(&self, id: &Id) -> u64 {
+        let came = self.came.lock().unwrap_or_else(|e| e.into_inner());
+        let known = came.get(id).copied();
+        drop(came);
+        known.unwrap_or_else(|| self.known_since(id))
+    }
+
+    fn known_since(&self, id: &Id) -> u64 {
         let i = self.inner();
         let s = i.people.story(id);
         s.and_then(|s| s.seen().first().copied()).unwrap_or(0)
     }
 
-    /// The squads of these pilots; empty: none.
-    pub fn squads(&self, all: &[Id]) -> Vec<String> {
-        let i = self.inner();
+    /// The squads of these pilots; empty: none. `None`: ask again later, as
+    /// somebody is writing (an arena doesn't wait for that).
+    pub fn squads(&self, all: &[Id]) -> Option<Vec<String>> {
+        let i = match self.inner.try_lock() {
+            Ok(i) => i,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
         let one = |id| i.people.squad_name(id).unwrap_or_default();
-        all.iter().map(one).collect()
+        Some(all.iter().map(one).collect())
     }
 
     /// The pilot of that name.
@@ -986,6 +1062,7 @@ mod tests {
         key: net::player::Key,
         now: std::sync::Arc<Mutex<u64>>,
         out: VecDeque<Vec<u8>>,
+        life: std::sync::Arc<()>,
     }
 
     const LINE: [u8; 32] = [5; 32];
@@ -1016,6 +1093,9 @@ mod tests {
         fn connection(&self) -> Option<[u8; 32]> {
             Some(LINE)
         }
+        fn life(&self) -> Weak<()> {
+            std::sync::Arc::downgrade(&self.life)
+        }
     }
 
     /// Somebody sets the database's clock while the line stands.
@@ -1034,6 +1114,7 @@ mod tests {
             key: net::player::Key::from_seed(&[3; 32]),
             now: clock.clone(),
             out: VecDeque::new(),
+            life: Default::default(),
         };
         base.send(true, Say::Which.encode());
         c.link = Some(Box::new(base));
@@ -1046,5 +1127,53 @@ mod tests {
         c.tick(CLOCK, &all);
         assert!((900_000..900_100).contains(&its()), "{}", its());
         assert!(c.link.is_some(), "{:?}", c.log);
+    }
+
+    /// Somebody writes to a slow disk, and holds the pilots meanwhile: an arena
+    /// goes on, also when somebody comes in who was looked at before.
+    #[test]
+    fn an_arena_waits_for_nobody() {
+        let dir = std::env::temp_dir().join(format!("sse-roll-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let roll = Roll::open(&dir, true).0;
+        roll.follow([1; 32]).unwrap();
+        let me = net::player::Key::from_seed(&[4; 32]);
+        let link = Base {
+            key: net::player::Key::from_seed(&[3; 32]),
+            now: Default::default(),
+            out: VecDeque::new(),
+            life: Default::default(),
+        };
+        let pass = Pass {
+            name: "Dave".into(),
+            ..Default::default()
+        };
+        let hello = ToServer::Hello {
+            protocol: PROTOCOL,
+            version: "x".into(),
+            arena: 0,
+            who: Who::Pass(pass.encode()),
+            ship: 0,
+            host_secret: 0,
+            key: me.id(),
+            proof: me.prove(&LINE),
+        };
+        roll.receive(&hello.encode(), &link);
+        let came = || roll.take(&me.id(), "Dave", Some(&pass), (LINE, link.life()));
+        let held = roll.inner();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let _ = tell.send((came(), roll.squads(&[me.id()])));
+            });
+            let r = told.recv_timeout(std::time::Duration::from_secs(5));
+            drop(held);
+            assert_eq!(r, Ok((Ok(Taken::Guest("^Dave".into())), None)));
+        });
+        assert_eq!(roll.squads(&[me.id()]), Some(vec![String::new()]));
+        // Another key at that connection isn't him.
+        let r = roll.take(&[9; 32], "Eve", None, (LINE, link.life()));
+        assert_eq!(r, Ok(Taken::Guest("^Eve".into())));
     }
 }
