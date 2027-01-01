@@ -25,7 +25,7 @@ pub const CORNER_INSET: f32 = 6.0;
 pub const MENU_BAR_SPACE: f32 = 30.0;
 /// `Radar:MapZoomFactor`: SVS's in every zone, whatever its settings say;
 /// the player's own Radar zoom works on top (owner, 2026-12-24).
-pub const MAP_ZOOM: u32 = 10;
+pub const MAP_ZOOM: u32 = sim::map::RADAR_ZOOM as u32;
 
 const BACKGROUND: [u8; 4] = [10, 25, 10, 255];
 

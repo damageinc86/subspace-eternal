@@ -20,7 +20,7 @@
 
 use crate::flaggame::FlagGame;
 use crate::greens::{Collector, Greens, SeedSource};
-use crate::map::{Brick, TileMap};
+use crate::map::{on_radar, Brick, TileMap};
 use crate::player::Player;
 use crate::prize::{apply_prize, death_prize_id, Prize, PRIZE_COUNT};
 use crate::remote::{Role, Sent, Shot};
@@ -1035,8 +1035,8 @@ impl World {
     }
 
     /// Whether an enemy's antiwarp (or the settling after a warp) stops
-    /// player `i` warping. As the reference, an enemy counts if it is
-    /// within `AntiWarpPixels` on *either* axis.
+    /// player `i` warping: an enemy within `AntiWarpPixels` in a straight
+    /// line who is also in the radar's view (nullspace `IsAntiwarped`).
     pub fn antiwarped(&self, i: usize) -> bool {
         self.players[i].ship.fake_antiwarp_ticks > 0 || self.antiwarped_by(i).is_some()
     }
@@ -1065,17 +1065,19 @@ impl World {
         if region(i).no_recv_antiwarp {
             return None;
         }
-        let px = self.arena.weapons.antiwarp_pixels as i64;
+        let reach = self.arena.weapons.antiwarp_pixels as i64 * UNITS_PER_PIXEL;
         let stops = |p: &&Player| {
             p.frequency != me.frequency
                 && !region(p.id as usize).no_antiwarp
                 && p.in_game
                 && !p.is_dead()
                 && p.ship.status & flags::ANTIWARP != 0
+                && on_radar(me.ship.x, p.ship.x)
+                && on_radar(me.ship.y, p.ship.y)
                 && {
-                    let dx = (me.ship.x - p.ship.x) / UNITS_PER_PIXEL;
-                    let dy = (me.ship.y - p.ship.y) / UNITS_PER_PIXEL;
-                    dx.abs() < px || dy.abs() < px
+                    let dx = me.ship.x - p.ship.x;
+                    let dy = me.ship.y - p.ship.y;
+                    dx * dx + dy * dy <= reach * reach
                 }
         };
         self.players.iter().find(stops).map(|p| p.id)
@@ -3050,6 +3052,49 @@ mod region_effect_tests {
         }]);
         assert!(w.events.contains(&engaged), "{:?}", w.events);
         assert_eq!(w.players[0].attached_to, None);
+    }
+
+    /// A circle around the enemy's ship, within what the radar shows
+    /// (nullspace `IsAntiwarped`, `Radar::InRadarView`).
+    #[test]
+    fn antiwarp_reaches_in_a_circle_and_on_the_radar() {
+        let stopped = |px: i16, me: (i64, i64), enemy: (i64, i64)| {
+            let mut w = duel(vec![], (610, 600));
+            w.arena.weapons.antiwarp_pixels = px;
+            w.players[1].ship.status |= flags::ANTIWARP;
+            for (i, at) in [me, enemy].into_iter().enumerate() {
+                w.players[i].ship.x = at.0 * UNITS_PER_TILE;
+                w.players[i].ship.y = at.1 * UNITS_PER_TILE;
+            }
+            w.antiwarped(0)
+        };
+        // 1600 pixels: 100 tiles, the last one too.
+        let mid = (500, 500);
+        for (enemy, yes) in [
+            ((600, 500), true),
+            ((601, 500), false),
+            ((500, 400), true),
+            ((560, 580), true),
+            ((561, 580), false),
+            // At my height, far away: this one used to stop me.
+            ((900, 500), false),
+            ((500, 20), false),
+        ] {
+            assert_eq!(stopped(1600, mid, enemy), yes, "{enemy:?}");
+        }
+        // The radar shows 213 tiles: 106 to each side, however far it reaches.
+        for (enemy, yes) in [
+            ((606, 500), true),
+            ((607, 500), false),
+            ((394, 394), true),
+            ((500, 393), false),
+        ] {
+            assert_eq!(stopped(3000, mid, enemy), yes, "{enemy:?}");
+        }
+        // At the map's edge it shows more of the one side.
+        assert!(stopped(3000, (10, 500), (190, 500)));
+        assert!(stopped(3000, (1014, 1014), (1014, 830)));
+        assert!(!stopped(3000, (110, 500), (220, 500)));
     }
 
     #[test]

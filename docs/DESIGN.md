@@ -250,8 +250,7 @@ start-up prizes), `trig.rs` (exact any-angle trigonometry). In `client`:
   have), `?kill`, `?shutdown`, `?sound`. Developer option
   `SSR_AUTOPILOT=bombs` fires bombs for screenshots.
 - **Not yet:** bounty/kill rewards (server), turrets/attach, flags,
-  powerball, the antiwarp radar-visibility check (any enemy in range
-  counts). (Wormhole gravity, weapons on the radar, death prizes and camera
+  powerball. (Wormhole gravity, weapons on the radar, death prizes and camera
   shake: built 2026-11-28, see "Small items built".)
   Screenshots: `docs/screenshots/m4-*.png`.
 
@@ -2265,8 +2264,12 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
   Seven lines from 20 % of the screen's width and 60 % of its height, five seconds each, a free line first, else the oldest's (nullspace `NotificationSystem`).
   Not proven from Continuum's own code: the place, the time and that others' kills show.
 - **"AntiWarp engaged by: Name"** (owner, 2026-12-31: yes; Continuum's string 0x4ae584, nullspace `PlayerManager::IsAntiwarped`), yellow, in the same place: when an enemy's
-  antiwarp stops our warp, portal or attaching, once per key press (`Event::AntiwarpEngaged`). The first enemy found is named. The short settling after one's own warp, portal or
+  antiwarp stops our warp, portal or attaching, once per key press (`Event::AntiwarpEngaged`). The first enemy found is named. The short settling after one's own warp or
   attaching stops us without a word. It replaces our own "Cannot attach while antiwarped."
+- **How far an antiwarp reaches** (owner, 2026-12-31: "replicate the subspace/continuum behavior"; C nullspace and zero `IsAntiwarped`, `Radar::InRadarView`; the settings' own note:
+  "enemy must also be on radar"): the enemy is within `AntiWarpPixels` in a straight line, and inside the square of map the radar shows round us (213 tiles wide, stopped at the map's
+  edges; `sim::map::on_radar`). Before, near enough on one axis was enough (nullspace-rs). A player's own Radar zoom doesn't count: else zooming in would switch off an enemy's
+  antiwarp. A stealthed enemy stops us too, though he is no dot: the reference asks only where he is.
 - `?kill`, `?enter` and `?leave` go round "in chat area, center, or neither" (Continuum's help). Kills begin in the middle, arrivals and departures in the chat.
 
 ## Spectator lines, basing ship link (owner, 2026-12-03; v0.0.36)

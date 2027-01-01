@@ -6,6 +6,21 @@ use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 /// Map width and height in tiles.
 pub const MAP_TILES: i64 = 1024;
 
+/// `Radar:MapZoomFactor`: SVS's in every zone, whatever its settings say
+/// (owner, 2026-12-24).
+pub const RADAR_ZOOM: i64 = 10;
+
+/// Whether the radar of somebody at `me` shows `other`, on one axis (units).
+/// It shows `RADAR_ZOOM / 48` of the map, centred on him and stopped at the
+/// map's edges (nullspace `Radar::Update`, `InRadarView`). A player's own
+/// Radar zoom changes his picture only, never this.
+pub fn on_radar(me: i64, other: i64) -> bool {
+    let map = MAP_TILES * crate::UNITS_PER_TILE;
+    let shown = map * RADAR_ZOOM / 48;
+    let from = (me - shown / 2).clamp(0, map - shown);
+    (from..=from + shown).contains(&other)
+}
+
 /// Whether a tile id blocks ships.
 ///
 /// Follows the classic tile numbering, as in the integer reference client

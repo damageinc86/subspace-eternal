@@ -2578,3 +2578,7 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   `?leave` only said so). Noticed and asked: Continuum says "AntiWarp engaged by: NAME" when a warp is stopped; ours says nothing.
 - Owner said yes: "AntiWarp engaged by: NAME" is there, for warp, portal and attaching (`Event::AntiwarpEngaged`; test `who_is_stopped_by_antiwarp_is_told_by_whom`). No new network
   version. Noticed and asked: how far an antiwarp reaches (L69).
+- Owner said yes to that too: a circle round the enemy's ship, and only if he is in the part of the map our radar shows (`antiwarp_reaches_in_a_circle_and_on_the_radar`).
+  No new network version, but each pilot's own game decides whether he may warp, so everybody should take this build.
+- Owner: differences noticed in the reference folders are saved for now, not asked one by one (C7 to C9 in the leftovers); he wants sweeps through those folders in the future.
+- Next: the squash-merge into `main` is his.

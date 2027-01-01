@@ -163,6 +163,16 @@ in `CLAUDE.md`.
 - **C6.** Our rounding was checked against `nullspace-rs`, not a real
   Continuum client. Recordings from one would settle it. (2026-11-28)
 
+**Noticed in the reference folders, saved for later** (owner, 2026-12-31: save them, he wants several sweeps through the reference folders in the future). C7 to C9 are looked up
+already, in C nullspace's `ShipController.cpp` (portal and warp keys); only his answer is missing.
+
+- **C7. After jumping to your portal** the short time in which you can't warp again (`AntiWarpSettleDelay`) begins there too. Ours begins it only after a warp without a
+  portal and after attaching (`World::warp`, `use_energy`). (2026-12-31)
+- **C8. Portal and warp key together**: while the portal key is down, the warp key does nothing, so a key set to both only drops the portal. Ours drops it and jumps to it at
+  once, which uses it up (`World::fire`). (2026-12-31)
+- **C9. Warp and the bomb's reload**: a warp without a portal has to wait, silently, until the ship could bomb again, and a try without full energy starts that wait too. Ours
+  warps at any moment (`World::warp`). (2026-12-31)
+
 ## F. Small fixes found and put off
 
 **Extended graphics editor and packs**
@@ -393,8 +403,6 @@ that it still happens before fixing it.
   as one already. Joining them in the window means joining results signed by different arenas; ask him whether he misses it.
 - **L66. A Team versus map's normal start positions** (after a death) may lie outside its walls with a settings file that isn't the map's.
   The Game mode builder says so and offers "After a death: start spot". Changing the settings file by itself was not asked for.
-- **L69. How far an antiwarp reaches.** C nullspace and zero: the enemy must be within `AntiWarpPixels` in a straight line *and* inside our radar's view (the settings' own
-  note: "enemy must also be on radar"). Ours: near enough across *or* up and down is enough, wherever he is on the map (`World::antiwarped_by`). Asked on 2026-12-31.
 - **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled
@@ -408,6 +416,7 @@ that it still happens before fixing it.
   has it until it lies still. Built the same day.
 - **Q46** (2026-12-30): **walls stop the laser** in Killer Wasp.
 
+- **L69** (2026-12-31): how far an antiwarp reaches: as in Continuum, a circle, and on our radar. Built; `docs/DESIGN.md`, "How far an antiwarp reaches".
 - **L68** (2026-12-31): "AntiWarp engaged by: NAME" over the game: yes. Built; `docs/DESIGN.md`, "Short messages over the game".
 - **Q45** (2026-12-30): a pod lost in a gravity pit. Settled by itself: he wants no gravity pits in Killer Wasp.
 
