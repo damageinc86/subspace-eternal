@@ -1500,7 +1500,7 @@ impl App {
         let stars = "*".repeat(m.password.len().min(16));
         let mut out = vec![
             Line::from(grey(
-                "Who forgets his password and has lost his computers can get a code by email. This \
+                "Who forgets his password gets a code by email, and is back at once. This \
                  is the account it is sent from. Take one made only for this.",
             )),
             Line::default(),
