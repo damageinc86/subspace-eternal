@@ -1602,6 +1602,8 @@ mod tests {
             let now = self.pilots[i].clock.wrapping_add(self.now);
             self.pilots[i].session.ask_records(None, now);
             for _ in 0..200 {
+                // (They are written out on a thread of their own, in real time.)
+                std::thread::sleep(std::time::Duration::from_millis(10));
                 self.tick(&[]);
                 if let Some((None, t)) = self.pilots[i].session.records.pop() {
                     return server::records::View::read(&t).expect("readable");
@@ -1614,6 +1616,8 @@ mod tests {
             let now = self.pilots[i].clock.wrapping_add(self.now);
             self.pilots[i].session.ask_records(Some(n), now);
             for _ in 0..200 {
+                // (They are written out on a thread of their own, in real time.)
+                std::thread::sleep(std::time::Duration::from_millis(10));
                 self.tick(&[]);
                 if let Some((Some(_), t)) = self.pilots[i].session.records.pop() {
                     return server::records::Match::read(&t).expect("readable");
