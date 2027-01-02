@@ -26,8 +26,31 @@ a player's screen (in `client/src/lan/session.rs`, no delay, loss or jitter):
    everything else. The bots' positions of a moment go in one message. A ship's
    energy and items go only to those who may see them. Positions that could not
    leave in time are dropped for newer ones.
+   A player's game remembers a shot that ended this way, so that it doesn't come back.
 3. **C7 to C9 of the leftovers**, as C nullspace (`ShipController.cpp`), in every
-   mode but Killer Wasp, for bots too.
+   mode but Killer Wasp and Sniper 1996, for bots too.
+4. **Two bomb rules** (owner, same day: yes to both), in the same modes: a blast is round,
+   and a proximity bomb fired on top of an enemy goes off at once.
+
+Killer Wasp and Sniper 1996 keep their own physics: both play exactly as before
+(`modes_with_rules_of_their_own_play_as_before`, values recorded with the code before).
+
+## Measured afterwards
+
+Deaths without a hit on the player's screen, over a bad line (about 100 ms, 2% loss):
+
+| Bots | Deaths | Without a hit |
+|---|---|---|
+| Trench Wars | 80 | 0 |
+| Warzone | 72 | 0 |
+| Base Duel | 47 | 0 |
+| Team versus | 27 | 0 |
+| SVS | 19 | 0 |
+| King of the Hill | 19 | 0 |
+| Duelist, target practice | 1 each | 0 |
+
+In a longer run 9 of 1733 (0.5%). Killer Wasp's bots had no deaths in that time. Test:
+`bots_of_every_set_die_of_shots_we_see`.
 
 ## Approaches
 

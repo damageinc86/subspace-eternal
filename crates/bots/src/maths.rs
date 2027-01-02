@@ -113,9 +113,21 @@ pub fn lead_time(rel: (i64, i64), rel_vel: (i64, i64), shot_speed: i64) -> Optio
     i64::try_from(best).ok()
 }
 
+/// The true distance, as blasts reach.
+pub fn round(dx: i64, dy: i64) -> i64 {
+    ((dx * dx + dy * dy) as f64).sqrt() as i64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_distances() {
+        assert_eq!(round(-3000, 4000), 5000);
+        assert_eq!(round(0, 7), 7);
+        assert_eq!(round(1000, 1000), 1414);
+    }
     use sim::trig::scaled;
 
     #[test]

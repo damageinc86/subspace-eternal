@@ -257,6 +257,11 @@ pub struct World {
     pub sent: Vec<crate::remote::Sent>,
     /// Deaths whose shot hasn't come yet: who, by what, and since when.
     pub(crate) blows: Vec<(u16, Blow, u32)>,
+    /// What went off lately on a player's screen, and when.
+    pub(crate) gone: Vec<(Explosion, u32)>,
+    /// For the session log: deaths whose shot was still flying, whose shot had
+    /// to be shown again, and whose shot never came.
+    pub(crate) blow_log: [u32; 3],
     /// Players who ever came in ([`Player::stay`]).
     stays: u32,
     /// What came from other computers since the last tick: the next one's
@@ -300,6 +305,8 @@ impl World {
             own_rules: false,
             sent: Vec::new(),
             blows: Vec::new(),
+            gone: Vec::new(),
+            blow_log: [0; 3],
             stays: 0,
             arrived: Vec::new(),
             sniper_rng: crate::sniper::SniperRng(1),
@@ -884,6 +891,9 @@ impl World {
 
     /// These went off: everybody takes his damage.
     pub(crate) fn explode_all(&mut self, explosions: &[Explosion]) {
+        if self.role == Role::Member && !explosions.is_empty() {
+            self.remember_gone(explosions);
+        }
         for e in explosions {
             self.events.push(Event::Explosion(*e));
             for i in 0..self.players.len() {
@@ -1224,10 +1234,17 @@ impl World {
 
         if input.warp && self.warp_off {
             self.notice(i, "Warping is off in this game mode.");
-        } else if input.warp && !input.portal && !self.stopped_by_antiwarp(i) {
+        } else if input.warp
+            && !(input.portal && self.as_original())
+            && !self.stopped_by_antiwarp(i)
+        {
             // (Portal and warp on one key only drop the portal: C nullspace
             // `ShipController`.)
-            self.warp(i);
+            if self.warp(i) && !self.as_original() {
+                cd_bomb = cd_bomb.max(REPEL_DELAY_TICKS);
+                cd_item = cd_item.max(REPEL_DELAY_TICKS);
+                cd_bullet = cd_bullet.max(REPEL_DELAY_TICKS);
+            }
         }
 
         let mut cost: i64 = 0;
@@ -1662,9 +1679,18 @@ impl World {
         });
     }
 
+    /// Whether what was brought in line with the original on 2027-01-02 counts
+    /// here: not in Killer Wasp, nor in Sniper, which plays as the program of
+    /// 1996 did (owner, 2027-01-02).
+    pub fn as_original(&self) -> bool {
+        !self.own_rules && !self.arena.sniper_1996
+    }
+
     /// The warp key: to the portal if one is set (free), otherwise to a
-    /// start position, which needs full energy and leaves 1 point.
-    fn warp(&mut self, i: usize) {
+    /// start position, which needs full energy and leaves 1 point. Whether he
+    /// went.
+    fn warp(&mut self, i: usize) -> bool {
+        let original = self.as_original();
         let count = self.player_count();
         let s = self.settings_of(i);
         let p = &self.players[i];
@@ -1684,13 +1710,15 @@ impl World {
         };
         // Not before he could bomb again; nobody tells him. A try without
         // the energy makes him wait as well (C nullspace `ShipController`).
-        if use_energy && p.ship.bomb_cooldown > 0 {
-            return;
+        if original && use_energy && p.ship.bomb_cooldown > 0 {
+            return false;
         }
         if use_energy && !p.ship.is_max_energy() {
             self.notice(i, "Not enough energy to warp.");
-            self.players[i].ship.bomb_cooldown = REPEL_DELAY_TICKS;
-            return;
+            if original {
+                self.players[i].ship.bomb_cooldown = REPEL_DELAY_TICKS;
+            }
+            return false;
         }
         let settle = self.arena.weapons.antiwarp_settle_delay as u32;
         let p = &mut self.players[i];
@@ -1701,14 +1729,19 @@ impl World {
         p.ship.x = target.0;
         p.ship.y = target.1;
         p.flash();
-        p.ship.bomb_cooldown = REPEL_DELAY_TICKS;
+        if original {
+            p.ship.bomb_cooldown = REPEL_DELAY_TICKS;
+        }
         if use_energy {
             p.ship.energy = ENERGY_UNITS;
             p.ship.vx = 0;
             p.ship.vy = 0;
         }
-        p.ship.fake_antiwarp_ticks = settle;
+        if use_energy || original {
+            p.ship.fake_antiwarp_ticks = settle;
+        }
         self.events.push(Event::Warped { player: i as u16 });
+        true
     }
 
     /// Lay the bricks a ship drops, as the ASSS server does
@@ -1859,9 +1892,9 @@ impl World {
         let tick = self.tick;
         let sniper = self.arena.sniper_1996;
         // A blast is round: by the true distance (C nullspace `OnWeaponHit`).
-        let own_rules = self.own_rules;
+        let original = self.as_original();
         let distance = |dx: i64, dy: i64| {
-            if own_rules {
+            if !original {
                 return dx.abs().max(dy.abs()) / UNITS_PER_PIXEL;
             }
             let (dx, dy) = (i128::from(dx), i128::from(dy));
@@ -2724,6 +2757,32 @@ mod tests {
         w.step(&[both]);
         assert!(!w.events.contains(&Event::Warped { player: 0 }));
         assert!(w.players[0].ship.portal.is_some());
+    }
+
+    /// Sniper and Killer Wasp warp as they did before.
+    #[test]
+    fn modes_of_their_own_warp_as_before() {
+        for sniper in [false, true] {
+            let mut w = world();
+            (w.own_rules, w.arena.sniper_1996) = (!sniper, sniper);
+            w.arena.weapons.antiwarp_settle_delay = 30;
+            let ship = &mut w.players[0].ship;
+            (ship.energy, ship.bomb_cooldown) = (ship.max_energy / 2, 20);
+            let warp = press(|i| i.warp = true);
+            w.step(&[warp]);
+            assert_eq!(w.players[0].ship.bomb_cooldown, 19, "a try costs nothing");
+            w.step(&[]);
+            w.players[0].ship.energy = w.players[0].ship.max_energy;
+            w.step(&[warp]);
+            assert!(w.events.contains(&Event::Warped { player: 0 }), "{sniper}");
+            w.step(&[]);
+            // Both keys: the portal is laid and used at once, with no settling.
+            let ship = &mut w.players[0].ship;
+            (ship.portals, ship.fake_antiwarp_ticks) = (1, 0);
+            w.step(&[press(|i| (i.portal, i.warp) = (true, true))]);
+            assert!(w.events.contains(&Event::Warped { player: 0 }));
+            assert!(w.players[0].ship.portal.is_none() && !w.antiwarped(0));
+        }
     }
 
     #[test]

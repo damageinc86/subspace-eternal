@@ -163,15 +163,39 @@ in `CLAUDE.md`.
 - **C6.** Our rounding was checked against `nullspace-rs`, not a real
   Continuum client. Recordings from one would settle it. (2026-11-28)
 
-**Noticed in the reference folders, saved for later** (owner, 2026-12-31: save them, he wants several sweeps through the reference folders in the future). C7 to C9 are looked up
-already, in C nullspace's `ShipController.cpp` (portal and warp keys); only his answer is missing.
+**Noticed in the reference folders, asked 2027-01-02, waiting for his answer.** All of it is looked up; only his yes or no is missing. None of it is built, and none of it is
+for Killer Wasp or Sniper 1996. "C" is C nullspace (`src/null`), his choice where sources disagree.
 
-- **C7. After jumping to your portal** the short time in which you can't warp again (`AntiWarpSettleDelay`) begins there too. Ours begins it only after a warp without a
-  portal and after attaching (`World::warp`, `use_energy`). (2026-12-31)
-- **C8. Portal and warp key together**: while the portal key is down, the warp key does nothing, so a key set to both only drops the portal. Ours drops it and jumps to it at
-  once, which uses it up (`World::fire`). (2026-12-31)
-- **C9. Warp and the bomb's reload**: a warp without a portal has to wait, silently, until the ship could bomb again, and a try without full energy starts that wait too. Ours
-  warps at any moment (`World::warp`). (2026-12-31)
+- **C10. `Bomb:ProximityDistance` does nothing here.** The original's proximity reach is (ProximityDistance + bomb level from 0) x 18 - 14 px, a Thor 3 levels more. Ours is always
+  (level + 2) x 16 + 3.5 px. With the setting at 3: 40/58/76 px and 94 for a Thor, ours 36/52/68 and 36 (`weapon.rs`, `tick_weapon`).
+- **C11. Team prizes (`Prize:PrizeShareLimit`).** A green a teammate takes (not Warp) is also given to teammates whose bounty is under their ship's limit (100 in the CD's files).
+- **C12. `Bomb:BombSafety`.** A proximity bomb isn't fired while an enemy is within ProximityDistance + level tiles (1 in the CD's files).
+- **C13. Repelled shots** get their full life again.
+- **C14. `BBombDamagePercent`** counts for every bomb of a ship whose `BombBounceCount` is above 0; ours only while bounces are left.
+- **C15. Damage exactly as big as the energy** leaves the ship alive with 0; ours dies.
+- **C16. Firing needs more energy than the shot costs;** ours lets exactly equal through.
+- **C17. A rocket** can't start until the bomb is reloaded.
+- **C18. A bomb that hits a ship** goes off where it was one tick before.
+- **C19. A hit knocks off a prize** only if the energy was below full before it.
+- **C20. Flaggers with `FlaggerGunUpgrade`** pay for the upgraded gun level.
+- **C21. The start area grows with the players** 16 times as fast (`player_count / 8 * 0x2000`; ours `0x200`, from nullspace-rs).
+- **C22. " MAX" and " MIN"** are added only when a prize could *not* change anything any more; ours adds them when the limit is reached (`prize.rs` `at_limit`, `notes.rs`).
+- **C23. `Flag:FlagDropResetReward`** is read but never used.
+- **C24. Mines:** sources disagree whether they reload by `BombFireDelay` or `LandmineFireDelay`.
+- **C25. Not in our game at all:** powerball, speed zone game, running/rabbit, jackpot, `*ufo`, `*watchdamage`, LVZ objects switched by the server, voice messages, game recording,
+  and settings nobody reads here (among them `Kill:MaxBonus`/`MaxPenalty`/`RewardBase`, `Misc:NearDeathLevel`, `SheepMessage`, `GreetMessage`, `PeriodicMessage`, `TickerDelay`,
+  `Spectator:HideFlags`/`NoXRadar`, `Team:MaxPerPrivateTeam`, `Wormhole:SwitchTime`, `SpectatorQuiet`, `TimedGame`, `ShipChangeInterval`, `Lag:*`, `Chat:Flood*`).
+
+**Sniper 1996: our mode against the program of 1996** (re-read 2027-01-02, `docs/SNIPER_1996.md`, "Read again"). Asked, waiting. Nothing of its physics changes without his yes.
+
+- **C26. Bonuses:** the program tries one every 5 s, anywhere in the middle 264 x 264 tiles, all 21 kinds equally likely, never a bad one, for 60 to 130 s. Ours: weights, 1 in 20 bad, 10 to 30 s.
+- **C27. Start places:** anywhere in a middle square of 256 tiles + players x 1024/96, with a free tile all round, facing any way. Ours: always within about 20 tiles of the map's middle.
+- **C28. Shrapnel does a bullet's random damage** (0 to 219 at level 1). Ours: always 219, and nothing in the first quarter second.
+- **C29. The Cloak bonus** gives Ghosting to every ship but the Spider. Ours gives the others a full charge.
+- **C30. Glued ships turn slowly** (33 a tick); ours turns as always. Shift held turns slowly too (66 a tick), and the afterburner isn't used up while glued.
+- **C31. Bullets and bombs reach 16 px** to each side of the ship's middle; ours 17.5.
+- **C32. Warping leaves 0 energy;** ours 1.
+- **C33. Energy exactly 0 is alive;** ours dead (the same as C15, for Sniper).
 
 ## F. Small fixes found and put off
 
@@ -433,6 +457,10 @@ that it still happens before fixing it.
 - **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled
+
+- **C7, C8, C9. Warp and portal as the original** (owner, 2027-01-02: "Build the plan"): built the same day in every mode but Killer Wasp and Sniper 1996, which keep their own
+  rules. `World::warp`, `World::fire`; tests in `world.rs`.
+- **Round bomb blast, and a proximity bomb fired on top of an enemy going off at once** (owner, 2027-01-02: yes to both): built, in the same modes.
 
 - **L62, L63, L64. Team versus: start spots, several matches at once, its rules in a window** (owner, 2026-12-31): built the same day.
   Sections 11 to 13 of its design.

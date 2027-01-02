@@ -18,7 +18,9 @@ impl Hash {
     }
 }
 
-fn play() -> (u64, usize, usize) {
+/// `as_recorded`: without what the owner changed on 2027-01-02 (round blasts,
+/// proximity bombs on top of somebody, and warping).
+fn play(as_recorded: bool) -> (u64, usize, usize) {
     let map = TileMap::from_lvl(include_bytes!("../../../testdata/svs/svs.lvl")).unwrap();
     // With Continuum's square walls, as when this was recorded.
     let map = map.with_square_walls();
@@ -28,6 +30,7 @@ fn play() -> (u64, usize, usize) {
     )));
     // Not in the game yet when this was recorded.
     w.arena.bounty_increase_for_kill = 0;
+    w.own_rules = as_recorded;
     w.greens.set_seed(12345);
     w.doors.reseed(777, 0);
     for i in 0..8usize {
@@ -73,7 +76,7 @@ fn play() -> (u64, usize, usize) {
                 4 => k.brick = true,
                 5 => k.rocket = true,
                 6 => k.portal = true,
-                7 => k.warp = true,
+                7 => k.warp = !as_recorded,
                 8 => k.multifire = true,
                 9 => k.stealth = true,
                 10 => k.cloak = true,
@@ -123,6 +126,14 @@ fn play() -> (u64, usize, usize) {
 
 #[test]
 fn playing_alone_is_exactly_as_it_was() {
-    let (hash, kills, events) = play();
-    assert_eq!((kills, events, hash), (29, 2731, 4194515823291874969));
+    let (hash, kills, events) = play(false);
+    assert_eq!((kills, events, hash), (29, 2729, 3439420846250645319));
+}
+
+/// The number is from the code before that day, played without warping: all
+/// else is as it was, and Killer Wasp, which keeps its own bombs, too.
+#[test]
+fn nothing_but_bombs_and_warping_changed() {
+    let (hash, kills, events) = play(true);
+    assert_eq!((kills, events, hash), (29, 2719, 11743078677297323636));
 }

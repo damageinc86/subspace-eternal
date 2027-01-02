@@ -118,6 +118,8 @@ pub struct Host {
     out: Vec<Out>,
     /// Ticks between the bots' positions.
     wait: u32,
+    /// When they were last told.
+    told_at: u32,
     /// The server's clock at the last tick.
     now: u32,
     // What everybody was told last.
@@ -146,6 +148,7 @@ impl Host {
     pub fn new(game: Game, version: &str) -> Host {
         Host {
             wait: wire::position_wait(&game.cfg),
+            told_at: 0,
             now: 0,
             game,
             people: Vec::new(),
@@ -540,10 +543,17 @@ impl Host {
         }
     }
 
+    /// All bots tell at the same moment, so that it goes in one packet; who
+    /// has just appeared, at once.
     fn tell_positions(&mut self, now: u32) {
+        let due = now.wrapping_sub(self.told_at) >= self.wait;
+        if due {
+            self.told_at = now;
+        }
+        let wait = if due { 1 } else { i32::MAX as u32 };
         for b in &mut self.bots {
             let p = &self.game.world.players[b.id as usize];
-            if let Some(at) = b.teller.tell(p, now, self.wait) {
+            if let Some(at) = b.teller.tell(p, now, wait) {
                 b.at = Some(at);
                 self.out.push(Out {
                     to: To::All,
@@ -958,6 +968,21 @@ impl Arena for Host {
             }
         }
         Ok(())
+    }
+
+    /// As ASSS (`game.c`, `extralen`): by `Misc:SeeEnergy`; who watches may
+    /// look at anybody.
+    fn sees(&self, viewer: &Flying, id: u16) -> bool {
+        use sim::settings::SeeEnergy;
+        let w = &self.game.world;
+        viewer.spectating
+            || match w.arena.see_energy {
+                SeeEnergy::Everybody => true,
+                SeeEnergy::Team => {
+                    (w.players.get(id as usize)).is_some_and(|p| p.frequency == viewer.freq)
+                }
+                SeeEnergy::Nobody | SeeEnergy::Watched => false,
+            }
     }
 
     fn position_range(&self) -> i64 {

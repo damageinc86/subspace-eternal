@@ -19,6 +19,9 @@ owner (damageinc86). Keep it up to date when decisions change.
   decided to customise that specific thing in a specific way (e.g. the ship
   settings editor's arena). A setting missing from a file takes the value
   the original uses (client settings 0; server-side ones ASSS's `def:`).
+- Killer Wasp and Sniper 1996 keep physics and behaviour of their own (owner,
+  2027-01-02): changes that follow the original don't reach them
+  (`World::as_original`); only the network is shared.
 - Keep `sim` dependency-free and deterministic (integer math, fixed 100 Hz tick).
 - Log progress at the end of each session in `docs/PROGRESS.md` (what was done,
   what is next, open questions), so the next session can pick up.

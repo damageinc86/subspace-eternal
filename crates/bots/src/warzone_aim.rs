@@ -4,6 +4,7 @@
 //! where each enemy is expected to be when it gets there; what it should do
 //! to him is weighed against the energy it costs us.
 
+use crate::maths::round;
 use crate::warzone_nav::rays;
 use crate::warzone_sense::{Picture, Track};
 use crate::warzone_tree::{alive, position};
@@ -282,8 +283,7 @@ impl<'a> Aimer<'a> {
             let me = &self.world.players[self.id as usize].ship;
             let x = from.0 + me.vx * flown as i64;
             let y = from.1 + me.vy * flown as i64;
-            let d = ((x - at.0).abs().max((y - at.1).abs())) / UNITS_PER_PIXEL;
-            if d < blast {
+            if round(x - at.0, y - at.1) / UNITS_PER_PIXEL < blast {
                 return -0.6;
             }
         }
@@ -292,6 +292,8 @@ impl<'a> Aimer<'a> {
             let (dx, dy) = offset(at, m.track.after(flown + wait));
             let d = dx.max(dy);
             let (hurt, wide) = if blast > 0 {
+                // (Blasts are round, fuses square.)
+                let d = round(dx, dy);
                 // With a fuse it goes on until it is nearest.
                 let near = if fuse > 0 { (d - fuse).max(0) } else { d } / UNITS_PER_PIXEL;
                 if near >= blast {

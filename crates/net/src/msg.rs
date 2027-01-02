@@ -8,8 +8,9 @@ use crate::player::Note;
 /// Raised whenever the messages change, or the rules every player's game
 /// must share (20: walls as solid as they look; 21: King of the Hill; 22:
 /// Killer Wasp; 23: its numbers, and Team versus; 24: several of its matches
-/// at once; 25: tickets of a pilot database; 26: no requests about pilots any more); other versions are refused.
-pub const PROTOCOL: u16 = 26;
+/// at once; 25: tickets of a pilot database; 26: no requests about pilots any more; 27: round
+/// blasts, deaths name their shot, positions together); other versions are refused.
+pub const PROTOCOL: u16 = 27;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -86,10 +87,31 @@ pub struct Position {
     pub bounty: u16,
     /// Repels, bursts, decoys, thors, bricks, rockets, portals: four bits
     /// each, lowest first; then a bit for Super and one for Shields.
+    /// [`HIDDEN`]: neither energy nor items are told.
     pub items: u32,
     /// From a player: how many of the server's [`ToClient::Warp`]s to a
     /// tile his ship has obeyed (its last 8 bits).
     pub warps: u8,
+}
+
+const KIND_POSITIONS: u8 = 49;
+
+/// In [`Position::items`]: how much energy and what is aboard is not for him
+/// who gets this.
+pub const HIDDEN: u32 = 1 << 31;
+
+/// So many positions go in one message, which fits in one packet.
+pub const TOGETHER: usize = 40;
+
+impl Position {
+    /// For those who may not see his energy and items.
+    pub fn hidden(self) -> Position {
+        Position {
+            energy: 0,
+            items: HIDDEN,
+            ..self
+        }
+    }
 }
 
 /// What was fired (`sim::weapon::WeaponKind`, taken apart).
@@ -636,6 +658,9 @@ pub enum ToClient {
         id: u16,
         death: Death,
     },
+    /// Where several ships are (none has just appeared), for less than a
+    /// message each.
+    Positions(Vec<(u16, Position)>),
     /// Greens that appeared.
     Greens(Vec<Green>),
     /// Somebody took the green there.
@@ -1559,6 +1584,31 @@ impl ToClient {
             ToClient::SyncAnswer { asked, server } => W::new(7).u32(*asked).u32(*server),
             ToClient::Shot { id, shot } => W::new(8).u16(*id).shot(shot),
             ToClient::Killed { id, death } => W::new(9).u16(*id).death(death),
+            ToClient::Positions(all) => {
+                // Times count back from the newest.
+                let newest = (all.iter().map(|(_, p)| p.time))
+                    .reduce(|a, b| if b.wrapping_sub(a) as i32 > 0 { b } else { a })
+                    .unwrap_or(0);
+                let w = W::new(KIND_POSITIONS).u32(newest).u8(all.len() as u8);
+                all.iter().fold(w, |w, (id, p)| {
+                    let hidden = p.items & HIDDEN != 0;
+                    let w = w
+                        .u16(*id)
+                        .u8(newest.wrapping_sub(p.time).min(255) as u8)
+                        .i16(p.x)
+                        .i16(p.y)
+                        .i16(p.vx)
+                        .i16(p.vy)
+                        .u8(p.direction | if hidden { 128 } else { 0 })
+                        .u8(p.status)
+                        .u16(p.bounty);
+                    if hidden {
+                        w
+                    } else {
+                        w.u16(p.energy).u32(p.items)
+                    }
+                })
+            }
             ToClient::Greens(g) => {
                 W::new(10).list(g, |w, g| w.i32(g.x).i32(g.y).u8(g.prize as u8).u32(g.until))
             }
@@ -1759,6 +1809,39 @@ impl ToClient {
                 id: r.u16()?,
                 death: r.death()?,
             },
+            KIND_POSITIONS => {
+                let newest = r.u32()?;
+                let n = Some(usize::from(r.u8()?)).filter(|n| *n <= TOGETHER)?;
+                let mut all = Vec::with_capacity(n);
+                while all.len() < n {
+                    let id = r.u16()?;
+                    let time = newest.wrapping_sub(r.u8()?.into());
+                    let (x, y, vx, vy) = (r.i16()?, r.i16()?, r.i16()?, r.i16()?);
+                    let direction = r.u8()?;
+                    let (status, bounty) = (r.u8()?, r.u16()?);
+                    let (energy, items) = if direction & 128 != 0 {
+                        (0, HIDDEN)
+                    } else {
+                        (r.u16()?, r.u32()? & !HIDDEN)
+                    };
+                    let at = Position {
+                        time,
+                        x,
+                        y,
+                        vx,
+                        vy,
+                        direction: Some(direction & 127).filter(|d| *d < 40)?,
+                        status,
+                        flash: false,
+                        energy,
+                        bounty,
+                        items,
+                        warps: 0,
+                    };
+                    all.push((id, at));
+                }
+                ToClient::Positions(all)
+            }
             10 => ToClient::Greens(r.list(|r| {
                 Some(Green {
                     x: r.i32()?,
@@ -2251,6 +2334,26 @@ mod tests {
                 id: 2,
                 death: death(),
             },
+            ToClient::Positions(vec![
+                (
+                    1,
+                    Position {
+                        warps: 0,
+                        flash: false,
+                        ..position()
+                    },
+                ),
+                (
+                    900,
+                    Position {
+                        time: 3,
+                        warps: 0,
+                        flash: false,
+                        ..position()
+                    }
+                    .hidden(),
+                ),
+            ]),
             ToClient::Greens(vec![
                 Green {
                     x: 1,

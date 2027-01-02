@@ -152,6 +152,8 @@ pub struct Session {
     pub screen: (u16, u16),
     screen_told: (u16, u16),
     received: u32,
+    /// How many messages were positions of several ships at once.
+    together: u32,
 }
 
 impl Session {
@@ -191,6 +193,7 @@ impl Session {
             screen_told: (0, 0),
             logged: now,
             received: 0,
+            together: 0,
         }
     }
 
@@ -270,7 +273,7 @@ impl Session {
             if last {
                 self.gift = None;
             }
-            self.send(true, &ToServer::Gift { last, data });
+            self.link.send_bulk(ToServer::Gift { last, data }.encode());
         }
     }
 
@@ -545,6 +548,12 @@ impl Session {
                 game.names.retain(|(i, _)| *i != here);
                 game.squads.retain(|s| s.0 != here);
                 self.others.retain(|o| o.server != id);
+            }
+            ToClient::Positions(all) => {
+                self.together += 1;
+                for (id, at) in all {
+                    self.hear(ToClient::Position { id, at }, game, chat, now);
+                }
             }
             ToClient::Position { id, at } => {
                 let Some(o) = self.others.iter_mut().find(|o| o.server == id) else {
@@ -868,10 +877,13 @@ impl Session {
         if now.wrapping_sub(self.logged) >= 1000 {
             self.logged = now;
             crate::freeze_log::event(format_args!(
-                "lan: {} others={} messages={}",
+                "lan: {} others={} messages={} positions={} deaths={}",
                 self.lag_text(),
                 self.others.len(),
-                std::mem::take(&mut self.received)
+                std::mem::take(&mut self.received),
+                std::mem::take(&mut self.together),
+                // (Whose shot was still flying here, was gone, never came.)
+                game.world.take_blow_log()
             ));
         }
     }
@@ -3537,11 +3549,27 @@ mod tests {
     /// Whoever blows up on a player's screen was hit there too: by a shot, or
     /// by a blast around him (150 pixels here).
     fn nobody_dies_unhit(delay: u32, loss: u32, jitter: u32) {
-        let mut l = Lan::zone("trench", delay, loss, jitter);
+        let l = Lan::zone("trench", delay, loss, jitter);
+        let (unhit, deaths) = unhit_deaths(l, 18_000, delay, jitter);
+        assert!(deaths > 100);
+        assert!(unhit * 25 <= deaths, "{unhit} of {deaths}");
+    }
+
+    /// How many died without a hit on a player's screen, and how many died.
+    fn unhit_deaths(mut l: Lan, ticks: u32, delay: u32, jitter: u32) -> (usize, usize) {
         let a = l.join("Ann", 1);
         let (mut hits, mut deaths) = (Vec::new(), Vec::new());
-        for t in 0..18_000u32 {
+        for t in 0..ticks {
             l.tick(&[]);
+            let p = &mut l.pilots[a];
+            if t == 4000 && p.game.mode.wasp().is_some() {
+                let line = Sent {
+                    kind: Kind::Public,
+                    to: None,
+                    text: ".startkw".into(),
+                };
+                p.session.say(&line, None, &p.game);
+            }
             let w = &l.pilots[a].game.world;
             for e in &w.events {
                 match e {
@@ -3569,8 +3597,39 @@ mod tests {
             })
             .count();
         println!("{unhit} of {} deaths without a hit", deaths.len());
-        assert!(deaths.len() > 100);
-        assert!(unhit * 25 <= deaths.len(), "{unhit} of {}", deaths.len());
+        (unhit, deaths.len())
+    }
+
+    /// Not only the Trench bots: every set that comes with the game (owner,
+    /// 2027-01-02), over a bad connection. (Not Killer Wasp, where nobody died
+    /// in minutes of this.)
+    #[test]
+    fn bots_of_every_set_die_of_shots_we_see() {
+        let (delay, loss, jitter) = (8, 2, 4);
+        let (mut unhit, mut deaths) = (0, 0);
+        for set in bots::set::builtin_sets() {
+            if set.name == bots::set::KILLER_WASP_SET {
+                continue;
+            }
+            // (Those of the Trench fight for a base.)
+            let zone = if set.name.starts_with("TW") {
+                "trench"
+            } else {
+                "svs"
+            };
+            let l = Lan::zone(zone, delay, loss, jitter);
+            {
+                let g = &mut l.host.0.borrow_mut().game;
+                g.world.arena.flags.max_per_team = 0;
+                g.bots.lineup.load(&set);
+                g.bots.lineup.deploy_all = true;
+            }
+            print!("{}: ", set.name);
+            let (u, d) = unhit_deaths(l, 12_000, delay, jitter);
+            (unhit, deaths) = (unhit + u, deaths + d);
+        }
+        assert!(deaths > 200, "{deaths}");
+        assert!(unhit * 50 <= deaths, "{unhit} of {deaths}");
     }
 
     #[test]
@@ -4686,7 +4745,8 @@ mod tests {
             let me = g.me;
             g.world.warp_to_tile(me, x, 300, false);
         }
-        l.run(100, &[]);
+        // (Until both have heard of each other, on a slow line too.)
+        l.run(100 + 6 * delay, &[]);
         let turning = Input {
             forward: true,
             right: true,

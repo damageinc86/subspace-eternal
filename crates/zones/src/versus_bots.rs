@@ -239,8 +239,9 @@ mod tests {
         assert_eq!(in_play(&g), 8);
         // Taking a ship, as from the menu, asks for it back.
         g.change_ship(ShipKind::Shark);
-        // (It comes with the bot's full energy: after its fight.)
-        for _ in 0..9000 {
+        // (It comes with the bot's full energy: after its fight, which may be
+        // over at once or last minutes.)
+        for _ in 0..30_000 {
             g.run_tick(Input::NONE);
             if !g.spectating() {
                 break;

@@ -15,7 +15,7 @@ use crate::flaggame::FlagState;
 use crate::map::Brick;
 use crate::settings::ShipKind;
 use crate::ship::ENERGY_UNITS;
-use crate::weapon::{BombWeapon, Class, Weapon, WeaponKind, Weapons};
+use crate::weapon::{BombWeapon, Class, Explosion, Weapon, WeaponKind, Weapons};
 use crate::world::{Event, World};
 use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 
@@ -98,6 +98,10 @@ const SAME_WAY: i64 = 60;
 const SAME_SPOT: i64 = 32 * UNITS_PER_PIXEL;
 /// How long a death waits for its shot, which may come after it, in ticks.
 const BLOW_WAITS: u32 = 100;
+/// So lately what hit him still belongs to his death, in ticks; and so near a
+/// blast shows by itself what it did to him.
+const JUST_NOW: u32 = 25;
+const IN_SIGHT: i64 = 64 * UNITS_PER_PIXEL;
 
 /// Something the other computers must hear.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,11 +225,11 @@ pub struct RemoteState {
     pub status: u8,
     /// It just appeared or warped.
     pub flash: bool,
-    /// Whole energy points.
-    pub energy: u32,
+    /// Whole energy points; `None`: not for us to know.
+    pub energy: Option<u32>,
     pub bounty: u16,
     /// Items aboard, for those who watch him.
-    pub items: Items,
+    pub items: Option<Items>,
 }
 
 /// What a ship carries.
@@ -367,17 +371,21 @@ impl World {
         (ship.vx, ship.vy) = (s.vx, s.vy);
         ship.rotation = i64::from(s.direction) * 1000;
         ship.status = s.status;
-        ship.energy = s.energy * ENERGY_UNITS;
+        if let Some(energy) = s.energy {
+            ship.energy = energy * ENERGY_UNITS;
+        }
         ship.bounty = s.bounty;
-        ship.repels = s.items.repels;
-        ship.bursts = s.items.bursts;
-        ship.decoys = s.items.decoys;
-        ship.thors = s.items.thors;
-        ship.bricks = s.items.bricks;
-        ship.rockets = s.items.rockets;
-        ship.portals = s.items.portals;
-        ship.super_ticks = s.items.super_power.into();
-        ship.shield_ticks = s.items.shields.into();
+        if let Some(items) = s.items {
+            ship.repels = items.repels;
+            ship.bursts = items.bursts;
+            ship.decoys = items.decoys;
+            ship.thors = items.thors;
+            ship.bricks = items.bricks;
+            ship.rockets = items.rockets;
+            ship.portals = items.portals;
+            ship.super_ticks = items.super_power.into();
+            ship.shield_ticks = items.shields.into();
+        }
         for _ in 0..age {
             ship.integrate(&settings, &self.arena, &self.map);
         }
@@ -479,7 +487,9 @@ impl World {
         self.weapons = alone;
         // His victim's death came first.
         let now = self.tick;
+        let waiting = self.blows.len();
         self.blows.retain(|b| now.wrapping_sub(b.2) < BLOW_WAITS);
+        self.blow_log[2] += (waiting - self.blows.len()) as u32;
         for (victim, blow, at) in std::mem::take(&mut self.blows) {
             if blow.owner != shot.player || !self.end_shot(victim, &blow) {
                 self.blows.push((victim, blow, at));
@@ -487,9 +497,24 @@ impl World {
         }
     }
 
+    /// What became of the shots named by deaths since the last time, for the
+    /// session log.
+    pub fn take_blow_log(&mut self) -> String {
+        let [flying, again, never] = std::mem::take(&mut self.blow_log);
+        format!("{flying}/{again}/{never}")
+    }
+
+    /// These went off just now: a death told later may be the work of one.
+    pub(crate) fn remember_gone(&mut self, explosions: &[Explosion]) {
+        let now = self.tick;
+        self.gone.retain(|g| now.wrapping_sub(g.1) < BLOW_WAITS);
+        self.gone.extend(explosions.iter().map(|e| (*e, now)));
+    }
+
     /// The shot that killed `victim` elsewhere ends here too, if it still
     /// flies: where it did there. Else it would go on through the explosion,
-    /// and nobody would see what hit him.
+    /// and nobody would see what hit him. If it has ended already, but not on
+    /// him, it shows on him as well (the picture only: it hurts nobody twice).
     fn end_shot(&mut self, victim: u16, blow: &Blow) -> bool {
         let (x, y) = (blow.x * UNITS_PER_PIXEL, blow.y * UNITS_PER_PIXEL);
         // (A repel makes a bomb of a mine.)
@@ -505,7 +530,37 @@ impl World {
             })
             .min_by_key(|(_, w)| (off(w), far(w)))
             .map(|(i, _)| i);
-        let Some(i) = found else { return false };
+        let Some(i) = found else {
+            let now = self.tick;
+            let same = |e: &Explosion| {
+                e.owner == blow.owner
+                    && Class::of(&e.kind).map(class) == Some(class(blow.weapon))
+                    && (e.fired_tick.wrapping_sub(blow.tick) as i32).unsigned_abs() <= SAME_SHOT
+            };
+            let gone: Vec<(Explosion, u32)> = (self.gone.iter())
+                .map(|(e, at)| (*e, now.wrapping_sub(*at)))
+                .filter(|(e, ago)| same(e) && *ago < BLOW_WAITS)
+                .collect();
+            let Some((last, _)) = gone.last() else {
+                return false;
+            };
+            let on_him = |(e, ago): &(Explosion, u32)| {
+                let near = (e.x - x).abs().max((e.y - y).abs()) < IN_SIGHT;
+                *ago < JUST_NOW && (e.hit_player == Some(victim) || e.kind.bomb().is_some() && near)
+            };
+            if !gone.iter().any(on_him) {
+                self.blow_log[1] += 1;
+                let hit_player = Some(victim);
+                self.events.push(Event::Explosion(Explosion {
+                    x,
+                    y,
+                    hit_player,
+                    ..*last
+                }));
+            }
+            return true;
+        };
+        self.blow_log[0] += 1;
         let mut explosions = Vec::new();
         (self.weapons).go_off(i, (x, y), victim, &self.arena, &mut explosions);
         self.explode_all(&explosions);
@@ -647,9 +702,9 @@ mod tests {
             direction: 10,
             status: 0,
             flash: false,
-            energy: 1000,
+            energy: Some(1000),
             bounty: 5,
-            items: Items::default(),
+            items: Some(Items::default()),
         }
     }
 
@@ -846,6 +901,26 @@ mod tests {
         a.step(&[]);
         assert_eq!(hits(&a), end);
         assert!(a.weapons.list.is_empty() && a.blows.is_empty());
+        // It has hit a wall here already: it shows on him too, once.
+        for (x, on_him) in [(8230, false), (8201, true)] {
+            let mut a = fresh();
+            let b = blow(&a, 0);
+            a.outside(|w| {
+                w.fire_remote(&shot, 0);
+                let mut out = Vec::new();
+                let hit = if on_him { 1 } else { third };
+                w.weapons
+                    .go_off(0, (x * 1000, 8_490_000), hit, &w.arena, &mut out);
+                w.explode_all(&out);
+            });
+            a.step(&[]);
+            let energy = a.players[0].ship.energy;
+            a.outside(|w| w.died_remote(1, third, &at(8200, 8500), Some(b)));
+            assert_eq!(a.players[0].ship.energy, energy, "a picture only");
+            a.step(&[]);
+            assert_eq!(hits(&a), if on_him { vec![] } else { end.to_vec() });
+            assert!(a.blows.is_empty());
+        }
         // Another shot of his is none of it.
         let mut a = fresh();
         let b = blow(&a, 50);

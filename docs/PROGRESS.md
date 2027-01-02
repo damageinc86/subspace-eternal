@@ -2632,3 +2632,15 @@ Later that day, after the owner's test of this build (parts A to E passed on his
   code for a forgotten password. Tests: `from_the_password_into_the_zone`, `the_window_about_pilots_is_small`.
 - The window about pilots is small and in the middle on every page, as high as its lines need (`panel::Pages::small`).
 - The owner wants this branch merged as it stands. Step 3, the backup of the PFRS, is put off and gets a branch of its own: `docs/PFRS-BACKUP-PLAN.md`.
+
+## 2027-01-02 — The network, bots exploding unhit, original warps (branch `networking-comb-and-general-ss-continuum-functionality`)
+
+- Bots that exploded unhit or late: 18% of the deaths, even without any delay. The word of the death came in the tick in which the player's own copy of the shot would have hit; the shot then flew on.
+  Now the death names its shot. Measured over a bad line: no such death in any set of bots, 0.5% in a long run. No physics or damage changed by it.
+- Files and record copies have a stream of their own behind everything else, bots' positions go together, energy and items only to those who may see them. **Network version 27: all programs together.**
+- As the original, in every mode but Killer Wasp and Sniper 1996: C7 to C9, round blasts, a proximity bomb on top of an enemy. Both modes are proven to play exactly as before.
+- SNIPER.EXE read a second time: most confirmed, eight differences (C26 to C33).
+- The sweep of the reference folder: C10 to C25. Not read there: billing and directory protocols, most of Discretion's modules, several guides of ASSS and Gigamon, other bots' readmes, cheat notes,
+  a full disassembly of Continuum, pictures, sounds and maps.
+- Not done: an independent review; a test over the real internet.
+- Next: the owner's test, and his answers to C10 to C33.

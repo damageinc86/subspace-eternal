@@ -159,6 +159,8 @@ struct Player {
     link: Box<dyn Link>,
     /// Newest position passed on.
     at: Option<Position>,
+    /// Where others are, to go to him in one message.
+    pack: Vec<(u16, Position)>,
     /// The time of his newest position or death.
     newest: Option<u32>,
     heard: u32,
@@ -288,6 +290,24 @@ fn pieces(all: &[u8], message: impl Fn(bool, Vec<u8>) -> ToClient) -> Vec<Vec<u8
             message(k + 1 == n, data).encode()
         })
         .collect()
+}
+
+impl Player {
+    /// Where player `id` is, with what this one may know of him.
+    fn tell_position(&mut self, arena: &dyn Arena, id: u16, at: Position, reliable: bool) {
+        let at = if arena.sees(&self.flying, id) {
+            at
+        } else {
+            at.hidden()
+        };
+        if reliable || at.flash {
+            (self.link).send(reliable, ToClient::Position { id, at }.encode());
+            return;
+        }
+        // (Only the newest counts.)
+        self.pack.retain(|p| p.0 != id);
+        self.pack.push((id, at));
+    }
 }
 
 impl Room {
@@ -533,6 +553,7 @@ impl Room {
         for i in 0..self.players.len() {
             self.listen(i, next);
         }
+        self.send_packs();
         self.early = false;
     }
 
@@ -558,6 +579,7 @@ impl Room {
         }
         self.arena.tick(now);
         self.send_out();
+        self.send_packs();
         // Here everybody has been told just what the arena has counted: only
         // now a page can be compared.
         self.write_records(now, now.is_multiple_of(100));
@@ -1189,7 +1211,7 @@ impl Room {
                 }
                 let to = all.len().min(*at + PIECE);
                 let (last, data) = (to == all.len(), all[*at..to].to_vec());
-                p.link.send(true, ToClient::Whole { last, data }.encode());
+                p.link.send_bulk(ToClient::Whole { last, data }.encode());
                 *at = to;
                 if last {
                     p.whole = None;
@@ -1240,7 +1262,7 @@ impl Room {
         if p.showing.as_ref().is_some_and(|t| t.is_finished()) {
             let all = p.showing.take().and_then(|t| t.join().ok());
             for m in all.into_iter().flatten() {
-                p.link.send(true, m);
+                p.link.send_bulk(m);
             }
         }
     }
@@ -1401,6 +1423,17 @@ impl Room {
         }
     }
 
+    /// The positions of this moment, together (ASSS groups a player's packets
+    /// too). None of them waited: they all came in since the last time.
+    fn send_packs(&mut self) {
+        for p in &mut self.players {
+            for some in p.pack.chunks(net::msg::TOGETHER) {
+                (p.link).send(false, ToClient::Positions(some.to_vec()).encode());
+            }
+            p.pack.clear();
+        }
+    }
+
     /// Send what the arena has to say.
     fn send_out(&mut self) {
         for o in self.arena.take_out() {
@@ -1428,7 +1461,9 @@ impl Room {
                 if !his || near.as_ref().is_some_and(|n| !n(p)) {
                     continue;
                 }
-                if shot && !o.reliable {
+                if let ToClient::Position { id, at } = o.message {
+                    p.tell_position(&*self.arena, id, at, o.reliable);
+                } else if shot && !o.reliable {
                     p.link.send_alone(data.clone());
                 } else {
                     p.link.send(o.reliable, data.clone());
@@ -1664,6 +1699,7 @@ impl Room {
             flying,
             link,
             at: None,
+            pack: Vec::new(),
             newest: None,
             heard: now,
             messages: (0, now),
@@ -1720,8 +1756,7 @@ impl Room {
             // Where he was last: a ship standing still in a safe zone
             // shows at once.
             if let Some(at) = p.at.filter(|_| !p.flying.spectating) {
-                new.link
-                    .send(true, ToClient::Position { id: p.id, at }.encode());
+                new.tell_position(&*self.arena, p.id, at, true);
             }
             let came = ToClient::Entered {
                 id,
@@ -1733,7 +1768,10 @@ impl Room {
             p.link.send(true, came.encode());
         }
         for m in self.arena.show(id) {
-            new.link.send(true, m.encode());
+            match m {
+                ToClient::Position { id, at } => new.tell_position(&*self.arena, id, at, true),
+                m => new.link.send(true, m.encode()),
+            }
         }
         let squads = self.players.iter().filter(|p| !p.squad.is_empty());
         let squads: Vec<_> = squads.map(|p| (p.id, p.squad.clone())).collect();
@@ -1897,10 +1935,9 @@ impl Room {
                 self.arena.hear(id, &m, now);
                 // An arrival must not get lost (ASSS sends them reliably).
                 let hears = self.hears(id, &at);
-                let data = ToClient::Position { id, at }.encode();
                 for (j, p) in self.players.iter_mut().enumerate() {
                     if j != i && hears(p) {
-                        p.link.send(at.flash, data.clone());
+                        p.tell_position(&*self.arena, id, at, at.flash);
                     }
                 }
             }
@@ -2265,6 +2302,13 @@ pub(crate) mod tests {
                 LinkEvent::Closed(w) => panic!("closed: {w}"),
             })
             .filter(|m| !matches!(m, ToClient::Arenas(_)))
+            .flat_map(|m| match m {
+                ToClient::Positions(all) => all
+                    .into_iter()
+                    .map(|(id, at)| ToClient::Position { id, at })
+                    .collect(),
+                m => vec![m],
+            })
             .collect()
     }
 
@@ -2526,6 +2570,37 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(xs, [100, 103]);
         assert_eq!(all(&mut a), [], "nobody hears about himself");
+    }
+
+    #[test]
+    fn positions_of_a_moment_go_together() {
+        let mut t = Test::new();
+        let mut all_of: Vec<_> = (0..4).map(|n| t.join(&format!("p{n}"))).collect();
+        t.run(3);
+        for l in &mut all_of {
+            all(l);
+        }
+        for (i, l) in all_of.iter_mut().enumerate() {
+            l.send(
+                false,
+                ToServer::Position(at(t.now, 8000 + i as i16)).encode(),
+            );
+        }
+        t.run(2);
+        let came: Vec<_> = std::iter::from_fn(|| all_of[0].poll())
+            .filter_map(|e| match e {
+                LinkEvent::Message(m) => match ToClient::decode(&m) {
+                    Some(ToClient::Positions(p)) => Some(p),
+                    Some(ToClient::Position { .. }) => panic!("one alone"),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<Vec<u16>> = (came.iter())
+            .map(|p| p.iter().map(|p| p.0).collect())
+            .collect();
+        assert_eq!(ids, [[1, 2, 3]], "in one message, his own not among them");
     }
 
     /// A position doesn't wait for the next tick.

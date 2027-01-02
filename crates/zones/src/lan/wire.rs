@@ -133,6 +133,7 @@ impl Teller {
 
 pub fn state(at: &Position) -> RemoteState {
     let n = |i: u32| (at.items >> (4 * i) & 15) as u8;
+    let told = at.items & msg::HIDDEN == 0;
     RemoteState {
         x: at.x.into(),
         y: at.y.into(),
@@ -141,9 +142,9 @@ pub fn state(at: &Position) -> RemoteState {
         direction: at.direction,
         status: at.status,
         flash: at.flash,
-        energy: at.energy.into(),
+        energy: told.then_some(at.energy.into()),
         bounty: at.bounty,
-        items: Items {
+        items: told.then_some(Items {
             repels: n(0),
             bursts: n(1),
             decoys: n(2),
@@ -153,7 +154,7 @@ pub fn state(at: &Position) -> RemoteState {
             portals: n(6),
             super_power: at.items >> 28 & 1 != 0,
             shields: at.items >> 29 & 1 != 0,
-        },
+        }),
     }
 }
 
@@ -203,9 +204,9 @@ pub fn dead_state(d: &msg::Death) -> RemoteState {
         direction: 0,
         status: 0,
         flash: false,
-        energy: 0,
+        energy: None,
         bounty: d.bounty,
-        items: Items::default(),
+        items: None,
     }
 }
 
@@ -748,8 +749,11 @@ mod tests {
         p.ship.shield_ticks = 9;
         let at = Teller::default().tell(p, 5, 10).unwrap();
         assert!(at.flash, "the first one is an arrival");
-        let i = state(&at).items;
+        let i = state(&at).items.unwrap();
         assert_eq!((i.repels, i.bursts, i.portals, i.thors), (3, 15, 1, 0));
         assert!(i.shields && !i.super_power);
+        let s = state(&at.hidden());
+        assert_eq!((s.x, s.bounty), (at.x.into(), at.bounty));
+        assert!(s.energy.is_none() && s.items.is_none());
     }
 }

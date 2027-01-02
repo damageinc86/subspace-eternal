@@ -2995,6 +2995,17 @@ Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::ap
   stop their arena for up to half a second.
 - **Zone Host shows each player's ping and loss**, and writes them down once a minute.
 
+### A fast lane, and deaths that show their shot (owner, 2027-01-02)
+
+Design and numbers: `docs/superpowers/specs/2027-01-02-network-and-original-warps-design.md`. Network version 27: all programs together.
+
+- **Files and copies of the records have a stream of their own**, behind everything else (`Link::send_bulk`). Before, a death could wait five seconds behind them.
+- **All bots' positions of a moment go in one message.** Positions that couldn't leave in time are dropped for newer ones.
+- **A ship's energy and items go only to those who may see them** (`SeeEnergy`; who watches the game sees all, as before).
+- **A death names the shot that did it.** The player's game ends its own copy of that shot on the ship. Only the picture: damage and deaths are decided as before.
+
+**Killer Wasp and Sniper 1996 keep their own physics** (owner, 2027-01-02). What brings the game in line with the original asks `World::as_original`; only the network is for all.
+
 ### Pilot accounts (owner, 2026-12-25)
 
 Design with the attacks and the rules:
