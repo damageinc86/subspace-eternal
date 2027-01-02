@@ -166,8 +166,10 @@ in `CLAUDE.md`.
 **Asked 2027-01-02, waiting for his answer.** None of it is built; none is for Killer Wasp or Sniper.
 
 - **C25. What of the original we lack.** Rabbit, running, jackpot, speed and powerball: later, as modes in the arena builder (owner, 2027-01-02). Voice messages: later, in a branch of
-  their own. Maps: shared another way, in a folder players fill. All of it and what was read: `docs/superpowers/specs/2027-01-02-c25-original-modes-design.md`. **Still open:** his yes to
-  the small settings and commands (asked with details), map pictures by command, recording, and what `MaxBonus`, `MaxPenalty` and `RewardBase` do (he wants Claude to go on looking).
+  their own. Maps: shared another way, in a folder players fill. All of it and what was read: `docs/superpowers/specs/2027-01-02-c25-original-modes-design.md`. **Small settings and staff commands:** later too; he wants to
+  decide first where each is edited. **Still open:** what `MaxBonus`, `MaxPenalty` and `RewardBase` do (he wants Claude to go on looking).
+- **C47. Wormholes keep their destination for `SwitchTime`** (asked 2027-01-02, waiting for his answer): in King 10 s, in which all come out round the same place. Ours draws a place each
+  time, which is right where the setting is 0 (SVS, Trench, Team versus).
 
 ## F. Small fixes found and put off
 

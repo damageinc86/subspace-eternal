@@ -41,6 +41,11 @@ of its code may be copied. Addresses are for finding the place again. Ships' and
 settings), or, where that is 0, at half its rotation; and never more than one of the 40 pictures a frame. No name for the setting was found, neither in the program nor in any server's
 settings. Nullspace (C and Rust), Discretion and dotproduct turn at full speed from the first tick.
 
+**Going through a wormhole (0x43c67b).** Only its centre tile counts (made tile 242 when the map is loaded, 0x451eb1). It takes 80% of the energy, then sends the ship to a start place as a
+warp does. `Wormhole:SwitchTime` (0x2e18 of the arena): at 0 the place is drawn at random each time. Else the number it is drawn from is the server's clock divided by `SwitchTime`: for that
+long every ship comes out round the same place, give or take 20 tiles (two random numbers of 0 to 19, drawn each time). How near a flying ship must come wasn't seen; nullspace and zero: its
+middle on the tile, as ours.
+
 **`NearDeathLevel` (0x444ed5; not built).** Somebody else's hit that leaves less energy than this costs 1 bounty, at most once in 2 s (200 ticks), with a small picture at the ship.
 
 Not read: menus, sound, network and protection code, the ball, bricks, and flying itself (speed, thrust and bounces were only looked at in passing).

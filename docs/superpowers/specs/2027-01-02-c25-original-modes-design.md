@@ -6,7 +6,14 @@
   future." What the table says is ready for then. Claude's suggestions, which he didn't reject: Rabbit with one flag, Speed with 30 minutes and 50 bounty, Powerball exactly as on the disc.
 - **Maps: not in our download.** "the maps will be shared in a different way, so that users can place them in a folder to select for pairing to a settings file in the arena builder."
 - **Voice messages: wanted, in a branch of their own, later.** Off unless the arena's owner allows them; each player can refuse them.
-- **The small settings and commands: asked again the same day, with the details** (below). Map pictures by command and recording: not answered yet.
+- **The small settings: later, until he has decided where each is edited** (arena pack builder, zone crate editor, arena settings of the Zone Host, or Zone Admin): `GreetMessage`,
+  `PeriodicMessage`, `SheepMessage`, `NearDeathLevel` (it is an arena's setting, which he made the condition), `MaxPerPrivateTeam`. The spectators' three: he repeated them without a word
+  on when; treated the same.
+- **Help lines (`TickerDelay`): not wanted**, "because we will be designing an interactive flying tutorial for subspace eternal in the future".
+- **`*ufo`, `*super`, `*shields`, `*watchdamage`: later**, as staff commands in the Zone Host program.
+- **`ShipChangeInterval`: left out** ("I agree"). **Map pictures by command, recording: later.**
+- **Wormholes: read, asked again** (`docs/CONTINUUM_FACTS.md`): `SwitchTime` is the one thing of this list that is only physics.
+
 - **`MaxBonus`, `MaxPenalty`, `RewardBase`: go on looking** ("feel free to continue looking"). See "Looked for" below.
 
 Goal: what a player of 1997 to 2010 knows, as it was. Not for Killer Wasp or Sniper 1996. Our own additions stay out unless he asks for them.
@@ -58,7 +65,7 @@ Sources: the official disc (`reference/Original_Subspace_Disc_Contents`: each mo
 | `SpectatorQuiet` | 1: spectators can't talk to those who play | 0 everywhere |
 | `Spectator:HideFlags`, `NoXRadar` | 1: spectators don't see dropped flags, have no X-Radar | 0 everywhere |
 | `MaxPerPrivateTeam` | most on a private team; 0: as `MaxPerTeam` (the original's template; ASSS: closed) | Trench 25, Killer Wasp 5, else 0 |
-| `Wormhole:SwitchTime` | how often a wormhole's destination changes; how Continuum chooses it is still to be read | King 1000 (10 s), else 0 |
+| `Wormhole:SwitchTime` | how long a wormhole keeps sending ships to the same place; 0: another each time | King 1000 (10 s), else 0 |
 | `TickerDelay` | Continuum's help lines, one after the other; where it draws them is still to be read | |
 | `ShipChangeInterval` | ASSS only: 5 s between two ship changes if the setting is missing. The original had none, so Claude's advice is to leave it out | none |
 
