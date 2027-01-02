@@ -257,6 +257,10 @@ that it still happens before fixing it.
 - **L82. Backup of the PFRS** (owner, 2027-01-01: put off, to be done on a branch of its own): the whole plan is in `docs/PFRS-BACKUP-PLAN.md`.
 - **L83. The daily copies leave out two folders** (found 2027-01-01): `directory::copies` takes files only, so after "go back to <date>" linked email addresses, saved logins and letters that wait are
   gone. To be mended before the real start; step 1 of that plan.
+- **L84. Logging in at a new PFRS with a pilot of the old one** (owner's picture, 2027-01-02; the mending is offered, not answered): he got "This directory knows this pilot only from somebody's copy ...
+  Start the game once on a computer that knows him." That advice can't work any more: games keep nothing a password is proven with. Cause: at each start the game brings its own pilots' stories to every PFRS
+  it finds (`pilot::bring`, `Account::refresh`), zones' copies do too, and the new one then knows the name but can't check the password. Reproduced. What helps today: the old PFRS's `data` folder, or
+  [Make a pilot...] with the same name (works; it is another pilot, the old record isn't his). Offered: say that in the message, with a button to make the pilot; stories without a password don't go to a new PFRS.
 
 - **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
 
