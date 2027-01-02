@@ -78,6 +78,7 @@ impl Notes {
                     prize,
                     negative,
                     at_limit,
+                    ..
                 } if *player == me => {
                     let text = prize.message(*negative);
                     if !text.is_empty() {
@@ -196,6 +197,7 @@ mod tests {
             prize: sim::prize::Prize::Repel,
             negative: false,
             at_limit: true,
+            shared: false,
         };
         g.names.push((other, "Ann".into()));
         let warp = Event::AntiwarpEngaged {

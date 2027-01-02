@@ -260,7 +260,7 @@ fn threats(world: &World) -> Vec<Threat> {
                     b.level as i64
                 };
                 let reach = if fuse {
-                    (b.level as i64 + 2) * UNITS_PER_TILE + WEAPON_RADIUS
+                    world.weapons.sensor_reach(&w.kind, &world.arena).max(0)
                 } else {
                     WEAPON_RADIUS
                 };

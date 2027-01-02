@@ -163,28 +163,26 @@ in `CLAUDE.md`.
 - **C6.** Our rounding was checked against `nullspace-rs`, not a real
   Continuum client. Recordings from one would settle it. (2026-11-28)
 
-**Noticed in the reference folders, asked 2027-01-02, waiting for his answer.** All of it is looked up; only his yes or no is missing. None of it is built, and none of it is
-for Killer Wasp or Sniper 1996. "C" is C nullspace (`src/null`), his choice where sources disagree.
+**Read in Continuum's own program, asked 2027-01-02, waiting for his answer** (`docs/CONTINUUM_FACTS.md` has the places). None of it is built; none is for Killer Wasp or Sniper.
 
-- **C10. `Bomb:ProximityDistance` does nothing here.** The original's proximity reach is (ProximityDistance + bomb level from 0) x 18 - 14 px, a Thor 3 levels more. Ours is always
-  (level + 2) x 16 + 3.5 px. With the setting at 3: 40/58/76 px and 94 for a Thor, ours 36/52/68 and 36 (`weapon.rs`, `tick_weapon`).
-- **C11. Team prizes (`Prize:PrizeShareLimit`).** A green a teammate takes (not Warp) is also given to teammates whose bounty is under their ship's limit (100 in the CD's files).
-- **C12. `Bomb:BombSafety`.** A proximity bomb isn't fired while an enemy is within ProximityDistance + level tiles (1 in the CD's files).
-- **C13. Repelled shots** get their full life again.
-- **C14. `BBombDamagePercent`** counts for every bomb of a ship whose `BombBounceCount` is above 0; ours only while bounces are left.
-- **C15. Damage exactly as big as the energy** leaves the ship alive with 0; ours dies.
-- **C16. Firing needs more energy than the shot costs;** ours lets exactly equal through.
-- **C17. A rocket** can't start until the bomb is reloaded.
-- **C18. A bomb that hits a ship** goes off where it was one tick before.
-- **C19. A hit knocks off a prize** only if the energy was below full before it.
-- **C20. Flaggers with `FlaggerGunUpgrade`** pay for the upgraded gun level.
-- **C21. The start area grows with the players** 16 times as fast (`player_count / 8 * 0x2000`; ours `0x200`, from nullspace-rs).
-- **C22. " MAX" and " MIN"** are added only when a prize could *not* change anything any more; ours adds them when the limit is reached (`prize.rs` `at_limit`, `notes.rs`).
-- **C23. `Flag:FlagDropResetReward`** is read but never used.
-- **C24. Mines:** sources disagree whether they reload by `BombFireDelay` or `LandmineFireDelay`.
 - **C25. Not in our game at all:** powerball, speed zone game, running/rabbit, jackpot, `*ufo`, `*watchdamage`, LVZ objects switched by the server, voice messages, game recording,
   and settings nobody reads here (among them `Kill:MaxBonus`/`MaxPenalty`/`RewardBase`, `Misc:NearDeathLevel`, `SheepMessage`, `GreetMessage`, `PeriodicMessage`, `TickerDelay`,
   `Spectator:HideFlags`/`NoXRadar`, `Team:MaxPerPrivateTeam`, `Wormhole:SwitchTime`, `SpectatorQuiet`, `TimedGame`, `ShipChangeInterval`, `Lag:*`, `Chat:Flood*`).
+- **C34. Bullets and bombs hit** 4 px beyond a ship's box; ours 3.5 (`WEAPON_RADIUS`).
+- **C35. A repel pushes three times:** at once, after 0.3 s and after 0.6 s. Ours pushes all through those 0.6 s.
+- **C36. A bad prize** doesn't raise the bounty; ours does.
+- **C37. Losing something by damage** happens without bounty too, and costs 1 bounty each time. Ours only with bounty, which stays.
+- **C38. Your own bomb at its worst, and warping,** leave 0 energy; ours 1 point.
+- **C39. Prize messages** of energy, recharge, turning, thrust and speed say how far one is ("(45%)"), and " MAX" at 100%. There is no " MIN". Ours: " MAX" and " MIN" at the limit. (This
+  replaces C22, which was wrong.)
+- **C40. Antiwarp reaches in a square,** `AntiWarpPixels` to each side, whatever the radar shows. Ours: a circle, and on the radar, as he said on 2026-12-31 (L69) from nullspace.
+- **C41. Flag carriers:** `FlaggerBombFireDelay` replaces the ship's delay (ours adds it), and bombs cost what the ship's own level costs (ours the upgraded level).
+- **C42. A thor's blast** is 5 x `BombExplodePixels`; ours 4 x.
+- **C43. After placing a portal** the weapons wait half a second, after a brick as long as after a bomb. Ours don't wait.
+- **C44. Two EMP hits:** the longer time stays; ours takes the newer one.
+- **C45. With the engines shut down** a ship turns slowly (33 a tick); ours as always.
+- **C46. A turn begins slowly:** for its first 0.15 s a ship turns at half speed, or at a setting of its own whose name isn't known yet (0x43b1b2). Ours turns at full speed at once. To be
+  read again before it is built.
 
 ## F. Small fixes found and put off
 
@@ -447,10 +445,14 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **C10 to C23** (owner, 2027-01-02: "if c10-c23 are from true subspace/continuum behaviors, then yes"). Checked in Continuum's program. Built: C10 to C15, C17 to C19, C21, C23, some
+  of them a little different from how they were asked (`docs/CONTINUUM_FACTS.md`). **Not true, so not built:** C16 (exactly enough energy does fire), C20 (a flag carrier pays for the
+  gun level without the upgrade) and C22 (see C39). C24: mines reload by `LandmineFireDelay`, as ours do.
+- **C9 corrected:** Continuum's warp does not wait for the bomb, and a try without energy costs nothing; the weapons wait half a second after a warp. So it is now.
 - **C27. Sniper 1996's ships start spread out** over the middle 256 x 256 tiles (owner, 2027-01-02: "spreading over 256 tiles is good though"): built, `WarpRadiusLimit=256` in
   `sniper.conf`. Test `sniper_ships_start_spread_out`.
-- **C26, C28 to C33. Sniper 1996 differs from the program of 1996** in bonuses, shrapnel's damage, the Cloak bonus, turning while glued, a shot's reach, energy after a warp and
-  energy of exactly 0 (owner, 2027-01-02): **ours stays**, "quality of life improvements that were made that I would want to keep in our version". Don't ask again.
+- **C26 to C33. Sniper 1996 as its program** (owner, 2027-01-02, later that day: "if these are from "in the 1996 program" then, we should keep those in our game"): built. The start
+  places stay at his 256 tiles (C27). Tests `sniper_ships_turn_as_in_1996`, `sniper_bonuses_and_shrapnel_are_as_in_1996`.
 
 - **C7, C8, C9. Warp and portal as the original** (owner, 2027-01-02: "Build the plan"): built the same day in every mode but Killer Wasp and Sniper 1996, which keep their own
   rules. `World::warp`, `World::fire`; tests in `world.rs`.

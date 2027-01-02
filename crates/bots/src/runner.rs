@@ -477,6 +477,7 @@ impl Runner {
         if let (Some(live), false) = (&mut self.wasp, wasps.is_empty()) {
             self.events.append(&mut live.refresh(world, &wasps));
         }
+        let first = out.len();
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
                 let _timer = crate::perf::BotTimer::new(id as u16);
@@ -506,6 +507,15 @@ impl Runner {
                     };
                 out.push((id as u16, input));
             }
+        }
+        // A bomb the zone holds back (`BombSafety`) would only keep him from
+        // shooting.
+        for (id, keys) in &mut out[first..] {
+            let i = usize::from(*id);
+            if (keys.bomb || keys.mine) && !world.bomb_safe(i, false) {
+                (keys.bomb, keys.mine) = (false, false);
+            }
+            keys.thor = keys.thor && world.bomb_safe(i, true);
         }
         self.warzone_chat.append(&mut self.cache.calls.said);
         let lines = std::mem::take(&mut self.cache.events);

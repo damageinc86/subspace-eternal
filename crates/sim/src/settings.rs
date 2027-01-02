@@ -683,6 +683,8 @@ pub struct ArenaWeapons {
     pub bomb_explode_pixels: i16,
     pub jitter_time: i16,
     pub proximity_distance: i16,
+    /// `Bomb:BombSafety`: no bomb leaves while an enemy is close.
+    pub bomb_safety: bool,
     pub repel_time: i16,
     pub repel_distance: i16,
     pub multi_prize_count: i16,
@@ -729,6 +731,9 @@ pub struct ArenaWeapons {
     /// (a fixed prize for killing a teammate, ASSS `game.c`).
     pub use_teamkill_prize: bool,
     pub teamkill_prize: i16,
+    /// Server settings: thors, bursts and bricks stay with who took them
+    /// (`Prize:DontShareThor` and so on, ASSS `game.c`).
+    pub dont_share: [bool; 3],
 }
 
 /// Whose energy one sees (ASSS `game.c`, `SEE_ENERGY_MAP`).
@@ -815,6 +820,7 @@ impl ArenaWeapons {
             bomb_explode_pixels: i("Bomb", "BombExplodePixels"),
             jitter_time: i("Bomb", "JitterTime"),
             proximity_distance: i("Bomb", "ProximityDistance"),
+            bomb_safety: flag("Bomb", "BombSafety"),
             repel_time: i("Repel", "RepelTime"),
             repel_distance: i("Repel", "RepelDistance"),
             multi_prize_count: i("Prize", "MultiPrizeCount"),
@@ -856,6 +862,8 @@ impl ArenaWeapons {
             },
             use_teamkill_prize: i("Prize", "UseTeamkillPrize") != 0,
             teamkill_prize: i("Prize", "TeamkillPrize"),
+            dont_share: ["DontShareThor", "DontShareBurst", "DontShareBrick"]
+                .map(|k| cfg.number("Prize", k).unwrap_or(0) != 0),
         }
     }
 }

@@ -9,8 +9,9 @@ use crate::player::Note;
 /// must share (20: walls as solid as they look; 21: King of the Hill; 22:
 /// Killer Wasp; 23: its numbers, and Team versus; 24: several of its matches
 /// at once; 25: tickets of a pilot database; 26: no requests about pilots any more; 27: round
-/// blasts, deaths name their shot, positions together); other versions are refused.
-pub const PROTOCOL: u16 = 27;
+/// blasts, deaths name their shot, positions together; 28: bombs, prizes and
+/// energy as Continuum); other versions are refused.
+pub const PROTOCOL: u16 = 28;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -667,6 +668,11 @@ pub enum ToClient {
     GreenGone {
         x: i32,
         y: i32,
+    },
+    /// `id` took a green with this prize: his teammates may get it too.
+    GreenTaken {
+        id: u16,
+        prize: i8,
     },
     /// Which doors are closed now.
     Doors(u8),
@@ -1613,6 +1619,7 @@ impl ToClient {
                 W::new(10).list(g, |w, g| w.i32(g.x).i32(g.y).u8(g.prize as u8).u32(g.until))
             }
             ToClient::GreenGone { x, y } => W::new(11).i32(*x).i32(*y),
+            ToClient::GreenTaken { id, prize } => W::new(50).u16(*id).u8(*prize as u8),
             ToClient::Doors(d) => W::new(12).u8(*d),
             ToClient::Bricks {
                 id,
@@ -1855,6 +1862,10 @@ impl ToClient {
                 y: r.i32()?,
             },
             12 => ToClient::Doors(r.u8()?),
+            50 => ToClient::GreenTaken {
+                id: r.u16()?,
+                prize: r.i8()?,
+            },
             13 => ToClient::Bricks {
                 id: r.u16()?,
                 freq: r.u16()?,
@@ -2364,6 +2375,7 @@ mod tests {
                 3
             ]),
             ToClient::GreenGone { x: 1, y: 2 },
+            ToClient::GreenTaken { id: 3, prize: -21 },
             ToClient::Doors(255),
             ToClient::Bricks {
                 id: 1,

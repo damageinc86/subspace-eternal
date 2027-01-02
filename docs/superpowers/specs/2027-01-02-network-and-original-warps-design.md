@@ -64,3 +64,9 @@ In a longer run 9 of 1733 (0.5%). Killer Wasp's bots had no deaths in that time.
 ## Not built
 
 Players' positions are not held back to go together: that would add delay.
+
+## Corrected the same day
+
+Continuum's own program (`docs/CONTINUUM_FACTS.md`) does two things differently from C nullspace, and so do we now: warping doesn't wait for the bomb (C9), and a proximity bomb goes off
+at once when it notices somebody in its first quarter second, not when it touches him. Killer Wasp still plays exactly as before. Sniper 1996 changed afterwards, by the owner's wish, in
+what its own program does (C26 to C33).

@@ -501,6 +501,13 @@ impl Host {
                     self.say(To::One(player), true, ToClient::Limit(items));
                 }
                 Sent::Doom { player } => self.say(To::One(player), true, ToClient::Doom),
+                Sent::Took { player, prize } => {
+                    let m = ToClient::GreenTaken {
+                        id: player,
+                        prize: prize as i8,
+                    };
+                    self.say(To::Others(player), true, m);
+                }
                 // Only players' computers say these.
                 Sent::Press(_)
                 | Sent::Picked { .. }
@@ -1292,8 +1299,11 @@ impl Arena for Host {
                 let at = (i64::from(*x), i64::from(*y));
                 let list = &mut w.greens.list;
                 if let Some(i) = list.iter().position(|g| (g.px, g.py) == at) {
-                    list.remove(i);
+                    let prize = list.remove(i).prize_id;
                     self.recorder.used(id, Number::Greens);
+                    w.outside(|w| w.share_prize(id, prize));
+                    let prize = prize as i8;
+                    self.say(To::Others(id), true, ToClient::GreenTaken { id, prize });
                 }
             }
             ToServer::Used(item) => {

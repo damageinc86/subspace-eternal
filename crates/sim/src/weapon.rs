@@ -53,6 +53,9 @@ pub struct BombWeapon {
     pub mine: bool,
     pub emp: bool,
     pub remaining_bounces: u32,
+    /// Fired by a ship whose bombs bounce: `BBombDamagePercent` counts for its
+    /// whole flight (Continuum), not only while it has bounces left.
+    pub bouncer: bool,
     /// Seeds the random shrapnel directions.
     pub rng_seed: i32,
     pub prox: Option<Prox>,
@@ -68,6 +71,7 @@ impl BombWeapon {
             mine,
             emp,
             remaining_bounces: bounces,
+            bouncer: bounces > 0,
             rng_seed: 0,
             prox: None,
         }
@@ -214,6 +218,7 @@ impl Weapon {
             remaining_ticks: self.remaining_ticks,
             harmless: self.harmless,
             fired_tick: self.fired_tick,
+            flown: self.age,
         }
     }
 
@@ -260,6 +265,8 @@ pub struct Explosion {
     pub harmless: bool,
     /// When its weapon was fired.
     pub fired_tick: u32,
+    /// How long it flew, in ticks.
+    pub flown: u32,
 }
 
 /// What the weapons need to know about one player each tick.
@@ -331,6 +338,24 @@ impl MineError {
 /// Size of a weapon for hitting ships (3.5 pixels).
 pub const WEAPON_RADIUS: i64 = 3500;
 
+/// How far from a ship's box the sensor of a proximity bomb or thor goes off,
+/// as Continuum works it out (its weapon check, 0x422120): 18 pixels for each
+/// of `ProximityDistance` and the bomb's level, 14 off; a thor three more.
+/// (Below 0: it notices nobody.)
+fn sensor_reach(kind: &WeaponKind, arena: &ArenaSettings) -> i64 {
+    let set = i64::from(arena.weapons.proximity_distance);
+    let steps = match kind {
+        WeaponKind::ProximityBomb(b) => set + i64::from(b.level),
+        WeaponKind::Thor(b) => set + i64::from(b.level) + 3,
+        _ => return WEAPON_RADIUS,
+    };
+    (steps * 18 - 14) * UNITS_PER_PIXEL
+}
+
+/// So long after it was fired a proximity bomb that notices somebody goes off
+/// at once, in ticks (the same place).
+const YOUNG: u32 = 25;
+
 /// All weapons in the arena.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Weapons {
@@ -341,6 +366,21 @@ pub struct Weapons {
 }
 
 impl Weapons {
+    /// [`sensor_reach`], or what it is in a mode with weapon rules of its own.
+    pub fn sensor_reach(&self, kind: &WeaponKind, arena: &ArenaSettings) -> i64 {
+        match kind {
+            kind if !arena.sniper_1996 && !self.own_rules => sensor_reach(kind, arena),
+            // +2: the base one-tile sensor, and level 0 is L1.
+            WeaponKind::ProximityBomb(b) if arena.sniper_1996 => {
+                (b.level as i64 + i64::from(arena.weapons.proximity_distance)) * UNITS_PER_TILE
+            }
+            WeaponKind::ProximityBomb(b) | WeaponKind::Thor(b) => {
+                (b.level as i64 + 2) * UNITS_PER_TILE + WEAPON_RADIUS
+            }
+            _ => WEAPON_RADIUS,
+        }
+    }
+
     /// Whether `owner` may lay a mine at pixel position `(px, py)`.
     pub fn mine_check(
         &self,
@@ -478,6 +518,7 @@ impl Weapons {
                     continue;
                 }
             }
+            let before = (self.list[i].x, self.list[i].y);
             let outcome = self.tick_weapon(i, map, arena, targets, repelled);
             self.list[i].age += 1;
             let hit = match outcome {
@@ -491,7 +532,13 @@ impl Weapons {
                 let w = self.list[i];
                 let fragments = w.kind.bomb().map_or(0, |b| b.shrapnel_count as usize);
                 if !arena.sniper_1996 || self.list.len() + shrapnel.len() + fragments < 512 {
-                    explode(&w, arena, &mut shrapnel);
+                    // Its shrapnel starts from where it was before this tick
+                    // (Continuum, 0x43ae70).
+                    let mut from = w;
+                    if !arena.sniper_1996 && !self.own_rules {
+                        (from.x, from.y) = before;
+                    }
+                    explode(&from, arena, &mut shrapnel);
                 }
                 explosions.push(w.goes_off(hit));
                 // Only a ship hit takes the linked bullets with it.
@@ -555,6 +602,7 @@ impl Weapons {
         repelled: &mut Vec<Repelled>,
     ) -> Outcome {
         let original = !arena.sniper_1996 && !self.own_rules;
+        let radius = self.sensor_reach(&self.list[index].kind, arena);
         let w = &mut self.list[index];
         if w.remaining_ticks > 1 {
             w.remaining_ticks -= 1;
@@ -610,22 +658,15 @@ impl Weapons {
             _ => {}
         }
 
-        let radius = match &w.kind {
-            // +2: the base one-tile sensor, and level 0 is L1.
-            WeaponKind::ProximityBomb(b) if arena.sniper_1996 => {
-                (b.level as i64 + i64::from(arena.weapons.proximity_distance)) * UNITS_PER_TILE
-            }
-            WeaponKind::ProximityBomb(b) | WeaponKind::Thor(b) => {
-                (b.level as i64 + 2) * UNITS_PER_TILE + WEAPON_RADIUS
-            }
-            _ => WEAPON_RADIUS,
-        };
         for t in targets {
             if t.frequency == w.frequency || !t.alive || w.harmless || t.shielded(w.fired_tick) {
                 continue;
             }
             let r = if arena.sniper_1996 && matches!(w.kind, WeaponKind::ProximityBomb(_)) {
                 radius
+            } else if arena.sniper_1996 {
+                // One tile to each side of its middle (0x4133b3).
+                UNITS_PER_TILE
             } else {
                 radius + t.radius * UNITS_PER_PIXEL
             };
@@ -635,22 +676,14 @@ impl Weapons {
             }
             match &mut w.kind {
                 WeaponKind::ProximityBomb(b) | WeaponKind::Thor(b) => {
-                    // Fired right on top of him, it doesn't wait (C nullspace
-                    // `WeaponManager::Simulate`): at once if it touches him,
-                    // in the next tick if he is only in the sensor's reach.
-                    let touch = WEAPON_RADIUS + t.radius * UNITS_PER_PIXEL;
-                    let far = (t.x - w.x).abs().max((t.y - w.y).abs());
-                    if original && far < touch {
+                    // Fired close to him, it doesn't wait.
+                    if original && w.age < YOUNG {
                         return Outcome::PlayerExplosion(t.id);
                     }
                     b.prox = Some(Prox {
                         hit_player: t.id,
                         highest_offset: highest_delta(w.x, w.y, t.x, t.y),
-                        sensor_ticks: if original && w.age == 0 {
-                            0
-                        } else {
-                            arena.weapons.bomb_explode_delay as u32
-                        },
+                        sensor_ticks: arena.weapons.bomb_explode_delay as u32,
                     });
                 }
                 _ => return Outcome::PlayerExplosion(t.id),
@@ -687,6 +720,17 @@ impl Weapons {
                         b.mine = false;
                         w.remaining_ticks = arena.weapons.bomb_alive_time as u32;
                     }
+                }
+                // Its time begins anew (Continuum, 0x454100).
+                if !self.own_rules {
+                    let a = &arena.weapons;
+                    w.remaining_ticks = match &w.kind {
+                        WeaponKind::Bomb(_)
+                        | WeaponKind::ProximityBomb(_)
+                        | WeaponKind::Thor(_) => a.bomb_alive_time,
+                        WeaponKind::Decoy { .. } => a.decoy_alive_time,
+                        _ => a.bullet_alive_time,
+                    } as u32;
                 }
             }
         }
@@ -1346,7 +1390,7 @@ mod tests {
             WeaponKind::ProximityBomb(bomb),
         );
         // (Not just fired.)
-        w.list[0].age = 1;
+        w.list[0].age = YOUNG;
         let close = enemy(CENTER + 30 * UNITS_PER_PIXEL, CENTER);
         let ex = run(&mut w, &map, &arena, &[me(0, 0), close], 3);
         assert!(ex.is_empty());
@@ -1361,7 +1405,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prox_bomb_fired_on_top_of_somebody_goes_off_at_once() {
+    fn a_prox_bomb_fired_close_to_somebody_goes_off_at_once() {
         let s = ShipSettings::svs(ShipKind::Warbird);
         let mut arena = ArenaSettings::svs();
         arena.weapons.bomb_explode_delay = 50;
@@ -1378,11 +1422,105 @@ mod tests {
             let t = enemy(CENTER + off * UNITS_PER_PIXEL, CENTER);
             (1..200).find(|_| !run(&mut w, &map, &arena, &[me(0, 0), t], 1).is_empty())
         };
-        assert_eq!(waits(5, 0, false), Some(1), "it touches him");
-        assert_eq!(waits(30, 0, false), Some(2), "in the sensor's reach");
-        assert_eq!(waits(5, 7, false), Some(1), "touching later on");
-        assert_eq!(waits(30, 7, false), Some(51), "the sensor waits");
+        assert_eq!(waits(5, 0, false), Some(1), "just fired");
+        assert_eq!(waits(30, 24, false), Some(1), "its first quarter second");
+        assert_eq!(waits(30, 25, false), Some(51), "the sensor waits");
+        assert_eq!(waits(5, 25, false), Some(51), "touching him, too");
         assert_eq!(waits(5, 0, true), Some(51), "Killer Wasp as it was");
+    }
+
+    #[test]
+    fn the_sensor_reaches_as_far_as_the_zone_says() {
+        let s = ShipSettings::svs(ShipKind::Warbird);
+        let map = TileMap::empty();
+        // How many pixels away a ship (14 pixels to its side) is noticed.
+        let reach = |set: i16, level: u8, thor: bool, own_rules: bool| {
+            let mut arena = ArenaSettings::svs();
+            arena.weapons.proximity_distance = set;
+            (0..200).rev().find(|off| {
+                let mut w = Weapons {
+                    own_rules,
+                    ..Weapons::default()
+                };
+                let b = BombWeapon::new(level, false, false, 0);
+                let kind = if thor {
+                    WeaponKind::Thor(b)
+                } else {
+                    WeaponKind::ProximityBomb(b)
+                };
+                w.spawn(0, 0, &s, &arena, CENTER, CENTER, 0, 0, 0, kind);
+                (w.list[0].vx, w.list[0].vy) = (0, 0);
+                let t = enemy(CENTER + off * UNITS_PER_PIXEL, CENTER);
+                let gone = !run(&mut w, &map, &arena, &[me(0, 0), t], 1).is_empty();
+                gone || w.list[0].kind.bomb().unwrap().prox.is_some()
+            })
+        };
+        // (Up to, not at, 18 pixels a step, 14 off, and the ship's 14.)
+        assert_eq!(reach(3, 0, false, false), Some(3 * 18 - 1));
+        assert_eq!(reach(3, 2, false, false), Some(5 * 18 - 1));
+        assert_eq!(reach(3, 0, true, false), Some(6 * 18 - 1));
+        assert_eq!(reach(1, 1, false, false), Some(2 * 18 - 1));
+        assert_eq!(reach(0, 0, false, false), None);
+        // Killer Wasp as it was, whatever the setting.
+        assert_eq!(reach(3, 0, false, true), Some(2 * 16 + 17));
+        assert_eq!(reach(0, 0, false, true), Some(2 * 16 + 17));
+    }
+
+    #[test]
+    fn a_repelled_shot_has_its_whole_time_again() {
+        let s = ShipSettings::svs(ShipKind::Warbird);
+        let arena = ArenaSettings::svs();
+        let map = TileMap::empty();
+        for own_rules in [false, true] {
+            let mut w = Weapons {
+                own_rules,
+                ..Weapons::default()
+            };
+            let bullet = WeaponKind::Bullet(BulletWeapon {
+                level: 0,
+                multi: false,
+                link: None,
+            });
+            w.spawn(1, 1, &s, &arena, CENTER + 50_000, CENTER, 0, 0, 0, bullet);
+            w.list[0].remaining_ticks = 30;
+            w.spawn(0, 0, &s, &arena, CENTER, CENTER, 0, 0, 0, WeaponKind::Repel);
+            run(&mut w, &map, &arena, &[me(0, 0), enemy(0, 0)], 2);
+            let left = w.list[0].remaining_ticks;
+            let all = arena.weapons.bullet_alive_time as u32;
+            assert_eq!(left >= all - 2, !own_rules, "{left}");
+        }
+    }
+
+    #[test]
+    fn shrapnel_starts_where_the_bomb_was_a_tick_before() {
+        let s = ShipSettings::svs(ShipKind::Warbird);
+        let arena = ArenaSettings::svs();
+        let map = TileMap::empty();
+        for own_rules in [false, true] {
+            let mut w = Weapons {
+                own_rules,
+                ..Weapons::default()
+            };
+            let mut b = BombWeapon::new(0, false, false, 0);
+            b.shrapnel_count = 1;
+            w.spawn(
+                0,
+                0,
+                &s,
+                &arena,
+                CENTER,
+                CENTER,
+                0,
+                0,
+                0,
+                WeaponKind::Bomb(b),
+            );
+            let speed = w.list[0].vy;
+            let ex = run(&mut w, &map, &arena, &[me(0, 0), enemy(CENTER, CENTER)], 1);
+            assert_eq!(ex[0].y, CENTER + speed, "the blast is where it hit");
+            let from = if own_rules { CENTER + speed } else { CENTER };
+            assert_eq!(w.list[0].y, from);
+        }
     }
 
     #[test]
@@ -1544,6 +1682,7 @@ mod tests {
                 mine,
                 emp: false,
                 remaining_bounces: 0,
+                bouncer: false,
                 rng_seed: 0,
                 prox: None,
             }),

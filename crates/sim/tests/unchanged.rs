@@ -18,6 +18,18 @@ impl Hash {
     }
 }
 
+/// Without what shots and events didn't say yet when this was recorded.
+fn older(mut text: String) -> String {
+    for name in [", bouncer: ", ", flown: ", ", shared: "] {
+        while let Some(at) = text.find(name) {
+            let rest = &text[at + name.len()..];
+            let end = rest.find([',', ' ']).unwrap_or(rest.len());
+            text.replace_range(at..at + name.len() + end, "");
+        }
+    }
+    text
+}
+
 /// `as_recorded`: without what the owner changed on 2027-01-02 (round blasts,
 /// proximity bombs on top of somebody, and warping).
 fn play(as_recorded: bool) -> (u64, usize, usize) {
@@ -105,11 +117,11 @@ fn play(as_recorded: bool) -> (u64, usize, usize) {
             );
         }
         for x in &w.weapons.list {
-            hash.write(format!("{x:?}").as_bytes());
+            hash.write(older(format!("{x:?}")).as_bytes());
         }
         for e in &w.events {
             // (Written before damage named its weapon.)
-            let mut text = format!("{e:?}");
+            let mut text = older(format!("{e:?}"));
             if let Some(at) = text
                 .find(", weapon: ")
                 .filter(|_| text.starts_with("Damaged"))
@@ -127,7 +139,7 @@ fn play(as_recorded: bool) -> (u64, usize, usize) {
 #[test]
 fn playing_alone_is_exactly_as_it_was() {
     let (hash, kills, events) = play(false);
-    assert_eq!((kills, events, hash), (29, 2729, 3439420846250645319));
+    assert_eq!((kills, events, hash), (26, 2783, 13371963423654671758));
 }
 
 /// The number is from the code before that day, played without warping: all

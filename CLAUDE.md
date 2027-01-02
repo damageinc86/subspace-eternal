@@ -22,6 +22,10 @@ owner (damageinc86). Keep it up to date when decisions change.
 - Killer Wasp and Sniper 1996 keep physics and behaviour of their own (owner,
   2027-01-02): changes that follow the original don't reach them
   (`World::as_original`); only the network is shared.
+- To settle how the original does something (owner, 2027-01-02): first
+  Continuum's own program (`docs/CONTINUUM_FACTS.md`; facts only, never its
+  code). Where that can't tell, the whole reference folder: nullspace, zero,
+  snrrrub, ASSS and the documents, until they agree.
 - Keep `sim` dependency-free and deterministic (integer math, fixed 100 Hz tick).
 - Log progress at the end of each session in `docs/PROGRESS.md` (what was done,
   what is next, open questions), so the next session can pick up.

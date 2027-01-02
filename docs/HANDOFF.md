@@ -40,7 +40,7 @@ again and again:
 - **His setup:** directory and PFRS on a Linux machine (`subspacevm`, in the folders `~/subspace-eternal-directory` and `~/subspace-eternal-database`),
   zone "Lunar Strain" on his Windows PC. Tested by him over the internet on 2027-01-01: the zone is listed, and his game reached the PFRS.
 - **The build he has:** GitHub Actions run 53224670432. `main` had no run of its own (the merge text held "[skip ci]"); the code is the same.
-- Versions of the messages: game 27 (`net::msg::PROTOCOL`), pilots 15 (`accounts::say::SPEAKS`), directory 3. **When one goes up, tell him to replace all programs together.**
+- Versions of the messages: game 28 (`net::msg::PROTOCOL`), pilots 15 (`accounts::say::SPEAKS`), directory 3. **When one goes up, tell him to replace all programs together.**
 
 ## Decided: don't ask again
 

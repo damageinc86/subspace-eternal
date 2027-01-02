@@ -636,12 +636,10 @@ pub fn use_burst(c: &mut Ctx) -> Status {
 }
 
 /// Warp out (to our portal if one is laid).
-/// Without a portal it takes full energy and a loaded bomb, as for everybody.
+/// Without a portal it takes full energy, as for everybody.
 pub fn warp_out(c: &mut Ctx) -> Status {
     let p = me(c);
-    let ready = p.ship.portal.is_some()
-        || !c.world.as_original()
-        || p.ship.bomb_cooldown == 0 && p.ship.is_max_energy();
+    let ready = p.ship.portal.is_some() || !c.world.as_original() || p.ship.is_max_energy();
     if !item_ok(c) || !ready {
         return Failure;
     }
@@ -842,9 +840,6 @@ mod tests {
         let mut tired = Bot::new(skill);
         assert_eq!(tired.run(&w, 0, warp_out), Status::Failure);
         assert_eq!(tired.bb.timer(Timer::Defense), 0);
-        let me = &mut w.players[0].ship;
-        (me.energy, me.bomb_cooldown) = (me.max_energy, 5);
-        assert_eq!(Bot::new(skill).run(&w, 0, warp_out), Status::Failure);
     }
 
     /// Me (id 0, freq 0) at (8000, 8000) px facing `rotation`; enemy (id

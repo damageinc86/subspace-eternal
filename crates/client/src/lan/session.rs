@@ -686,6 +686,11 @@ impl Session {
                     list.remove(i);
                 }
             }
+            ToClient::GreenTaken { id, prize } => {
+                if let Some(by) = self.anyone(id, game) {
+                    game.world.outside(|w| w.share_prize(by, prize.into()));
+                }
+            }
             ToClient::Doors(closed) => game.world.outside(|w| w.set_doors(closed)),
             ToClient::Bricks {
                 id,
@@ -973,6 +978,7 @@ impl Session {
                 }
                 // Only a beacon says these; damage was told above.
                 Done::Bricks { .. }
+                | Done::Took { .. }
                 | Done::Doom { .. }
                 | Done::Limit { .. }
                 | Done::Order { .. }
@@ -3039,6 +3045,36 @@ mod tests {
             let near = |g: &&Green| (g.x - 300).abs() < 4 && (g.y - 300).abs() < 4;
             assert_eq!(p.game.world.greens.list.iter().filter(near).count(), 1);
         }
+    }
+
+    /// A green is his teammates' too, over the network: another pilot's and a
+    /// bot's (`PrizeShareLimit`).
+    #[test]
+    fn a_teammate_shares_his_green() {
+        let mut l = Lan::new(1, 0, 0);
+        let (a, b, c) = (l.join("Ann", 1), l.join("Bob", 2), l.join("Cid", 3));
+        l.run(3000, &[]);
+        let team = |i: usize| l.pilots[i].game.player().frequency;
+        assert!(team(a) == team(c) && team(a) != team(b));
+        let repel = sim::prize::Prize::Repel as i32;
+        l.set(|w| {
+            for s in &mut w.ships {
+                s.weapons.prize_share_limit = 20_000;
+                s.weapons.max_repel = 200;
+            }
+            for g in &mut w.greens.list {
+                g.prize_id = repel;
+            }
+        });
+        // (The zone tells of the changed greens.)
+        l.run(50, &[]);
+        let repels = |l: &Lan, i: usize| l.pilots[i].game.ship().repels;
+        let was = [a, b, c].map(|i| repels(&l, i));
+        let green = l.pilots[a].game.world.greens.list[0];
+        l.put(a, green.x, green.y);
+        l.run(20, &[]);
+        let now = [a, b, c].map(|i| repels(&l, i));
+        assert_eq!(now, [was[0] + 1, was[1], was[2] + 1]);
     }
 
     #[test]

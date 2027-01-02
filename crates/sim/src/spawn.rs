@@ -56,6 +56,17 @@ pub fn spawn_area(arena: &ArenaSettings, frequency: u16) -> Option<(i64, i64, i6
     Some((centre(area.x), centre(area.y), area.radius as i64))
 }
 
+/// The players [`spawn_tile`] is to reckon with. Its square grows by
+/// `0x200` for every eight, as in nullspace-rs; Continuum's (0x43be10), C
+/// nullspace's and zero's by `0x2000`.
+pub fn crowd(players: u32, original: bool) -> u32 {
+    if original {
+        players / 8 * 128
+    } else {
+        players
+    }
+}
+
 /// The start tile for a ship. The ship is placed on that tile's top-left
 /// corner, as in the reference.
 pub fn spawn_tile(

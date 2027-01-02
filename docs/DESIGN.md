@@ -2997,7 +2997,7 @@ Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::ap
 
 ### A fast lane, and deaths that show their shot (owner, 2027-01-02)
 
-Design and numbers: `docs/superpowers/specs/2027-01-02-network-and-original-warps-design.md`. Network version 27: all programs together.
+Design and numbers: `docs/superpowers/specs/2027-01-02-network-and-original-warps-design.md`. Network version 28: all programs together.
 
 - **Files and copies of the records have a stream of their own**, behind everything else (`Link::send_bulk`). Before, a death could wait five seconds behind them.
 - **All bots' positions of a moment go in one message.** Positions that couldn't leave in time are dropped for newer ones.

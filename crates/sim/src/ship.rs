@@ -518,7 +518,12 @@ impl Ship {
         }
 
         // 3. Rotation.
-        let rate = self.rotation_rate as i64;
+        // (Sniper: slowly while glued or with Shift held, 0x406000.)
+        let rate = match arena.sniper_1996 {
+            true if self.shutdown_ticks > 0 => 33,
+            true if input.afterburner => 66,
+            _ => self.rotation_rate as i64,
+        };
         if input.left {
             self.rotation -= rate;
         }
@@ -537,6 +542,7 @@ impl Ship {
         let ab_cost = s.afterburner_energy as u32;
         let afterburner =
             input.afterburner && self.energy > ab_cost && (input.forward || input.backward);
+        let afterburner = afterburner && !(arena.sniper_1996 && self.shutdown_ticks > 0);
         let rocket = self.rocket_ticks > 0;
         let w = &arena.weapons;
 

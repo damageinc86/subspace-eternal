@@ -238,6 +238,11 @@ impl<'a> Aimer<'a> {
         worth - price
     }
 
+    fn reach(&self, kind: &WeaponKind) -> i64 {
+        let w = self.world;
+        w.weapons.sensor_reach(kind, &w.arena)
+    }
+
     /// Damage, blast (pixels) and fuse reach (units) of a shot.
     fn charge(&self, kind: &WeaponKind) -> Option<(i64, i64, i64)> {
         let a = &self.world.arena.weapons;
@@ -250,12 +255,10 @@ impl<'a> Aimer<'a> {
                 0,
             ),
             WeaponKind::Bomb(b) => (bomb, pixels * (1 + b.level as i64), 0),
-            WeaponKind::ProximityBomb(b) => (
-                bomb,
-                pixels * (1 + b.level as i64),
-                (b.level as i64 + 2) * UNITS_PER_TILE,
-            ),
-            WeaponKind::Thor(_) => (bomb, pixels * 4, 2 * UNITS_PER_TILE),
+            WeaponKind::ProximityBomb(b) => {
+                (bomb, pixels * (1 + b.level as i64), self.reach(kind).max(0))
+            }
+            WeaponKind::Thor(_) => (bomb, pixels * 4, self.reach(kind).max(0)),
             _ => return None,
         })
     }

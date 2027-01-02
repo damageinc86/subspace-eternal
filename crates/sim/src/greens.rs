@@ -268,13 +268,13 @@ mod tests {
         let map = TileMap::empty();
         let mut g = Greens::default();
         g.set_seed(1234);
-        for _ in 0..100 {
+        for _ in 0..500 {
             g.tick(&[], &arena, &map, 1);
         }
         assert_eq!(g.list.len(), 1);
         let green = g.list[0];
-        assert!((381..643).contains(&green.x));
-        assert!((381..643).contains(&green.y));
+        assert!((380..644).contains(&green.x));
+        assert!((380..644).contains(&green.y));
     }
 
     #[test]

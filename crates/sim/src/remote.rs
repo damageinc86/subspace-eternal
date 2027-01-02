@@ -120,6 +120,11 @@ pub enum Sent {
         px: i64,
         py: i64,
     },
+    /// Host: a ship flown here took a green: his teammates may get it too.
+    Took {
+        player: u16,
+        prize: i32,
+    },
     /// Member: we used a brick, where we are.
     Brick {
         player: u16,
@@ -423,6 +428,7 @@ impl World {
                 b.level = b.level.min(bombs);
                 b.shrapnel_count = b.shrapnel_count.min(s.shrapnel_max);
                 b.remaining_bounces = b.remaining_bounces.min(s.bomb_bounce_count.into());
+                b.bouncer &= s.bomb_bounce_count > 0;
                 b.emp &= s.emp_bomb;
             }
             WeaponKind::Thor(b) => {

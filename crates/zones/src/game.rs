@@ -2134,12 +2134,13 @@ mod tests {
     /// gives the very same numbers (2026-12-28). And anew with the original's
     /// round blasts, bombs fired on top of somebody and warping (2027-01-02):
     /// with `own_rules` the numbers were the ones before, until the pub bots
-    /// learnt to warp only when they can.
+    /// learnt to warp only when they can. Anew the same day, with bombs, prizes,
+    /// energy and start places as in the code of Continuum.
     #[test]
     fn the_same_game_as_before() {
         for (file, as_before) in [
-            ("svs", 0xe86f_dae5_b330_aab0u64),
-            ("trench", 0x692d_4402_fc1f_8b53),
+            ("svs", 0x0974_af9e_7870_2e65u64),
+            ("trench", 0x09d6_ebe4_2a49_b87a),
         ] {
             let mut g = from_builtin(file);
             g.world.greens.set_seed(4711);
@@ -2180,21 +2181,16 @@ mod tests {
 
     /// Sniper plays as the program of 1996 did, and Killer Wasp is a mode of our
     /// own: what the other modes take over from the original changes nothing in
-    /// them (owner, 2027-01-02). Recorded with `main` as it was before
-    /// (d9aaf6c).
+    /// them (owner, 2027-01-02). Killer Wasp's number is from `main` as it was
+    /// before (d9aaf6c). Sniper's was too, and stayed the same, until he wanted
+    /// its own differences from 1996 gone; since then it is this one.
     #[test]
     fn modes_with_rules_of_their_own_play_as_before() {
         for (file, as_before) in [
-            ("sniper-1996", 0x8913_776f_fff4_aa66u64),
+            ("sniper-1996", 0x9f68_519d_a3b4_0b4eu64),
             ("killer-wasp", 0xd6ee_2c11_5e31_04c4),
         ] {
             let mut g = from_builtin(file);
-            if file == "sniper-1996" {
-                // (Ships start spread out since that day, as he wanted. All
-                // else is compared with the recording, so from the old spot.)
-                assert_eq!(g.world.arena.warp_radius_limit, 256);
-                g.world.arena.warp_radius_limit = 0;
-            }
             g.world.greens.set_seed(4711);
             g.world.doors.reseed(815, 0);
             g.start_greens(Some(4711));

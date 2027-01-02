@@ -1093,6 +1093,7 @@ mod tests {
             remaining_ticks: 0,
             harmless: false,
             fired_tick: 0,
+            flown: 0,
         };
         let bullet = WeaponKind::Bullet(BulletWeapon {
             level: 0,

@@ -2637,10 +2637,12 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 
 - Bots that exploded unhit or late: 18% of the deaths, even without any delay. The word of the death came in the tick in which the player's own copy of the shot would have hit; the shot then flew on.
   Now the death names its shot. Measured over a bad line: no such death in any set of bots, 0.5% in a long run. No physics or damage changed by it.
-- Files and record copies have a stream of their own behind everything else, bots' positions go together, energy and items only to those who may see them. **Network version 27: all programs together.**
+- Files and record copies have a stream of their own behind everything else, bots' positions go together, energy and items only to those who may see them. **Network version 28: all programs together.**
 - As the original, in every mode but Killer Wasp and Sniper 1996: C7 to C9, round blasts, a proximity bomb on top of an enemy. Both modes are proven to play exactly as before.
 - SNIPER.EXE read a second time: most confirmed, eight differences (C26 to C33). Owner: ours stays, but ships now start spread over the middle 256 x 256 tiles (C27).
 - The sweep of the reference folder: C10 to C25. Not read there: billing and directory protocols, most of Discretion's modules, several guides of ASSS and Gigamon, other bots' readmes, cheat notes,
   a full disassembly of Continuum, pictures, sounds and maps.
 - Not done: an independent review; a test over the real internet.
-- Next: the owner's test, and his answers to C10 to C25.
+- Later that day the owner asked for Continuum's own program to be read: `docs/CONTINUUM_FACTS.md`. It confirmed most of C10 to C23 (built), disproved C16, C20 and C22, and corrected C9 and
+  the rule for proximity bombs close to an enemy, built that morning from C nullspace. Sniper 1996 follows its program in C26 to C33.
+- Next: the owner's test, and his answers to C25 and C34 to C46.

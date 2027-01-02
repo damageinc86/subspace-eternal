@@ -39,7 +39,7 @@ Use the existing Zones menu to enter. Leaving the arena restores the
 previously selected shipset. If the local Sniper artwork is absent, the
 normal artwork remains and the client records a notice.
 
-Solo play uses explicitly provisional prize density (ten greens per player), a 256-tile base placement area, and a 1-in-20 negative prize chance until the original spawning algorithm is recovered. These are not historical values.
+Ordinary bonuses come as in the program since 2027-01-02 (see "Read again").
 
 Sniper 1996 uses the first four ship slots in gameplay and the Ships menu.
 No original copyrighted game art or map is distributed here.
@@ -109,14 +109,14 @@ The program was disassembled a second time at the owner's request, to check the 
 3000 ticks (the help text says otherwise, the program counts), SuperPower's saving and giving back, shields, bounty +1 and +5, bonuses at a kill, bullet damage, bomb damage by true
 distance without the shooter's share, proximity reach, repel (512 px, 5000, 150 ticks without a speed limit), energy of cloak/stealth/ghost/X-radar, the limit of 512 shots.
 
-**Now known, and different here.** The owner keeps ours (2027-01-02: "quality of life improvements that were made that I would want to keep in our version"). Don't "correct" these. Only
-the start place was changed at his wish, to the middle 256 x 256 tiles:
+**Now known, and built as the program does it** (owner, 2027-01-02: "if these are from "in the 1996 program" then, we should keep those in our game"). Only the start place is his own:
+the middle 256 x 256 tiles.
 
-| What | The program | Ours |
+| What | The program | Ours before |
 |---|---|---|
 | Ordinary bonuses (0x411450) | every 500 ticks one try at 380 + rand % 264 in x and y, free tile only; kind rand % 21 + 1; 6000 + rand % 7000 ticks; 16 at most | every 100 ticks, 256 tiles, weights, 1 in 20 bad, 1000-3000 ticks |
 | Start place (0x4137c0) | middle square of min(1024, players x 1024 / 96 + 256) tiles, 3 x 3 free, direction rand % 40 | middle 256 x 256 tiles, however many players (`WarpRadiusLimit=256`); before 2027-01-02 tiles 501 to 520 |
-| Shrapnel's damage | as a bullet of its level: random | always the whole 219 (+ level), 0 in the first 25 ticks |
+| Shrapnel's damage | as a bullet of its level: random; 0 in the first 25 ticks | always the whole 219 (+ level); 0 in the first 25 ticks |
 | Cloak bonus (0x4154e4) | Ghosting for all but the Spider | full charge for all but the Spider |
 | Turning (0x406000) | 33 a tick while glued, 66 with Shift held | the ship's own rate |
 | A hit on a ship | within 16 px of its middle | 17.5 px |

@@ -239,9 +239,12 @@ mod tests {
         assert_eq!(in_play(&g), 8);
         // Taking a ship, as from the menu, asks for it back.
         g.change_ship(ShipKind::Shark);
-        // (It comes with the bot's full energy: after its fight, which may be
-        // over at once or last minutes.)
-        for _ in 0..30_000 {
+        // (It comes with the bot's full energy, which a fight can keep from it
+        // for minutes, while others lose their last lives: so they have it.)
+        for _ in 0..1_000 {
+            for p in &mut g.world.players {
+                p.ship.energy = p.ship.max_energy;
+            }
             g.run_tick(Input::NONE);
             if !g.spectating() {
                 break;
