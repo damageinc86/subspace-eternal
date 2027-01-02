@@ -605,22 +605,14 @@ impl Mate {
                 // he may have it from somebody else.)
                 let news = done.as_ref().is_ok_and(|c| c.news);
                 let took = done.ok().map(|c| c.took).unwrap_or_default();
-                let later = took.waits;
-                let why = match (later, took.why) {
-                    (Some(t), _) => Some(format!(
-                        "a change of his counts here only from {} on",
-                        crate::board::date(t)
-                    )),
-                    (_, Some(why)) => Some(format!("a change of his isn't taken here: {why}")),
-                    _ => None,
-                };
+                let why = took.why;
+                let why = why.map(|why| format!("a change of his isn't taken here: {why}"));
                 if let Some(why) = why.filter(|_| self.notes.len() < 100) {
                     self.notes.push((id, why));
                 }
                 if let (Some(print), false) = (print, news) {
-                    let until = later.unwrap_or(now + BARREN);
                     if self.barren.len() < MOST_HEAP {
-                        self.barren.insert((id, print), until.min(now + BARREN));
+                        self.barren.insert((id, print), now + BARREN);
                     }
                 }
                 return Ok(news.then_some(id));

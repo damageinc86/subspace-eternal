@@ -16,10 +16,11 @@ TO START IT
       sh start.sh
 
 4. It asks two questions, only this once:
-   - Which directory it shall back up: the address of any one of the network.
-     It copies all pilots then and keeps them safe, by itself. (Only for
-     trying things out: type TEST for a network of its own, apart from all
-     others.)
+   - Who knows its pilots. If there is a pilot database, type db and its
+     address, such as:  db 203.0.113.7:7701
+     This directory only lists zones then. Without one, type the address of any
+     directory of the network: this one copies all pilots and keeps them safe.
+     (Only for trying things out: type TEST for a network of its own.)
    - What the directory is called.
 5. It runs now, and by itself whenever the server starts.
 
@@ -38,6 +39,9 @@ In this folder (with the other one's address):
 To end that:
       echo "remove 203.0.113.5" > data/directory/directories.txt
 It can only leave a network in which it is alone.
+
+TO USE A PILOT DATABASE LATER
+      echo "pilot database 203.0.113.7:7701" > data/directory/directories.txt
 
 TO THROW A TEST NETWORK AWAY AND BEGIN A NEW ONE
       echo "new test network" > data/directory/directories.txt

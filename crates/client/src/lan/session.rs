@@ -142,8 +142,6 @@ pub struct Session {
     pub rights: BotRights,
     /// The zone sends us to this arena: our match is there.
     pub go: Option<usize>,
-    /// Requests about our pilot the zone told of, not looked at yet.
-    pub pilot_asks: Option<Vec<u8>>,
     /// Came before we could read the server's clock.
     waiting: Vec<ToClient>,
     next_sync: u32,
@@ -185,7 +183,6 @@ impl Session {
             orders: 0,
             rights: BotRights::None,
             go: None,
-            pilot_asks: None,
             waiting: Vec::new(),
             next_sync: now,
             asked: 0,
@@ -425,7 +422,6 @@ impl Session {
         let clock = clock.unwrap_or(0);
         match m {
             // Said on the way in.
-            ToClient::PilotAsks(b) => self.pilot_asks = Some(b),
             ToClient::Welcome { .. }
             | ToClient::Zone { .. }
             | ToClient::Files(_)
@@ -1606,6 +1602,8 @@ mod tests {
             let now = self.pilots[i].clock.wrapping_add(self.now);
             self.pilots[i].session.ask_records(None, now);
             for _ in 0..200 {
+                // (They are written out on a thread of their own, in real time.)
+                std::thread::sleep(std::time::Duration::from_millis(10));
                 self.tick(&[]);
                 if let Some((None, t)) = self.pilots[i].session.records.pop() {
                     return server::records::View::read(&t).expect("readable");
@@ -1618,6 +1616,8 @@ mod tests {
             let now = self.pilots[i].clock.wrapping_add(self.now);
             self.pilots[i].session.ask_records(Some(n), now);
             for _ in 0..200 {
+                // (They are written out on a thread of their own, in real time.)
+                std::thread::sleep(std::time::Duration::from_millis(10));
                 self.tick(&[]);
                 if let Some((Some(_), t)) = self.pilots[i].session.records.pop() {
                     return server::records::Match::read(&t).expect("readable");
@@ -3339,7 +3339,7 @@ mod tests {
         let k = w.allowed(l.id(a), sim::weapon::WeaponKind::Bomb(bomb));
         let b = k.bomb().unwrap();
         assert!(b.shrapnel_count <= most.shrapnel_max && b.emp == most.emp_bomb);
-        assert_eq!(b.remaining_bounces, most.bomb_bounce_count.into());
+        assert_eq!(b.remaining_bounces, u32::from(most.bomb_bounce_count));
     }
 
     fn deploys_bots(delay: u32, loss: u32, jitter: u32) {

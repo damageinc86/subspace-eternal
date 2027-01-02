@@ -614,7 +614,7 @@ impl Chats {
         let t = if self.is_up() {
             "Click a chat to open it."
         } else {
-            "Looking for the pilot database..."
+            "Looking for the PFRS..."
         };
         out.push(cell(x, f.y + f.h - 20.0, t, TextColour::Green));
     }

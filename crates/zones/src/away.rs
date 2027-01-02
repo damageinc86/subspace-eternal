@@ -309,7 +309,12 @@ pub fn make(
 ) -> Result<PathBuf, String> {
     let _lock = lock(home)?;
     let fail = |e: std::io::Error| format!("The folder can't be made ({e}).");
-    let base = format!("{}-{}", simple(&m.name), sys.name().to_lowercase());
+    let base = match (m.kind, sys) {
+        // (As the download for Linux servers.)
+        (Kind::Directory, System::Linux) => "subspace-eternal-directory".to_owned(),
+        (Kind::Directory, System::Windows) => "subspace-eternal-directory-windows".to_owned(),
+        (Kind::Zone, _) => format!("{}-{}", simple(&m.name), sys.name().to_lowercase()),
+    };
     // One made before is replaced, unless it is in use where it lies.
     let mut to = at.join(&base);
     let mut n = 2;
@@ -447,6 +452,22 @@ pub fn take_in(root: &Path, m: &Made) -> Result<(PathBuf, Option<String>), Strin
         }
         Err(e) => return Err(e),
     };
+    if m.kind == Kind::Directory && there && !gone && is_pfrs(&from) != is_pfrs(&dir) {
+        let (new, here) = match is_pfrs(&dir) {
+            true => ("directory", "PFRS"),
+            false => ("PFRS", "directory"),
+        };
+        let say = format!(
+            "The files copied here are those of a {new}, but this is the folder of a {here}. They \
+             aren't used: the {here} stays as it is. Copy the {new} into a folder of its own and \
+             start it there."
+        );
+        // Said once. (While another server runs here, it is said again.)
+        if let Ok(_lock) = lock(&dir) {
+            write_whole(&dir.join(TAKEN), m.upload.as_bytes())?;
+        }
+        return Ok((dir, Some(say)));
+    }
     let fail = |e: std::io::Error| format!("The upload can't be taken in ({e}).");
     if there && !gone && !m.replace {
         // It lives here already: only what a new folder is made for.
@@ -495,6 +516,16 @@ pub fn take_in(root: &Path, m: &Made) -> Result<(PathBuf, Option<String>), Strin
     write_whole(&dir.join(TAKEN), m.upload.as_bytes())?;
     clean(&from);
     Ok((dir, None))
+}
+
+/// Whether the files of a directory in `dir` are those of a PFRS: that is one
+/// without a list of zones (`directory::Settings`).
+fn is_pfrs(dir: &Path) -> bool {
+    let t = net::veil::read_text(&dir.join("directory.txt"), Default::default());
+    (t.unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('=')))
+    .any(|(k, v)| k.trim() == "zones" && v.trim() == "no")
 }
 
 /// The server's settings `old` after an upload with `new`: only the port of

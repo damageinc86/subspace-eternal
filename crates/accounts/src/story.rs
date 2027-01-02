@@ -4,12 +4,9 @@
 //!
 //! Whether a step is right depends on the steps before it alone, never on a
 //! clock: so everybody who has the same steps comes to the same end. Clocks
-//! only say from when on a request made without the password may count
-//! ([`Deed::Count`]), and which of two ends isn't changed any more.
+//! only say which of two ends isn't changed any more.
 
-use crate::book::{
-    good_name, By, Deed, Hash, Signed, LONGEST_NAME, MAX_ENTRY, MOST_DEVICES, MOST_MAILS, WAIT,
-};
+use crate::book::{good_name, Deed, Hash, Signed, LONGEST_NAME, MAX_ENTRY, MOST_DEVICES, WAIT};
 use crate::desk::effort_for;
 use crate::lock::worked;
 use crate::squads::{self, Membership, SquadDeed};
@@ -18,11 +15,9 @@ use net::msg::{R, W};
 use net::player::{signed_words, Id, Key, Proof};
 use std::cmp::Reverse;
 
-/// Steps without the password in a row: whoever has a stolen computer can't
-/// fill the story up.
 pub const THAT_NUMBER: &str = "Another pilot has that number here.";
-pub const MOST_WEAK: usize = 20;
-/// And about squads, between two with the password.
+/// Steps about squads, between two with the password: whoever has a stolen
+/// computer can't fill the story up.
 const MOST_SQUADS: usize = 200;
 /// Steps of one pilot.
 pub const MOST_STEPS: usize = 2000;
@@ -30,9 +25,11 @@ pub const MOST_STEPS: usize = 2000;
 const MOST_NAMES: usize = 10;
 
 const REFUSED: &str = "The signatures of that change aren't right.";
+const FIRST: &str = "Another change was here first.";
 const MEANWHILE: &str = "Something changed meanwhile. Try again.";
 const COMPUTER: &str = "That computer belonged to this pilot before: he needs a new key.";
-pub const TOO_EARLY: &str = "That request hasn't waited 7 days yet.";
+/// The pilot database has to sign that too, and only does for a code it sent.
+pub const NEEDS_CODE: &str = "That needs a code from your email.";
 
 /// One thing he did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,19 +73,13 @@ impl Step {
         }
     }
 
-    /// Of a book from before.
-    pub fn old(signed: Signed) -> Step {
-        Step { signed, hand: None }
-    }
-
     /// What a directory signs to say that his code by email was right.
     pub fn vouch(&self, mark: &Id, by: &Key) -> Proof {
         let hand = self.hand.as_ref().map(|h| &h.0);
         by.sign_words(&words(mark, &self.signed, hand))
     }
 
-    /// What the next step names. (Of a step from before it is what it always
-    /// was.)
+    /// What the next step names.
     pub fn link(&self) -> Hash {
         match &self.hand {
             None => self.signed.link(),
@@ -121,16 +112,6 @@ impl Step {
     }
 }
 
-/// A request without the password.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asked {
-    /// [`Step::link`] of it.
-    pub ask: Hash,
-    /// Which step it is.
-    pub at: usize,
-    pub deed: Deed,
-}
-
 /// How a pilot is after some steps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Face {
@@ -140,16 +121,13 @@ pub struct Face {
     pub before: Vec<String>,
     pub master: Id,
     pub devices: Vec<Id>,
-    /// Every computer he ever had, or asked from.
+    /// Every computer he ever had.
     ever: Vec<Id>,
     /// Who may say that he asked by email.
     pub vouch: Vec<Id>,
-    pub words: Option<Id>,
-    pub open: Vec<Asked>,
     /// [`Step::link`] of the last one, and how many there are.
     pub last: Hash,
     pub steps: usize,
-    weak: usize,
     squads: usize,
     /// The squad he says he is in.
     pub squad: Option<Membership>,
@@ -159,7 +137,8 @@ pub struct Face {
 /// one. It depends on nothing but them and what was before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
-    /// 3 the recovery words, 2 the password, 1 neither.
+    /// 3 a code by email (who has an old password must not undo it), 2 the
+    /// password, 1 neither.
     standing: u8,
     /// The computer that is on his list longest.
     place: Reverse<usize>,
@@ -170,11 +149,16 @@ struct Rank {
 struct Next {
     face: Face,
     rank: Rank,
-    /// The steps with requests that count by this one.
-    counts: Vec<usize>,
 }
 
 impl Face {
+    /// Whether a computer goes that is longer on the list than the one at this
+    /// place, and his email could say whether that is right.
+    pub fn removes_older(&self, keep: &[Id], place: usize) -> bool {
+        let older = self.devices.iter().take(place);
+        !self.vouch.is_empty() && older.into_iter().any(|d| !keep.contains(d))
+    }
+
     fn new_computer(&self, d: &Id) -> Result<(), String> {
         if self.ever.contains(d) {
             return Err(COMPUTER.into());
@@ -190,29 +174,13 @@ impl Face {
         self.new_computer(d)
     }
 
-    /// Every computer he ever had, or asked from.
+    /// Every computer he ever had.
     pub fn ever(&self) -> &[Id] {
         &self.ever
     }
 
     pub fn root(&self) -> &str {
         self.before.first().unwrap_or(&self.name)
-    }
-
-    /// The request counts.
-    fn count(&mut self, ask: &Hash) -> Option<usize> {
-        let i = self.open.iter().position(|o| o.ask == *ask)?;
-        let o = self.open.remove(i);
-        match o.deed {
-            Deed::Ask { master, device, .. } => {
-                self.master = master;
-                self.devices = vec![device];
-                self.open.clear();
-            }
-            Deed::Words(k) => self.words = Some(k),
-            _ => {}
-        }
-        Some(o.at)
     }
 }
 
@@ -228,12 +196,7 @@ pub fn not_numbered(name: &str) -> Result<(), &'static str> {
 }
 
 fn first(mark: &Id, s: &Step) -> Result<Next, String> {
-    let Deed::Register {
-        name,
-        master,
-        recovery,
-    } = &s.signed.deed
-    else {
+    let Deed::Register { name, master } = &s.signed.deed else {
         return Err("There is no such pilot.".into());
     };
     good_name(name)?;
@@ -251,13 +214,9 @@ fn first(mark: &Id, s: &Step) -> Result<Next, String> {
             master: *master,
             devices: vec![id],
             ever: vec![id],
-            // (Then only the directory that made the mark could say it.)
-            vouch: if *recovery { vec![*mark] } else { Vec::new() },
-            words: None,
-            open: Vec::new(),
+            vouch: Vec::new(),
             last: link,
             steps: 1,
-            weak: 0,
             squads: 0,
             squad: None,
         },
@@ -266,7 +225,6 @@ fn first(mark: &Id, s: &Step) -> Result<Next, String> {
             place: Reverse(0),
             link: Reverse(link),
         },
-        counts: Vec::new(),
     })
 }
 
@@ -281,20 +239,7 @@ fn next(mark: &Id, was: Option<&Face>, s: &Step) -> Result<Next, String> {
     if s.signed.after != was.last {
         return Err(MEANWHILE.into());
     }
-    let right = step(mark, was.clone(), s);
-    if right.is_ok() {
-        return right;
-    }
-    // Perhaps a request counts by it: it is signed by what that brought.
-    for o in &was.open {
-        let mut f = was.clone();
-        let at = f.count(&o.ask);
-        if let Ok(mut n) = step(mark, f, s) {
-            n.counts.extend(at);
-            return Ok(n);
-        }
-    }
-    right
+    step(mark, was.clone(), s)
 }
 
 fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
@@ -317,15 +262,9 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
         }
     };
     let (link, at) = (s.link(), f.steps);
-    let asked = |deed: &Deed| Asked {
-        ask: link,
-        at,
-        deed: deed.clone(),
-    };
-    let (mut standing, mut place) = (2, place);
-    let mut counts = Vec::new();
+    let mut standing = 2;
     match deed {
-        Deed::Register { .. } | Deed::Keep { .. } | Deed::Take { .. } => return Err(REFUSED.into()),
+        Deed::Register { .. } => return Err(REFUSED.into()),
         Deed::Device(d) => {
             f.new_computer(d)?;
             by(&[f.master, *d])?;
@@ -338,106 +277,56 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
             f.ever.push(*d);
         }
         Deed::Renew { master, keep } => {
-            by(&[f.master, *master])?;
             if keep.iter().any(|d| !f.devices.contains(d)) {
                 return Err(REFUSED.into());
             }
-            f.master = *master;
-            f.devices.retain(|d| keep.contains(d));
-            f.open.clear();
-        }
-        Deed::Recovery(on) => {
-            by(&[f.master])?;
-            f.vouch = if *on { vec![*mark] } else { Vec::new() };
-        }
-        Deed::Vouch(all) => {
-            by(&[f.master])?;
-            if all.len() == 2 && all[0] == all[1] {
-                return Err(REFUSED.into());
-            }
-            f.vouch.clone_from(all);
-        }
-        Deed::Ask {
-            by: how,
-            master,
-            device,
-        } => {
-            f.own_or_new(device)?;
-            let mut keys = vec![*device, *master];
-            match how {
-                By::Device => {
-                    let own = f.devices.iter().position(|d| d == device);
-                    place = own.ok_or(REFUSED)?;
+            let mut keys = vec![f.master, *master];
+            let own = [f.master, *master];
+            if f.removes_older(keep, place) {
+                // (Who only learned the password can't shut him out.)
+                keys.extend(&f.vouch);
+                if s.by(mark, &own) {
+                    return Err(NEEDS_CODE.into());
                 }
-                By::Email if f.vouch.is_empty() => {
-                    return Err("This pilot didn't allow recovery by email.".into());
-                }
-                By::Email => keys.extend(&f.vouch),
             }
             by(&keys)?;
-            standing = 1;
-            // A newer one from the same place takes the older one's.
-            f.open.retain(
-                |o| !matches!(&o.deed, Deed::Ask { by, device: d, .. } if by == how && d == device),
-            );
-            let mail = |o: &&Asked| matches!(o.deed, Deed::Ask { by: By::Email, .. });
-            if *how == By::Email && f.open.iter().filter(mail).count() >= MOST_MAILS {
-                return Err("Too many requests are open for this pilot.".into());
-            }
-            if !f.ever.contains(device) {
-                f.ever.push(*device);
-            }
-            f.open.push(asked(deed));
-        }
-        Deed::Words(k) => match f.words {
-            Some(old) => {
-                by(&[old, *k])?;
-                standing = 3;
-                f.words = Some(*k);
-            }
-            None => {
-                by(&[f.master, *k])?;
-                f.open.retain(|o| !matches!(o.deed, Deed::Words(_)));
-                f.open.push(asked(deed));
-            }
-        },
-        Deed::Stop(ask) => {
-            if f.words.is_some_and(|w| s.by(mark, &[w])) {
-                standing = 3;
-            } else {
-                by(&[f.master])?;
-            }
-            let i = f.open.iter().position(|o| o.ask == *ask);
-            f.open
-                .remove(i.ok_or("There is no such request any more.")?);
-        }
-        Deed::ByWords { master, device } => {
-            f.own_or_new(device)?;
-            let words = f.words.ok_or("This pilot has no recovery words.")?;
-            by(&[words, *master, *device])?;
-            standing = 3;
             f.master = *master;
-            f.devices = vec![*device];
-            if !f.ever.contains(device) {
-                f.ever.push(*device);
-            }
-            f.open.clear();
+            f.devices.retain(|d| keep.contains(d));
         }
-        Deed::Count(ask) => {
-            let o = f.open.iter().find(|o| o.ask == *ask);
-            let o = o.ok_or("There is no such request any more.")?;
-            let mut may = match o.deed {
-                Deed::Ask { device, .. } => vec![device],
-                _ => f.devices.clone(),
-            };
-            if let Some((k, _)) = &s.hand {
-                may.retain(|d| d == k);
+        Deed::Vouch(all) => {
+            let mut keys = vec![f.master];
+            keys.extend(&f.vouch);
+            by(&keys)?;
+            f.vouch.clone_from(all);
+        }
+        Deed::Reset {
+            master,
+            device,
+            keep,
+        } => {
+            f.own_or_new(device)?;
+            if f.vouch.is_empty() {
+                return Err("This pilot has no email address linked.".into());
             }
-            if !may.iter().any(|d| s.by(mark, &[*d])) {
+            if keep.iter().any(|d| !f.devices.contains(d)) {
                 return Err(REFUSED.into());
             }
-            standing = 1;
-            counts.extend(f.count(ask));
+            let mut keys = vec![*device, *master];
+            keys.extend(&f.vouch);
+            by(&keys)?;
+            standing = 3;
+            f.master = *master;
+            f.devices.retain(|d| keep.contains(d) || d == device);
+            if !f.devices.contains(device) {
+                if f.devices.len() >= MOST_DEVICES {
+                    // (The one that came last makes room.)
+                    f.devices.pop();
+                }
+                f.devices.push(*device);
+            }
+            if !f.ever.contains(device) {
+                f.ever.push(*device);
+            }
         }
         Deed::Rename { name, work } => {
             by(&[f.master])?;
@@ -487,10 +376,9 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
             }
         }
     }
-    // (What counts must always fit: each needs a request before it.)
     if standing > 1 {
-        (f.weak, f.squads) = (0, 0);
-    } else if let Deed::Squad(_) = deed {
+        f.squads = 0;
+    } else {
         f.squads += 1;
         if f.squads > MOST_SQUADS {
             return Err(
@@ -498,11 +386,6 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
                  it goes on."
                     .into(),
             );
-        }
-    } else if !matches!(deed, Deed::Count(_)) {
-        f.weak += 1;
-        if f.weak > MOST_WEAK {
-            return Err("Too many requests were made without the password.".into());
         }
     }
     (f.last, f.steps) = (link, at + 1);
@@ -513,7 +396,6 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
             place: Reverse(place),
             link: Reverse(link),
         },
-        counts,
     })
 }
 
@@ -530,8 +412,6 @@ pub struct Story {
     face: Face,
     /// An end with another name in it gave way.
     lost_names: bool,
-    /// The clock can't be trusted: no request counts for now.
-    pub(crate) frozen: bool,
 }
 
 /// What came of steps from elsewhere.
@@ -541,9 +421,6 @@ pub struct Took {
     pub news: usize,
     /// Those of ours that gave way.
     pub lost: Vec<Step>,
-    /// The rest waits: a request in it isn't 7 days old here. From when on it
-    /// is.
-    pub waits: Option<u64>,
     /// Why the rest isn't right, or not taken.
     pub why: Option<String>,
 }
@@ -567,7 +444,6 @@ impl Story {
             seen: vec![told.and_then(|t| t.first()).map_or(now, |t| now.min(*t))],
             face: n.face,
             lost_names: false,
-            frozen: false,
         };
         s.show_work(work);
         let mut t = s.go_on(&steps[1..], told.and_then(|t| t.get(1..)), now);
@@ -597,20 +473,6 @@ impl Story {
         self.face.root()
     }
 
-    /// How he is by this computer's clock: requests that waited long enough
-    /// count, though nothing says so yet ([`Deed::Count`]).
-    pub fn view(&self, now: u64) -> Face {
-        let mut f = self.face.clone();
-        while let Some(o) = (f.open.iter())
-            .filter(|o| self.due(o) <= now)
-            .min_by_key(|o| self.due(o))
-            .map(|o| o.ask)
-        {
-            f.count(&o);
-        }
-        f
-    }
-
     /// What the work is done for: his first name.
     pub fn what_work(&self) -> [u8; 32] {
         effort_for(&self.mark, &self.face.id, self.face.root())
@@ -631,10 +493,14 @@ impl Story {
         worked(&self.what_work(), self.work)
     }
 
-    /// From when on this open request may count here.
-    pub fn due(&self, o: &Asked) -> u64 {
-        let seen = self.seen.get(o.at).copied().unwrap_or(u64::MAX);
-        seen.saturating_add(WAIT)
+    /// His last new password by a code from his email: that step, for which computer,
+    /// and when it was first known here.
+    pub fn reset(&self) -> Option<(Hash, Id, u64)> {
+        let mut all = self.steps.iter().zip(&self.seen).rev();
+        all.find_map(|(s, t)| match s.signed.deed {
+            Deed::Reset { device, .. } => Some((s.link(), device, *t)),
+            _ => None,
+        })
     }
 
     fn go_on(&mut self, steps: &[Step], told: Option<&[u64]>, now: u64) -> Took {
@@ -647,11 +513,6 @@ impl Story {
                     break;
                 }
             };
-            let due = n.counts.iter().map(|a| self.seen[*a].saturating_add(WAIT));
-            if let Some(due) = due.max().filter(|d| self.frozen || now < *d) {
-                t.waits = Some(due);
-                break;
-            }
             self.face = n.face;
             self.steps.push(s.clone());
             // (Never before the one it follows on.)
@@ -679,9 +540,57 @@ impl Story {
         let t = self.go_on(std::slice::from_ref(s), None, now);
         match t {
             Took { why: Some(why), .. } => Err(why),
-            Took { waits: Some(_), .. } => Err(TOO_EARLY.into()),
             _ => Ok(()),
         }
+    }
+
+    /// Only what goes on from the end we have: nothing that is here gives way. So a
+    /// pilot database takes stories from anybody.
+    pub fn extend(&mut self, theirs: &[Step], now: u64) -> Took {
+        let same = |(a, b): &(&Step, &Step)| a == b;
+        let k = self.steps.iter().zip(theirs).take_while(same).count();
+        if k == self.steps.len() {
+            return self.go_on(&theirs[k..], None, now);
+        }
+        let why = match k {
+            0 => THAT_NUMBER,
+            _ if k == theirs.len() => return Took::default(),
+            _ => FIRST,
+        };
+        Took {
+            why: Some(why.into()),
+            ..Took::default()
+        }
+    }
+
+    /// The pilot database's word: whatever else we had gives way.
+    pub fn replace(&mut self, theirs: &[Step], told: Option<&[u64]>, now: u64) -> Took {
+        let same = |(a, b): &(&Step, &Step)| a == b;
+        let k = self.steps.iter().zip(theirs).take_while(same).count();
+        let no = |why: &str| Took {
+            why: Some(why.into()),
+            ..Took::default()
+        };
+        if k == 0 {
+            return no(THAT_NUMBER);
+        }
+        let Some(face) = self.at(k) else {
+            return no(REFUSED);
+        };
+        let mut s = Story {
+            steps: self.steps[..k].to_vec(),
+            seen: self.seen[..k].to_vec(),
+            face,
+            ..self.clone()
+        };
+        let t = s.go_on(&theirs[k..], told.and_then(|t| t.get(k..)), now);
+        if t.why.is_some() {
+            return t;
+        }
+        let lost = self.steps[k..].to_vec();
+        s.lost_names |= self.face.name != s.face.name || self.face.before != s.face.before;
+        *self = s;
+        Took { lost, ..t }
     }
 
     /// The same pilot's story from elsewhere, into ours. In which order
@@ -731,7 +640,7 @@ impl Story {
         // end again.)
         let (yes, not) = (s.unites(k, &self.face), self.unites(k, &s.face));
         if not && !yes || !yes && (firm || new < ours) {
-            return no("Another change was here first.");
+            return no(FIRST);
         }
         let lost = self.steps[k..].to_vec();
         s.lost_names |= self.face.before.len() > s.face.before.len()

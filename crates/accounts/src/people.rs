@@ -6,7 +6,7 @@ use crate::book::{Deed, MAX_ENTRY, MOST_DEVICES};
 use crate::desk::effort_for;
 use crate::lock::worked;
 use crate::say::Secret;
-use crate::story::{Asked, Face, Step, Story, Told, Took};
+use crate::story::{Face, Step, Story, Told, Took};
 use crate::talk::BoxKey;
 use net::cert::sha256;
 use net::msg::{R, W};
@@ -29,8 +29,7 @@ pub struct Sealed {
 
 fn sealed_words(pilot: &Id, s: &Secret) -> Vec<u8> {
     let w = W(b"subspace-eternal: my password is proven with this\0".to_vec());
-    let w = w.raw(pilot).bytes(&s.upload).bytes(&s.locked);
-    w.u8(u8::from(s.coded)).0
+    w.raw(pilot).bytes(&s.upload).bytes(&s.locked).0
 }
 
 impl Sealed {
@@ -41,7 +40,6 @@ impl Sealed {
             secret: Secret {
                 upload: Vec::new(),
                 locked: Vec::new(),
-                coded: false,
             },
             sig: [0; 64],
         }
@@ -54,7 +52,6 @@ impl Sealed {
             secret: Secret {
                 upload: Vec::new(),
                 locked: Vec::new(),
-                coded: self.secret.coded,
             },
             sig: [0; 64],
         }
@@ -74,7 +71,7 @@ impl Sealed {
 
     pub fn write(&self, w: W) -> W {
         let w = w.raw(&self.master).bytes(&self.secret.upload);
-        (w.bytes(&self.secret.locked).u8(u8::from(self.secret.coded))).raw(&self.sig)
+        w.bytes(&self.secret.locked).raw(&self.sig)
     }
 
     pub fn read(r: &mut R) -> Option<Sealed> {
@@ -83,19 +80,9 @@ impl Sealed {
             secret: Secret {
                 upload: r.bytes(MOST_SECRET)?,
                 locked: r.bytes(MOST_SECRET)?,
-                coded: r.flag()?,
             },
             sig: r.take()?,
         })
-    }
-
-    /// Nobody signed it: from before.
-    pub fn bare(master: Id, secret: Secret) -> Sealed {
-        Sealed {
-            master,
-            secret,
-            sig: [0; 64],
-        }
     }
 
     fn hash(&self) -> [u8; 32] {
@@ -243,13 +230,9 @@ struct One {
 }
 
 impl One {
-    /// Whether this password matters: it counts, or may one day.
+    /// Whether this password counts.
     fn matters(f: &Face, master: &Id) -> bool {
-        let asks = |o: &Asked| match &o.deed {
-            Deed::Ask { master: m, .. } => m == master,
-            _ => false,
-        };
-        f.master == *master || f.open.iter().any(asks)
+        f.master == *master
     }
 
     /// The same wherever the same is known of him. `sealed`: with what his
@@ -283,6 +266,8 @@ pub enum Word {
     /// His word counts for pilots we never heard of, and for what happened
     /// between these two moments, when we were switched off.
     Good { from: u64, to: u64 },
+    /// It is the pilot database: what it says is how it is.
+    Sure,
 }
 
 /// What came of a parcel.
@@ -310,8 +295,9 @@ pub struct People {
     file: Option<Growing>,
     /// It couldn't be written: nothing is taken any more.
     pub broken: Option<String>,
-    /// This computer's clock is wrong, or another's: no request counts.
-    pub doubt: bool,
+    /// This is the pilot database itself: nothing that is here gives way to another
+    /// end of a story.
+    pub firm: bool,
     /// Directories whose word on time played goes before strangers', and how
     /// far. (Of so many only the time of [`MOST_PLAYED`] is kept.)
     pub near: HashMap<Id, u8>,
@@ -397,7 +383,7 @@ impl People {
             squads: Default::default(),
             file: None,
             broken: None,
-            doubt: false,
+            firm: false,
             near: HashMap::new(),
             home: None,
             first: HashMap::new(),
@@ -593,11 +579,8 @@ impl People {
     }
 
     /// How he is now.
-    pub fn view(&self, id: &Id, now: u64) -> Option<Face> {
-        self.story(id).map(|s| match self.doubt {
-            true => s.face().clone(),
-            false => s.view(now),
-        })
+    pub fn view(&self, id: &Id) -> Option<Face> {
+        self.story(id).map(|s| s.face().clone())
     }
 
     /// Whether this is, or once was, a computer of his.
@@ -606,11 +589,11 @@ impl People {
         all.is_some_and(|a| a.contains(pilot))
     }
 
-    /// Whose computer this is now; else whose it was, or may be soon.
-    pub fn whose(&self, device: &Id, now: u64) -> Option<(Id, bool)> {
+    /// Whose computer this is now; else whose it was.
+    pub fn whose(&self, device: &Id) -> Option<(Id, bool)> {
         let all = self.computers.get(device)?;
         let is = |id: &&Id| {
-            let f = self.view(id, now);
+            let f = self.view(id);
             f.is_some_and(|f| f.devices.contains(device))
         };
         let id = all.iter().find(is).map(|id| (*id, true));
@@ -996,7 +979,6 @@ impl People {
             }
             Some(o) => {
                 let mut s = o.story.clone();
-                s.frozen = self.doubt;
                 let seen: Option<Vec<u64>> = match (word, &t.seen) {
                     (Word::Good { from, to }, Some(seen)) => {
                         let off = |t: &u64| (from..=to).contains(t);
@@ -1005,9 +987,15 @@ impl People {
                     _ => None,
                 };
                 let was = s.steps().len();
-                let took = s.take(&t.steps, seen.as_deref(), now);
-                s.frozen = false;
-                if took.news > 0 {
+                let took = match word {
+                    Word::Sure => s.replace(&t.steps, t.seen.as_deref(), now),
+                    // (What he does he does here, logged in: a story somebody hands over
+                    // changes nothing about a pilot who is here already.)
+                    _ if self.firm && !home => Took::default(),
+                    _ if self.firm => s.extend(&t.steps, now),
+                    _ => s.take(&t.steps, seen.as_deref(), now),
+                };
+                if took.news > 0 || !took.lost.is_empty() {
                     let from = was - took.lost.len();
                     if from < was {
                         record(&mut out, W(vec![CUT]).raw(&id).u32(from as u32));
@@ -1023,7 +1011,7 @@ impl People {
         let was = old.map(|o| o.sealed.clone()).unwrap_or_default();
         let mut sealed = was.clone();
         for x in &p.sealed {
-            if !One::matters(story.face(), &x.master) || !x.secret.coded {
+            if !One::matters(story.face(), &x.master) {
                 continue;
             }
             let i = sealed.iter().position(|s| s.master == x.master);

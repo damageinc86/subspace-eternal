@@ -237,6 +237,33 @@ that it still happens before fixing it.
 
 ## L. Later ideas and planned work
 
+- **L70. Names of unused pilots become free again** (2026-12-31). Talked through with the pilot database's design and put off by the owner ("too complicated and cumbersome right now"). The idea: free after about
+  2 years without a login; only the name changes hands, never record, squad or chats.
+- **L71. Statistics on a website, live** (owner, 2026-12-31). A zone sends its numbers to a web address its owner enters; the page reads its own copy. A project of its own, after the pilot database's steps.
+- **L73. Small things the reviews of the pilot database found**, put off: a player whose zone hasn't taken a new database yet reads "Join again", which doesn't help; no warning when a public directory points to
+  127.0.0.1; `DB` in capitals isn't understood; a computer signed out by a new password stays in the zone it is in until it leaves (step 4); entries of the record are still written by the arena itself (to the
+  system's memory, not waiting for the disk).
+- **L74. How big can one fight be?** (2027-01-01) Owner: as efficient as the original, which ran zones with hundreds of players on modems. An arena takes 128 now, a zone 60 by default. Worth a project: smaller position messages
+  (27 bytes now, the original's 16 to 22), several in one packet, a test with 500.
+- **L75. A test that trips now and then** (2027-01-01): `accidents_convict_nobody` (the old network of directories) failed once on GitHub's Windows computer, and 12 of 12 times not here under load. It goes with
+  that network in step 4.
+- **L76. `^` scores of somebody who has a pilot** (2027-01-01): what he plays as `^Name` while the PFRS is away doesn't count for his pilot. Scores from before he made his pilot do.
+- **L77. Directories with pilots of their own** (2027-01-01): the game makes no pilots there any more; the page for it in Directory Database Host goes with step 4. Until then such a directory's zones have `^` players only.
+- **L78. A PFRS set back to an older copy** (2027-01-01): passwords changed since then are the old ones again. Belongs to step 3.
+- **L79. The PFRS sends its emails itself** (owner, 2027-01-01: "ok that sounds good"), without a mail account: once the
+  game has a domain and a permanent server. Needs port 25 open, SPF or DKIM, and reverse DNS there; built into the
+  PFRS, no Haraka. Until then an account made for it. (Proton Mail: only paid, with a domain of one's own.)
+- **L80. A zone's address typed as a directory's** (2027-01-01; asked, not answered): Zone Host said "your program is
+  older" when the owner typed port 7650 instead of 7700. Say: "That is a zone, not a directory. A directory's port is
+  usually 7700."
+- **L81. Starting anew in an emptied server folder** (2027-01-01): the owner deleted what was in the folder while the server still ran; `data` was there again (or still), so `start.sh` asked for a name
+  and then refused ("There is something in this folder already"). It should end the old program first, say what to do before it asks, and offer to put the old `data` aside.
+- **L82. Backup of the PFRS** (owner, 2027-01-01: put off, to be done on a branch of its own): the whole plan is in `docs/PFRS-BACKUP-PLAN.md`.
+- **L83. The daily copies leave out two folders** (found 2027-01-01): `directory::copies` takes files only, so after "go back to <date>" linked email addresses, saved logins and letters that wait are
+  gone. To be mended before the real start; step 1 of that plan.
+
+- **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
+
 - **L1.** Online play: designed and approved 2026-12-25
   (`docs/superpowers/specs/2026-12-25-internet-play-design.md`), built in eight steps.
 - **L53. Ration the route searches of the SVS bots?** (2026-12-30.) Done for the King bots only. The SVS bots still ask for a long way on

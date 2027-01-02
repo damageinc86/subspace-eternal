@@ -43,6 +43,10 @@ pub trait Link: Send {
     fn connection(&self) -> Option<[u8; 32]> {
         None
     }
+    /// Ends with this very connection: gone as soon as the link is dropped.
+    fn life(&self) -> std::sync::Weak<()> {
+        std::sync::Weak::new()
+    }
     /// Bytes given to [`Link::send`] that haven't left yet.
     fn queued(&self) -> usize {
         0

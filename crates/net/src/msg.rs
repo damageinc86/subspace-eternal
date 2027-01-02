@@ -8,8 +8,8 @@ use crate::player::Note;
 /// Raised whenever the messages change, or the rules every player's game
 /// must share (20: walls as solid as they look; 21: King of the Hill; 22:
 /// Killer Wasp; 23: its numbers, and Team versus; 24: several of its matches
-/// at once); other versions are refused.
-pub const PROTOCOL: u16 = 24;
+/// at once; 25: tickets of a pilot database; 26: no requests about pilots any more); other versions are refused.
+pub const PROTOCOL: u16 = 26;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -535,8 +535,6 @@ pub enum ToClient {
     },
     /// Your ship blows up: the game mode's doing.
     Doom,
-    /// Requests about your pilot this zone knows of (`accounts::book`).
-    PilotAsks(Vec<u8>),
     /// The answer to a look; `files` of them are listed next.
     Zone {
         /// A built-in zone's key, or the crate's file name.
@@ -551,6 +549,8 @@ pub enum ToClient {
         /// without an account may come in.
         pilots: Option<crate::player::Id>,
         guests: bool,
+        /// Pilots need a ticket of the pilot database with this key.
+        tickets: Option<crate::player::Id>,
     },
     /// Some of the files, in order. The first of all is the crate.
     Files(Vec<FileInfo>),
@@ -1427,7 +1427,6 @@ impl ToServer {
 impl ToClient {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            ToClient::PilotAsks(b) => W::new(38).bytes(b),
             ToClient::Zone {
                 zone,
                 zone_name,
@@ -1437,6 +1436,7 @@ impl ToClient {
                 public,
                 pilots,
                 guests,
+                tickets,
             } => W::new(24)
                 .text(cut(zone, MAX_NAME))
                 .text(cut(zone_name, MAX_NAME))
@@ -1446,7 +1446,9 @@ impl ToClient {
                 .u8(u8::from(*public))
                 .u8(u8::from(pilots.is_some()))
                 .raw(&pilots.unwrap_or_default())
-                .u8(u8::from(*guests)),
+                .u8(u8::from(*guests))
+                .u8(u8::from(tickets.is_some()))
+                .raw(&tickets.unwrap_or_default()),
             ToClient::Files(f) => W::new(25).list(f, |w, f| {
                 let mut w = w.text(cut(&f.path, MAX_PATH)).u32(f.size);
                 w.0.extend(f.sha);
@@ -1610,7 +1612,6 @@ impl ToClient {
                 host: r.flag()?,
                 pilot: r.flag()?,
             },
-            38 => ToClient::PilotAsks(r.bytes(16 * 1024)?),
             24 => ToClient::Zone {
                 zone: r.text(MAX_NAME)?,
                 zone_name: r.text(MAX_NAME)?,
@@ -1624,6 +1625,11 @@ impl ToClient {
                     has.then_some(id)
                 },
                 guests: r.flag()?,
+                tickets: {
+                    let has = r.flag()?;
+                    let id = r.take()?;
+                    has.then_some(id)
+                },
             },
             25 => ToClient::Files(r.list(|r| {
                 Some(FileInfo {
@@ -2075,7 +2081,6 @@ mod tests {
                 already: false,
                 bot: true,
             },
-            ToClient::PilotAsks(vec![7; 300]),
             ToClient::Zone {
                 zone: "warzone night".into(),
                 zone_name: "Warzone Night".into(),
@@ -2085,6 +2090,7 @@ mod tests {
                 public: true,
                 pilots: Some([6; 32]),
                 guests: true,
+                tickets: Some([7; 32]),
             },
             ToClient::Files(vec![FileInfo {
                 path: "maps/red/redstar.lvl".into(),

@@ -24,68 +24,12 @@ pub struct Stretched {
     lock: Seed,
 }
 
-/// Letters of a pilot code: none that looks like another.
-const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const CODE: usize = 8;
-
-fn code_of(r: &[u8; 32]) -> String {
-    let c = r[..CODE]
-        .iter()
-        .map(|b| LETTERS[usize::from(b % 32)] as char);
-    let c: String = c.collect();
-    format!("{}-{}", &c[..4], &c[4..])
-}
-
-/// A pilot code: 40 bits by chance. Mixed into the password, it makes even a
-/// weak one useless to guess for whoever has a database's files (owner,
-/// 2026-12-27). Needed on a new computer only.
-pub fn make_code() -> Result<String, String> {
-    // (Tests type it.)
-    if cfg!(test) {
-        return Ok("TEST-C0DE".into());
-    }
-    random().map(|r| code_of(&r))
-}
-
-/// A pilot code as typed. Empty: a pilot from before there were codes.
-pub fn read_code(typed: &str) -> Result<String, String> {
-    let c = typed.chars().filter(|c| !c.is_whitespace() && *c != '-');
-    let c: String = (c.map(|c| match c.to_ascii_uppercase() {
-        'O' => '0',
-        'I' | 'L' => '1',
-        c => c,
-    }))
-    .collect();
-    if c.is_empty() {
-        return Ok(c);
-    }
-    if c.len() != CODE || !c.bytes().all(|b| LETTERS.contains(&b)) {
-        return Err("A pilot code has 8 letters and digits, such as K7QF-29XM.".into());
-    }
-    Ok(format!("{}-{}", &c[..4], &c[4..]))
-}
-
 /// Takes long and much memory, on purpose: not on the drawing thread.
 pub fn stretch(book: &Id, name: &str, password: &str) -> Result<Stretched, String> {
-    stretch_with(book, name, password, "")
-}
-
-/// With the pilot code.
-pub fn stretch_with(
-    book: &Id,
-    name: &str,
-    password: &str,
-    code: &str,
-) -> Result<Stretched, String> {
     use argon2::{Algorithm, Argon2, Params, Version};
     let words = b"subspace-eternal: password of\0";
     let name = name.to_ascii_lowercase();
     let salt = net::cert::sha256(&[words, &book[..], name.as_bytes()].concat());
-    let password = Zeroizing::new(if code.is_empty() {
-        password.to_owned()
-    } else {
-        format!("{code}\0{password}")
-    });
     let mut out = Zeroizing::new([0u8; 64]);
     let p = Params::new(MEMORY, ROUNDS, 1, Some(64)).map_err(|e| e.to_string())?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, p)
@@ -230,30 +174,6 @@ pub fn make_password() -> Result<Zeroizing<String>, String> {
     Ok(Zeroizing::new(all.join("-")))
 }
 
-/// Twelve recovery words.
-pub fn make_words() -> Result<Zeroizing<String>, String> {
-    let r = Zeroizing::new(random()?);
-    let m = bip39::Mnemonic::from_entropy(&r[..16]).map_err(|e| e.to_string())?;
-    Ok(Zeroizing::new(m.to_string()))
-}
-
-/// The key of twelve words, as typed. `Err`: what is wrong with them.
-pub fn key_of_words(typed: &str) -> Result<Key, String> {
-    let clean: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
-    if clean.len() != 12 {
-        return Err(format!("These are {} words, not 12.", clean.len()));
-    }
-    if let Some(w) = clean.iter().find(|w| !list().contains(&w.as_str())) {
-        return Err(format!("\"{w}\" isn't one of the possible words. A slip?"));
-    }
-    let m = bip39::Mnemonic::parse_normalized(&clean.join(" "))
-        .map_err(|_| "One of the words is wrong, or their order.")?;
-    let head = b"subspace-eternal: key of twelve words\0";
-    let bytes = Zeroizing::new([&head[..], &m.to_entropy()].concat());
-    let seed = Zeroizing::new(net::cert::sha256(&bytes));
-    Ok(Key::from_seed(&seed))
-}
-
 /// Bits that must be 0: 10 seconds (a new computer) to 30 (an old one; measured:
 /// 15 million tries a second with SHA instructions) for every new pilot, so that nobody takes names by the thousand. All see it, whoever
 /// made him.
@@ -330,23 +250,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pilot_code_is_part_of_the_password() {
-        let s = |c| stretch_with(&[1; 32], "Dave", "correct horse", c).unwrap();
-        assert!(s("K7QF-29XM").login != s("K7QF-29XN").login);
-        assert!(s("K7QF-29XM").login != s("").login);
-        assert_eq!(read_code(" k7qf 29xm").unwrap(), "K7QF-29XM");
-        assert_eq!(read_code("oil0-0000").unwrap(), "0110-0000");
-        assert_eq!(read_code("  ").unwrap(), "");
-        for bad in ["K7QF-29X", "K7QF-29XMM", "K7QF-29XU", "K7QF-29X\u{e9}"] {
-            assert!(read_code(bad).is_err(), "{bad}");
-        }
-        for _ in 0..50 {
-            let c = code_of(&random().unwrap());
-            assert_eq!(read_code(&c).unwrap(), c);
-        }
-    }
-
-    #[test]
     fn easy_passwords_are_refused() {
         for bad in [
             "short",
@@ -375,18 +278,6 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(weak(&make_password().unwrap(), "Destron"), None);
         }
-    }
-
-    #[test]
-    fn twelve_words_are_a_key() {
-        let w = make_words().unwrap();
-        let k = key_of_words(&w).unwrap();
-        let sloppy = format!("  {} ", w.to_uppercase().replace(' ', "  "));
-        assert_eq!(key_of_words(&sloppy).unwrap().id(), k.id());
-        assert_ne!(key_of_words(&make_words().unwrap()).unwrap().id(), k.id());
-        assert!(key_of_words("one two").unwrap_err().contains("2 words"));
-        let typo = w.replacen(w.split(' ').next().unwrap(), "xyzzy", 1);
-        assert!(key_of_words(&typo).unwrap_err().contains("xyzzy"));
     }
 
     #[test]

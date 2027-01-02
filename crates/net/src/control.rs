@@ -162,6 +162,8 @@ pub enum Wish {
     Address(String),
     /// May players without an account come in?
     Guests(bool),
+    /// Another pilot database is there than before, and that is right.
+    NewDatabase,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -212,6 +214,8 @@ pub struct PilotsNow {
     pub state: String,
     /// Players without an account may come in.
     pub guests: bool,
+    /// Another database is there than the one it knows ([`Wish::NewDatabase`]).
+    pub other: bool,
 }
 
 /// An arena as it is.
@@ -281,6 +285,7 @@ impl Order {
                     Wish::Address(a) => (2, &a[..]),
                     Wish::Guests(true) => (3, "yes"),
                     Wish::Guests(false) => (3, ""),
+                    Wish::NewDatabase => (4, ""),
                 };
                 W::new(8).u8(kind).text(cut(text, MAX_ADDRESS))
             }
@@ -340,6 +345,7 @@ impl Order {
                     1 => Wish::Remove(text),
                     2 => Wish::Address(text),
                     3 => Wish::Guests(!text.is_empty()),
+                    4 => Wish::NewDatabase,
                     _ => return None,
                 })
             }
@@ -419,7 +425,8 @@ impl Told {
                 .u8(u8::from(p.knows))
                 .u32(p.pilots)
                 .text(cut(&p.state, MAX_TEXT))
-                .u8(u8::from(p.guests)),
+                .u8(u8::from(p.guests))
+                .u8(u8::from(p.other)),
             Told::Files { beacon, settings } => W::new(7).raw(beacon).raw(settings),
             Told::Part(p) => p.write(W::new(8)),
             Told::Bans(all, gone) => (W::new(9).list(all, |w, b| {
@@ -473,6 +480,7 @@ impl Told {
                 pilots: r.u32()?,
                 state: r.text(MAX_TEXT)?,
                 guests: r.flag()?,
+                other: r.flag()?,
             }),
             7 => Told::Files {
                 beacon: r.take()?,
@@ -880,6 +888,7 @@ mod tests {
             Order::Listing(Wish::Address("a.ply.gg:41000".into())),
             Order::Listing(Wish::Guests(false)),
             Order::Listing(Wish::Guests(true)),
+            Order::Listing(Wish::NewDatabase),
             Order::Settings("name = Night".into()),
             Order::Restart,
             Order::GoHome,
@@ -902,6 +911,7 @@ mod tests {
                 pilots: 70_000,
                 state: "in use".into(),
                 guests: false,
+                other: true,
             }),
             Told::Zone {
                 name: "Night".into(),

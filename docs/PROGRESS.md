@@ -2582,3 +2582,53 @@ Test: `docs/NETWORK-TEST-GUIDE.md`. Next: step 2 (leading, passing on, taking ov
   No new network version, but each pilot's own game decides whether he may warp, so everybody should take this build.
 - Owner: differences noticed in the reference folders are saved for now, not asked one by one (C7 to C9 in the leftovers); he wants sweeps through those folders in the future.
 - Next: the squash-merge into `main` is his.
+
+## 2026-12-31 — The pilot database, step 1 (branch `oath-networking`)
+
+- The owner's new direction after a long talk: one pilot database with as little power as possible, directories that only list, OAuth-like tickets at a zone's door. Design and plan: `docs/superpowers`, 2026-12-31.
+- Built: the ticket (`accounts::ticket`), the database gives them (`desk/tickets.rs`), a service with pilots only (`directory`, `zones = no`), the door (`server::gate`), the game fetches one after the zone's files
+  (`client/src/lan/ticket.rs`), the window Pilot Database (`pilothost`), a download for Linux servers.
+- **Network version 25**, directory messages 12: everybody needs this build, servers too.
+- Measured: a ticket has about 750 bytes; signing 500 takes 23 ms, checking 500 takes 19 ms.
+- Found while building: a message's list holds 2000 entries, so the door's file counts for itself; two of our test programs took minutes for the work of a new name without `light_work`.
+- An independent review found no way in without a ticket, and five ways an honest player was kept out or an owner misled (a dead or an old directory first in the list; a clock set while running; `?go` after
+  2000 others came; [Take the new one] could end tickets). All fixed, each with a test.
+- Next: the owner's test (`docs/PILOT-DATABASE-TEST-GUIDE.md`), then step 2 (recovery by email at once; codes, words and the 7 days go).
+
+## 2027-01-01 — Step 2: a pilot back by email at once, and no hitches (branch `oath-networking`)
+
+- **Network:** through the real network code, one fight, server and games on one computer. Time a position needs to all others: with 20 pilots half of them 5.8 ms before, 1.2 ms now; with 120 pilots 8.1 ms before, 2.1 ms
+  now, the slowest 18.7 and 10.1 ms. An arena waited for the disk and for signatures whenever a pilot came in; writing a page of records took 13 to 17 ms with 3000 known people, now 0.4 ms.
+- **Recovery by email** as in the design, section 4. Pilot codes, 12 words, requests and the 7 days are out of the code. Network version 26, messages about pilots 13; pilots of builds before don't show any more.
+- `mail.txt` on a Linux server may be written in two steps now.
+- An independent review found one real hole before anything was given out: with an old password a thief could undo a recovery. Closed, and each of its attacks is a test now (`an_old_password_undoes_no_recovery`,
+  `codes_are_for_one_address`, `a_stranger_spoils_no_code`, `a_story_counts_only_with_a_ticket`).
+- Not tested: a real mail server, the real internet.
+- Next: his test, then step 3 (the locked safety copy).
+
+## 2027-01-01 — Names, logging in by password, PFRS (branch `oath-networking`)
+
+Done:
+- The first start asks for a name; the plate at the top left of the hangar; a LAN name of its own.
+- The pilot database is the Pilot Flight Reporting System (PFRS), `subspace-eternal-pfrs`. Its folder is still `pilot-database`, so nothing is lost.
+- No computer keys: log in with the password, "Stay logged in" if wanted, [Log out everywhere]. Pilots of the build before log in once with their password.
+- PFRS away: `^Name`, never locked out.
+- An independent review found no way in without the password, and nine important faults (old keys that could still sign squad steps, logins that outlived a password change, lost answers, two pilots on one
+  computer, two games of one pilot, and others). All are fixed, each with a test where one was possible.
+- Test guide: `docs/PILOT-DATABASE-TEST-GUIDE.md` (Internet test 11).
+
+Next: step 3, the backup of the PFRS. Then 4 (directory as a small program), 5 (chats), 6 (records), 7 (banned players); the 500-player project when the owner says so (L74).
+
+Later that day, after the owner's test of this build (parts A to E passed on his PC):
+- The pilot window shows the PFRS by the name its owner gave it, and no addresses; directories go by their names.
+- No login window at the start and no pop-up about a PFRS that doesn't answer. The plate is 100 pixels further right.
+- The PFRS tells its name (accounts protocol 15): all programs have to be of the same build.
+- The owner copied the folder of a directory over that of his PFRS on a Linux server: "This zone is already running on this computer." Now a PFRS stays a PFRS (and a directory a directory) whatever is
+  copied over it, and the reason is said once; `start.sh` and `stop.sh` end whatever else ran the same folder. Test: `a_directory_copied_over_a_pfrs_changes_nothing`.
+- The program `subspace-eternal-directory-database` is `subspace-eternal-directory` now (owner); so is the folder it makes for a Linux server. Its window still says "Directory Database Host": asked.
+- Zone Host looks for the zone's directories before the zone runs (owner: "listed there once it runs" read as if the directory weren't running): "directory online" and what to click, "no answer", or why it
+  can't be used. Test: `a_directory_is_looked_for_before_the_zone_runs`.
+- From a zone's question straight into the zone (owner): [Log in...] opens a small window for name and password, and once that is right he enters. The same after making a pilot because a zone asked, or with a
+  code for a forgotten password. Tests: `from_the_password_into_the_zone`, `the_window_about_pilots_is_small`.
+- The window about pilots is small and in the middle on every page, as high as its lines need (`panel::Pages::small`).
+- The owner wants this branch merged as it stands. Step 3, the backup of the PFRS, is put off and gets a branch of its own: `docs/PFRS-BACKUP-PLAN.md`.

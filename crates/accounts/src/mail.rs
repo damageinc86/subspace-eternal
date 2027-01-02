@@ -4,6 +4,7 @@
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The account it sends from.
@@ -22,6 +23,9 @@ impl std::fmt::Debug for Sender {
         write!(f, "Sender({}:{})", self.server, self.port)
     }
 }
+
+/// Nothing is wrong with the account.
+pub const REFUSED: &str = "The mail server doesn't take a message for that address.";
 
 pub const GMAIL: (&str, u16) = ("smtp.gmail.com", 465);
 
@@ -45,6 +49,11 @@ impl Sender {
 
     /// Send it now; waits until it is out. `Err`: what the mail server says.
     pub fn send(&self, to: &str, subject: &str, text: &str) -> Result<(), String> {
+        if let Some(all) = KEPT.get() {
+            let mut all = all.lock().unwrap_or_else(|e| e.into_inner());
+            all.push((to.to_owned(), text.to_owned()));
+            return Ok(());
+        }
         let bad = "That isn't an email address.";
         let from: Mailbox = format!("Subspace Eternal <{}>", self.address)
             .parse()
@@ -72,6 +81,9 @@ impl Sender {
         t.send(&m).map(|_| ()).map_err(|e| {
             if e.is_permanent() && e.to_string().contains("535") {
                 "The mail server doesn't take that address and password.".into()
+            } else if e.is_permanent() {
+                // (So one wrong address isn't taken for trouble.)
+                REFUSED.into()
             } else {
                 // (Some servers repeat the address: nobody is to read it.)
                 let t = e.to_string();
@@ -83,6 +95,15 @@ impl Sender {
             }
         })
     }
+}
+
+static KEPT: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
+
+/// For tests of other parts: from now on nothing is sent by this program; what would
+/// be is here.
+#[doc(hidden)]
+pub fn keep_letters() -> &'static Mutex<Vec<(String, String)>> {
+    KEPT.get_or_init(Mutex::default)
 }
 
 #[cfg(test)]

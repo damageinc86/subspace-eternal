@@ -352,11 +352,6 @@ impl Call {
 }
 
 impl Desk {
-    #[cfg(test)]
-    pub(super) fn links_test_ahead(&mut self, by: i64) {
-        self.links.slow.push(([1; 32], by));
-    }
-
     pub fn connect_by(&mut self, c: Connect) {
         self.links.connect = Some(c);
     }
@@ -391,7 +386,10 @@ impl Desk {
     pub(super) fn note(&mut self, all: Vec<(Id, String)>) {
         for (id, why) in all {
             let name = self.people.shown(&id).unwrap_or_default();
-            self.log.push(format!("pilot \"{name}\": {why}"));
+            self.log.push(match self.tickets.given() {
+                true => format!("a pilot: {why}"),
+                false => format!("pilot \"{name}\": {why}"),
+            });
         }
     }
 
@@ -959,6 +957,7 @@ impl Desk {
                 let b = Books {
                     people: &self.people,
                     key: me,
+                    seat: None,
                 };
                 self.board.hear_far(f.origin, body, &b, now);
             }

@@ -113,7 +113,17 @@ jobs:
           cp docs/LINUX-DIRECTORY-START.txt "alone/START HERE.txt"
           chmod 755 new/$d/subspace-eternal-server
           tar czf alone/$d-linux.tar.gz -C new $d
-          ls -l alone
+          # The same for a pilot database (owner, 2026-12-31).
+          d=subspace-eternal-database
+          mkdir -p new/$d database
+          cp files/subspace-eternal-server LICENSE THIRD_PARTY_NOTICES.md new/$d/
+          for s in start stop; do sed 's/@TAG@/database/g' crates/zones/src/away/$s.sh > new/$d/$s.sh; done
+          echo "This folder becomes a PFRS at its first start: sh start.sh" > new/$d/new-database.txt
+          cp docs/LINUX-DATABASE-START.txt "new/$d/START HERE.txt"
+          cp docs/LINUX-DATABASE-START.txt "database/START HERE.txt"
+          chmod 755 new/$d/subspace-eternal-server
+          tar czf database/$d-linux.tar.gz -C new $d
+          ls -l alone database
       - name: It starts, and rests
         if: runner.os == 'Linux'
         run: |
@@ -139,6 +149,35 @@ jobs:
           for i in alpine:3.12 debian:9; do
             docker run --rm -v "$PWD/alone:/s:ro" "$i" sh -c 'cd /tmp && tar xzf /s/*.tar.gz && cd subspace-eternal-directory && printf "127.0.0.1\nx\n" | sh start.sh && sleep 12 && cat status.txt && grep -q "Pilots: 0" status.txt && sh stop.sh'
           done
+      - name: A pilot database starts, and a directory points to it
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "try both" && cd "try both"
+          tar xzf ../database/*.tar.gz && tar xzf ../alone/*.tar.gz
+          (cd subspace-eternal-database && printf 'Our pilots\n' | sh start.sh)
+          (cd subspace-eternal-directory && printf 'db 127.0.0.1\nNight list\n' | sh start.sh)
+          sleep 15; cat */status.txt
+          grep -q 'The PFRS "Our pilots" runs on port 7701' subspace-eternal-database/status.txt
+          grep -q "Pilots: 0" subspace-eternal-database/status.txt
+          grep -q "those of the PFRS at 127.0.0.1:7701" subspace-eternal-directory/status.txt
+          # Another download copied over a folder (owner, 2027-01-01): one server
+          # runs there, not two that are in each other's way.
+          cd subspace-eternal-database
+          sed -i 's/^name=subspace-eternal-database$/name=subspace-eternal-other/' start.sh stop.sh
+          sh start.sh < /dev/null
+          [ "$(ls /etc/systemd/system/subspace-eternal-*.service | wc -l)" = 2 ]
+          ls /etc/systemd/system/subspace-eternal-other.service
+          grep -q 'The PFRS "Our pilots" runs on port 7701' status.txt
+          sed -i 's/^name=subspace-eternal-other$/name=subspace-eternal-database/' start.sh stop.sh
+          sh stop.sh
+          cd ../subspace-eternal-directory && sh stop.sh
+          if ls /etc/systemd/system/subspace-eternal-*; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: subspace-eternal-linux-pfrs
+          path: database
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
@@ -193,14 +232,14 @@ jobs:
       # Every push to main or the isolated freeze investigation also builds the downloadable zips (kept 30 days),
       # so Claude can hand them to the owner directly.
       - name: Build test zip
-        if: (runner.os == 'Windows' || contains(github.event.head_commit.message, '[all]')) && (github.ref == 'refs/heads/kill-game-K4-Team-versus' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/possible-game-mode-killer-wasp' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer' || github.ref == 'refs/heads/legacy-mode-king-of-the-hill' || github.ref == 'refs/heads/tileset-angle-collision')
+        if: (runner.os == 'Windows' || contains(github.event.head_commit.message, '[all]')) && (github.ref == 'refs/heads/kill-game-K4-Team-versus' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/possible-game-mode-killer-wasp' || github.ref == 'refs/heads/oath-networking' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer' || github.ref == 'refs/heads/legacy-mode-king-of-the-hill' || github.ref == 'refs/heads/tileset-angle-collision')
         shell: bash
         run: |
           cargo build --release --bins
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           dir="subspace-eternal-v${version}-${{ matrix.name }}"
           mkdir "$dir"
-          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-database; do
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory subspace-eternal-pfrs; do
             cp "target/release/$b${{ matrix.exe }}" "$dir/"
           done
           cp LICENSE THIRD_PARTY_NOTICES.md README.md "$dir/"
@@ -212,7 +251,7 @@ jobs:
           printf 'Place each shipset in its own folder with ships.bmp or ships.bm2.\\n' > "$dir/shipsets/README.txt"
           mkdir parts && mv "$dir" parts/
       - uses: actions/upload-artifact@v4
-        if: (runner.os == 'Windows' || contains(github.event.head_commit.message, '[all]')) && (github.ref == 'refs/heads/kill-game-K4-Team-versus' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/possible-game-mode-killer-wasp' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer' || github.ref == 'refs/heads/legacy-mode-king-of-the-hill' || github.ref == 'refs/heads/tileset-angle-collision')
+        if: (runner.os == 'Windows' || contains(github.event.head_commit.message, '[all]')) && (github.ref == 'refs/heads/kill-game-K4-Team-versus' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/possible-game-mode-killer-wasp' || github.ref == 'refs/heads/oath-networking' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer' || github.ref == 'refs/heads/legacy-mode-king-of-the-hill' || github.ref == 'refs/heads/tileset-angle-collision')
         with:
           name: part-${{ matrix.name }}
           path: parts
@@ -240,7 +279,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - run: cargo build --release -p directoryhost -p zonehost --target x86_64-pc-windows-msvc
+      - run: cargo build --release -p directoryhost -p pilothost -p zonehost --target x86_64-pc-windows-msvc
       - uses: actions/download-artifact@v4
         with:
           pattern: server-*
@@ -251,16 +290,16 @@ jobs:
           name="subspace-eternal-v${version}-windows-server-no-graphics-card"
           echo "NAME=$name" >> "$GITHUB_ENV"
           mkdir -p "out/$name/server files"
-          for b in directory-database zone-host; do
+          for b in directory pfrs zone-host; do
             cp target/x86_64-pc-windows-msvc/release/subspace-eternal-$b.exe "out/$name/"
           done
           cp got/server-*/* "out/$name/server files/"
           cp LICENSE THIRD_PARTY_NOTICES.md "out/$name/"
       - name: Without help
         run: |
-          mkdir bare && cp "out/$NAME/subspace-eternal-directory-database.exe" bare/
+          mkdir bare && cp "out/$NAME/subspace-eternal-directory.exe" bare/
           cd bare
-          SSR_NO_PAUSE=1 SSR_DATA_DIR="$(pwd -W)/data" SSR_SCREENSHOT="$(pwd -W)/shot.png,30" timeout 60 ./subspace-eternal-directory-database.exe || echo "RESULT: it ended with $?"
+          SSR_NO_PAUSE=1 SSR_DATA_DIR="$(pwd -W)/data" SSR_SCREENSHOT="$(pwd -W)/shot.png,30" timeout 60 ./subspace-eternal-directory.exe || echo "RESULT: it ended with $?"
           ls -l; head -30 logs/*
       - name: Mesa
         run: |
@@ -274,17 +313,17 @@ jobs:
       - name: They start
         run: |
           here=$(pwd -W); cd "out/$NAME"; bad=0
-          for b in directory-database zone-host; do
+          for b in directory pfrs zone-host; do
             SSR_NO_PAUSE=1 SSR_DATA_DIR="$here/data" SSR_HOST_START=1 SSR_SCREENSHOT="$here/$b.png,30" timeout 90 ./subspace-eternal-$b.exe || echo "ended with $?"
             grep -h "graphics\|PANIC\|directory runs" logs/* || true
             if [ -s "$here/$b.png" ]; then echo "RESULT $b: drew"; base64 -w0 "$here/$b.png"; echo; else echo "RESULT $b: NOTHING DRAWN"; bad=1; fi
             rm -rf logs
           done
           # How much of the processor does it need while nobody looks?
-          SSR_DATA_DIR="$here/data" SSR_HOST_START=1 ./subspace-eternal-directory-database.exe &
+          SSR_DATA_DIR="$here/data" SSR_HOST_START=1 ./subspace-eternal-directory.exe &
           sleep 20
-          powershell -Command '$a = (Get-Process subspace-eternal-directory-database).CPU; Start-Sleep 30; $p = Get-Process subspace-eternal-directory-database; $u = 100 * ($p.CPU - $a) / 30; "RESULT at rest: $([math]::Round($u, 1)) percent of one core, $([int]($p.WorkingSet64 / 1MB)) MB"; if ($u -gt 10) { exit 1 }' || bad=1
-          taskkill //F //IM subspace-eternal-directory-database.exe
+          powershell -Command '$a = (Get-Process subspace-eternal-directory).CPU; Start-Sleep 30; $p = Get-Process subspace-eternal-directory; $u = 100 * ($p.CPU - $a) / 30; "RESULT at rest: $([math]::Round($u, 1)) percent of one core, $([int]($p.WorkingSet64 / 1MB)) MB"; if ($u -gt 10) { exit 1 }' || bad=1
+          taskkill //F //IM subspace-eternal-directory.exe
           sleep 1; rm -rf logs
           exit $bad
       - uses: actions/upload-artifact@v4
@@ -295,7 +334,7 @@ jobs:
           overwrite: true
 
   mac:
-    if: contains(github.event.head_commit.message, '[all]') && (github.ref == 'refs/heads/kill-game-K4-Team-versus' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/possible-game-mode-killer-wasp' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer' || github.ref == 'refs/heads/legacy-mode-king-of-the-hill')
+    if: contains(github.event.head_commit.message, '[all]') && (github.ref == 'refs/heads/kill-game-K4-Team-versus' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/possible-game-mode-killer-wasp' || github.ref == 'refs/heads/oath-networking' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer' || github.ref == 'refs/heads/legacy-mode-king-of-the-hill')
     # (Often no Mac is free: several kinds are asked for, and any one of them
     # builds the whole download.)
     strategy:
@@ -326,7 +365,7 @@ jobs:
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           dir="parts/subspace-eternal-v${version}-macos"
           mkdir -p "$dir"/{soundpacks,graphicpacks,shipsets}
-          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-database; do
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory subspace-eternal-pfrs; do
             lipo -create -output "$dir/$b" target/{aarch64,x86_64}-apple-darwin/release/$b
             codesign --force -s - "$dir/$b"
             lipo -info "$dir/$b"
@@ -350,7 +389,7 @@ jobs:
           sed -i '' '/attrs.push(NSOpenGLPFAAccelerated as _);/d' ~/.cargo/registry/src/*/miniquad-*/src/native/macos.rs
           cargo build --bins --target-dir /tmp/soft
           bad=0
-          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-database; do
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory subspace-eternal-pfrs; do
             rm -f /tmp/shot.png
             SSR_DATA_DIR=/tmp/data SSR_SCREENSHOT=/tmp/shot.png,60 /tmp/soft/debug/$b > /tmp/out.txt 2>&1 &
             pid=$!
@@ -366,7 +405,7 @@ jobs:
           exit $bad
       # (After the upload: they take a while.)
       - continue-on-error: true
-        run: cargo test -p sim -p net -p accounts -p server -p directory -p zones -p headless -p zonehost -p directoryhost
+        run: cargo test -p sim -p net -p accounts -p server -p directory -p zones -p headless -p zonehost -p directoryhost -p pilothost
 
   # The downloads: with both server programs in them.
   package:

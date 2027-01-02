@@ -9,11 +9,14 @@ repository.workspace = true
 net = { path = "../net" }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 bip39 = { version = "3", default-features = false, features = ["alloc"] }
+jsonwebtoken = { version = "12", default-features = false }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls"] }
 opaque-ke = { version = "4", default-features = false, features = ["ristretto255", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 ring = "0.17"
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
+signature = "3"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = "1"
 

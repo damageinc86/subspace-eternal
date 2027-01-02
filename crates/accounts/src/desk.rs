@@ -3,7 +3,7 @@
 //! same with the same pilots ([`links`]).
 
 use crate::board::{Board, Books};
-use crate::book::{good_name, By, Deed, NAME_TAKEN};
+use crate::book::{good_name, Deed, NAME_TAKEN};
 use crate::far::Far;
 use crate::lock::mark;
 use crate::lock::worked;
@@ -12,10 +12,10 @@ use crate::mail::clean_address;
 use crate::people::{Parcel, People, Played, Sealed, Word};
 use crate::results::{Exchange, Results, Told as Record};
 use crate::say::{
-    lodge_words, prove_directory, proven_computer, speaks, Computer, Named, Say, Secret, Tell,
-    PAGE, SPEAKS,
+    email_words, lodge_words, prove_directory, proven_computer, speaks, Computer, Mark, Named, Say,
+    Tell, PAGE, SPEAKS,
 };
-use crate::story::{not_numbered, Step, Told, TOO_EARLY};
+use crate::story::{not_numbered, Face, Step, Told};
 use crate::swap::{Kind, Mate};
 use crate::talk::{Down, Up};
 use net::directory::plain;
@@ -31,6 +31,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub mod cluster;
 mod links;
+pub(crate) mod sessions;
+mod tickets;
 pub mod watch;
 pub use cluster::Order;
 pub use links::{but, Connect, Linked, Shown as LinkShown};
@@ -57,15 +59,18 @@ const LOGINS: u32 = 60;
 const NEW: u32 = 3;
 const NEW_IN_ALL: u32 = 500;
 /// Emails a day: asked for by one home, to one pilot, and in all.
-const MAILS_ASKED: u32 = 5;
-const MAILS_TO_ONE: u32 = 3;
+const MAILS_ASKED: u32 = 20;
+const MAILS_TO_ONE: u32 = 30;
+/// For one pilot from one home.
+const MAILS_HE_ASKED: u32 = 10;
+/// So long after the mail server failed everybody is told.
+const MAIL_TROUBLE: u64 = 5 * MINUTE;
 const MAILS: u32 = 300;
 const CODE_LASTS: u64 = 10 * MINUTE;
 /// Wrong codes: from one home, and from all (of a hundred million codes).
 const CODE_TRIES: u32 = 5;
 const CODE_TRIES_ALL: u32 = 1000;
-/// Requests of one pilot's computers a day, and everything he signs himself.
-const ASKS: u32 = 5;
+/// Everything one pilot signs in a day.
 const DEEDS: u32 = 200;
 const SLOWLY: &str = "Too many tries. Wait a while and try again.";
 const JUNK: &str = "That didn't look like this game.";
@@ -85,45 +90,31 @@ pub type Post = Box<dyn FnMut(&str, &str, &str) -> Result<(), String> + Send>;
 struct Private {
     /// His email address, scrambled.
     mark: Option<[u8; 32]>,
-    /// Of his password now, and of those asked for: by master key.
-    secrets: Vec<(Id, Secret)>,
     computers: Vec<Computer>,
+    sessions: sessions::Sessions,
 }
 
 impl Private {
     fn bytes(&self) -> Vec<u8> {
-        let w = W::new(2).u8(u8::from(self.mark.is_some()));
+        let w = W::new(4).u8(u8::from(self.mark.is_some()));
         let w = w.raw(&self.mark.unwrap_or_default());
-        let w = w.list(&self.secrets, |w, (m, s)| {
-            (w.raw(m).bytes(&s.upload).bytes(&s.locked)).u8(u8::from(s.coded))
-        });
-        w.list(&self.computers, |w, c| {
+        let w = w.list(&self.computers, |w, c| {
             w.raw(&c.key).text(&c.label).u64(c.seen)
-        })
-        .0
+        });
+        self.sessions.write(w).0
     }
 
     fn read(b: &[u8]) -> Option<Private> {
         let mut r = R(b);
+        // (3: before there were sessions.)
         let kind = r.u8()?;
-        if !(1..=2).contains(&kind) {
+        if !(3..=4).contains(&kind) {
             return None;
         }
         let has = r.flag()?;
         let mark = r.take()?;
         Some(Private {
             mark: has.then_some(mark),
-            secrets: r.list(|r| {
-                let s = |r: &mut R| r.bytes(usize::MAX);
-                Some((
-                    r.take()?,
-                    Secret {
-                        upload: s(r)?,
-                        locked: s(r)?,
-                        coded: kind == 2 && r.flag()?,
-                    },
-                ))
-            })?,
             computers: r.list(|r| {
                 Some(Computer {
                     key: r.take()?,
@@ -131,6 +122,10 @@ impl Private {
                     seen: r.u64()?,
                 })
             })?,
+            sessions: match kind {
+                3 => Default::default(),
+                _ => sessions::Sessions::read(&mut r)?,
+            },
         })
     }
 }
@@ -186,7 +181,27 @@ struct Visitor {
     heard: u64,
     count: (u64, u32),
     /// Is proving the password of this pilot.
-    asked: Option<(Id, Asked)>,
+    /// (Under which master key.)
+    asked: Option<(Id, Id, Asked)>,
+    /// He just proved it, registered, or had the code: good while that master key is.
+    proved: Option<(Id, Id)>,
+    /// Whom he is logged in as, and what his token hashes to.
+    session: Option<(Id, crate::book::Hash)>,
+    /// Whose line it is, by which login.
+    me: Option<(Id, crate::book::Hash)>,
+    /// In which second it was last looked whether that is so still.
+    looked: u64,
+}
+
+/// What a code is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum What {
+    /// A new password, or a computer off the list.
+    Change,
+    /// This is his address from now on.
+    New,
+    /// And this was it.
+    Old,
 }
 
 /// A code on its way to a pilot's mailbox.
@@ -194,6 +209,15 @@ struct Code {
     digits: String,
     made: u64,
     tries: u32,
+}
+
+/// An address he wants to link, until its code came.
+#[derive(Clone)]
+struct Linking {
+    mark: [u8; 32],
+    step: Option<Step>,
+    /// The old one has to say yes, too.
+    old: bool,
 }
 
 /// Slow things, done on a thread of their own.
@@ -205,23 +229,40 @@ enum Job {
         mark: [u8; 32],
         address: String,
         digits: String,
+        what: What,
+        link: Option<Box<Linking>>,
+        /// The last step of his story when it was asked for.
+        last: crate::book::Hash,
     },
 }
 
 enum Did {
     /// The code is out, or why not.
-    Sent(Id, String, Result<(), String>),
+    Sent(
+        (Id, What),
+        (String, Option<Box<Linking>>, crate::book::Hash),
+        Result<(), String>,
+    ),
     NotHis,
     /// The work for the name of a pilot from before.
     Worked(Id, u64),
 }
 
-fn letter(name: &str, digits: &str) -> String {
+fn letter(name: &str, digits: &str, what: What) -> String {
+    let wants = match what {
+        What::Change => format!("wants a new password for the pilot {name} in Subspace Eternal"),
+        What::New => format!(
+            "wants the codes for the pilot {name} in Subspace Eternal to come to this address"
+        ),
+        What::Old => format!(
+            "wants the codes for the pilot {name} in Subspace Eternal to go to another address \
+             from now on"
+        ),
+    };
     format!(
-        "Somebody, probably you, wants a new password for the pilot {name} in Subspace \
-         Eternal.\n\nThe code is: {} {}\n\nType it in the game within 10 minutes. The new \
-         password counts after 7 days.\n\nIf this wasn't you, do nothing. Never give this code \
-         to anybody, whoever asks for it.\n",
+        "Somebody, probably you, {wants}.\n\nThe code is: {} {}\n\nType it in the game within 10 \
+         minutes. It counts at once.\n\nIf this wasn't you, do nothing: without the code nothing \
+         happens. Never give it to anybody, whoever asks for it.\n",
         &digits[..4],
         &digits[4..]
     )
@@ -236,11 +277,14 @@ fn work(jobs: &Receiver<Job>, done: &Sender<Did>, mut post: Post) {
                 mark: m,
                 address,
                 digits,
+                what,
+                link,
+                last,
             } => {
                 if mark(&pilot, &address).is_ok_and(|x| x == m) {
-                    let text = letter(&name, &digits);
+                    let text = letter(&name, &digits, what);
                     let r = post(&address, "Your Subspace Eternal code", &text);
-                    Did::Sent(pilot, digits, r)
+                    Did::Sent((pilot, what), (digits, link, last), r)
                 } else {
                     Did::NotHis
                 }
@@ -329,19 +373,26 @@ pub struct Desk {
     tally: Tally,
     /// Homes that proved this pilot's password.
     right: HashSet<(Id, IpAddr)>,
-    codes: HashMap<Id, Code>,
+    /// By pilot, purpose, and the address that is linked with it (zeros: none).
+    codes: HashMap<(Id, What, Mark), Code>,
+    linking: HashMap<(Id, Mark), Linking>,
     jobs: Sender<Job>,
     done: Receiver<Did>,
     /// It has an account to send codes from.
     pub mails: bool,
+    /// What its owner calls it: games show this.
+    pub title: String,
     /// Everybody comes by way of a relay: homes can't be told apart.
     pub relay: bool,
     shown: Shown,
     mail_day: u64,
+    /// When the mail server failed last.
+    mail_fails: u64,
     naming: Vec<Naming>,
     links: links::Links,
     watch: watch::Watch,
     cluster: cluster::Cluster,
+    tickets: tickets::Tickets,
     /// Pilots with something new, and the visitor it came from.
     news: Vec<(Id, u64)>,
     /// Answers for visitors, once all were served.
@@ -360,54 +411,6 @@ pub struct Desk {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The folder as it was before directories were equals is kept beside it.
-fn from_before(dir: &Path, mark: Id, now: u64, log: &mut Vec<String>) -> Result<People, String> {
-    let book = dir.join("book.bin");
-    let at = dir.join("people.bin");
-    let old = std::fs::metadata(&book).is_ok_and(|m| m.len() > 0);
-    if at.exists() || !old {
-        let (p, wrong) = People::open(&at)?;
-        log.extend(wrong);
-        return Ok(p);
-    }
-    let fail = |e: std::io::Error| format!("The pilots from before can't be kept ({e}).");
-    let mut kept = dir.as_os_str().to_owned();
-    kept.push("-before");
-    copy_all(dir, Path::new(&kept)).map_err(fail)?;
-    // (Another name until all of it is there.)
-    let half = dir.join("people.half");
-    let _ = std::fs::remove_file(&half);
-    let (mut p, _) = People::open(&half)?;
-    let came = crate::old::take_over(&book, mark, &mut p, now);
-    let (came, cut) = came.ok_or("The pilots from before can't be read.")?;
-    if let Some(why) = p.broken.take() {
-        // (A full disk: all is as it was, and the next start tries again.)
-        return Err(why);
-    }
-    drop(p);
-    std::fs::rename(&half, &at).map_err(fail)?;
-    log.push(format!(
-        "{came} pilots were taken over from before ({cut} not whole); the old folder is kept"
-    ));
-    let (p, wrong) = People::open(&at)?;
-    log.extend(wrong);
-    Ok(p)
-}
-
-fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let to = to.join(e.file_name());
-        if e.path().is_dir() {
-            copy_all(&e.path(), &to)?;
-        } else {
-            std::fs::copy(e.path(), to)?;
-        }
-    }
-    Ok(())
 }
 
 /// Pilots from before have no work to show, and nobody else would take them.
@@ -459,7 +462,8 @@ impl Desk {
             }
             Err(e) => return Err(format!("{}: {e}", dir.display())),
         };
-        let mut people = from_before(dir, mark, now, &mut log)?;
+        let (mut people, wrong) = People::open(&dir.join("people.bin"))?;
+        log.extend(wrong);
         people.near.insert(key.id(), 3);
         people.home = Some(mark);
         let (results, wrong) = Results::open(&dir.join("results.bin"));
@@ -477,6 +481,7 @@ impl Desk {
             links,
             cluster: cluster::Cluster::open(dir, &people, now)?,
             watch: watch::Watch::open(dir),
+            tickets: tickets::Tickets::default(),
             dir: dir.to_owned(),
             key,
             mark,
@@ -493,15 +498,18 @@ impl Desk {
             tally: Tally::default(),
             right: HashSet::new(),
             codes: HashMap::new(),
+            linking: HashMap::new(),
             jobs,
             done,
             mails: false,
+            title: String::new(),
             relay: false,
             shown: Shown {
                 ready: Some((0, old)).filter(|r| r.1 > 0),
                 ..Shown::default()
             },
             mail_day: 0,
+            mail_fails: 0,
             naming: Vec::new(),
             news: Vec::new(),
             late: Vec::new(),
@@ -541,7 +549,7 @@ impl Desk {
     fn private(&mut self, id: &Id) -> Result<&mut Private, String> {
         if !self.private.contains_key(id) {
             // (Only the lately used ones stay in memory.)
-            if self.private.len() > 2000 {
+            if self.private.len() > 20_000 {
                 self.private.clear();
             }
             let p = match veil::read(&self.file(id), Lock::default()) {
@@ -613,6 +621,10 @@ impl Desk {
             heard: now,
             count: (now, 0),
             asked: None,
+            proved: None,
+            session: None,
+            me: None,
+            looked: 0,
         }
     }
 
@@ -657,7 +669,6 @@ impl Desk {
             }
             return;
         }
-        self.people.doubt = self.links.clock_trouble().is_some();
         while let Ok(d) = self.done.try_recv() {
             self.did(d, now);
         }
@@ -737,6 +748,7 @@ impl Desk {
             let books = Books {
                 people: &self.people,
                 key: self.key.id(),
+                seat: None,
             };
             self.board.see_to_squads(&books);
         }
@@ -783,18 +795,35 @@ impl Desk {
 
     fn did(&mut self, d: Did, now: u64) {
         match d {
-            Did::Sent(pilot, digits, Ok(())) => {
+            Did::Sent((id, what), (digits, link, last), Ok(())) => {
+                let of = (id, what, link.as_ref().map_or([0; 32], |l| l.mark));
                 self.shown.mail_trouble = None;
                 self.shown.mails += 1;
                 self.log.push("a recovery code was sent by email".into());
+                // (The same one again: the tries go on counting.)
+                let old = self.codes.get(&of).filter(|c| c.digits == digits);
                 let c = Code {
+                    tries: old.map_or(0, |c| c.tries),
                     digits,
                     made: now,
-                    tries: 0,
                 };
-                self.codes.insert(pilot, c);
+                // (He did something meanwhile, perhaps with this very code: it is over.)
+                let now_last = self.people.story(&id).map(|s| s.face().last);
+                if now_last != Some(last) {
+                    return;
+                }
+                self.codes.retain(|_, c| now < c.made + CODE_LASTS);
+                self.codes.insert(of, c);
+                let codes = &self.codes;
+                (self.linking).retain(|k, _| codes.contains_key(&(k.0, What::New, k.1)));
+                if let (Some(l), What::New) = (link, what) {
+                    self.linking.insert((id, l.mark), *l);
+                }
             }
             Did::Sent(_, _, Err(e)) => {
+                if e != crate::mail::REFUSED {
+                    self.mail_fails = now;
+                }
                 self.log.push("ERROR a recovery code wasn't sent".into());
                 self.shown.mail_trouble = Some(e);
             }
@@ -816,6 +845,9 @@ impl Desk {
     }
 
     fn serve(&mut self, v: &mut Visitor, now: u64) -> bool {
+        if self.ends_lines(v, now) {
+            return false;
+        }
         for _ in 0..32 {
             if v.link.queued() > STUCK {
                 v.link.close("");
@@ -896,6 +928,12 @@ impl Desk {
                 let fine = self.swapped(v, done);
                 self.about_names(v, now);
                 return fine;
+            }
+            Say::Join(_) if self.tickets.given() => {
+                // (He would get a copy of everybody, and a say in names.)
+                v.link
+                    .close("This is a PFRS: it can't be linked with directories.");
+                return false;
             }
             Say::Join(c) => return self.joined_by(v, *c, now),
             _ => {}
@@ -1014,16 +1052,28 @@ impl Desk {
                 return false;
             }
         }
+        if let (Some(Up::Me { key, .. }), true) = (&up, self.tickets.given()) {
+            let who = self.people.whose(&key.device).map(|w| w.0);
+            if self.logged_in(v, now).ok() != who {
+                v.link.close(sessions::LOGGED_OUT);
+                return false;
+            }
+        }
         if let Some(fine) = up.as_ref().and_then(|u| self.about_results(v, u, now)) {
             return fine;
         }
         let books = Books {
             people: &self.people,
             key: self.key.id(),
+            seat: v.session.map(|s| s.1),
         };
+        let begins = matches!(up, Some(Up::Me { .. }));
         let done = up.ok_or_else(|| JUNK.to_owned());
         let done = done.and_then(|up| self.board.hear(v.number, up, &connection, &books, now));
         v.line |= done.is_ok();
+        if begins && done.is_ok() {
+            v.me = v.session;
+        }
         for (id, k) in std::mem::take(&mut self.board.boxes) {
             match self.people.beside(&id, vec![k], Vec::new(), now) {
                 Ok(true) => self.news.push((id, 0)),
@@ -1048,15 +1098,22 @@ impl Desk {
     fn answer(&mut self, v: &mut Visitor, say: Say, now: u64) -> Result<Option<Tell>, String> {
         let c = v.link.connection().unwrap_or_default();
         Ok(Some(match say {
-            Say::Which => Tell::Here {
-                key: self.key.id(),
-                proof: prove_directory(&self.key, &c),
-                mark: self.mark,
-                marks: self.lodges.keys().copied().collect(),
-                mail: self.mails,
-                pilots: self.people.len() as u32,
-                known: self.links.known(self.is_home(v.at)),
-            },
+            Say::Which => {
+                let (tickets, tickets_sig) = self.tickets_key();
+                Tell::Here {
+                    now,
+                    tickets,
+                    tickets_sig,
+                    name: self.title.clone(),
+                    key: self.key.id(),
+                    proof: prove_directory(&self.key, &c),
+                    mark: self.mark,
+                    marks: self.lodges.keys().copied().collect(),
+                    mail: self.mails,
+                    pilots: self.people.len() as u32,
+                    known: self.links.known(self.is_home(v.at)),
+                }
+            }
             Say::Story(id, from) => {
                 // (Also one without the work: he is to see to that.)
                 // What his password is proven with nobody gets who can't prove
@@ -1137,7 +1194,7 @@ impl Desk {
             }
             Say::Login { id, request } => self.login(v, id, &request, now)?,
             Say::LoginEnd(last) => {
-                let (id, asked) = v.asked.take().ok_or(JUNK)?;
+                let (id, master, asked) = v.asked.take().ok_or(JUNK)?;
                 if !asked.is_right(&last) {
                     return Err("Name and password don't fit.".into());
                 }
@@ -1146,7 +1203,8 @@ impl Desk {
                     self.right.clear();
                 }
                 self.right.insert((id, v.from));
-                Tell::In(self.sealed(&id, now)?.ok_or(JUNK)?)
+                v.proved = Some((id, master));
+                Tell::In(self.sealed(&id)?.ok_or(JUNK)?)
             }
             Say::Do {
                 id,
@@ -1155,6 +1213,11 @@ impl Desk {
                 work,
                 label,
             } => {
+                let reset = |s: &Step| matches!(s.signed.deed, Deed::Reset { .. });
+                let code = !steps.is_empty() && steps.iter().all(reset);
+                if self.tickets.given() && !code && !self.may_change(v, &id, now) {
+                    return Err(sessions::LOGGED_OUT.into());
+                }
                 let names = |s: &Step| match &s.signed.deed {
                     Deed::Rename { name, .. } => Some(name.clone()),
                     _ => None,
@@ -1184,67 +1247,102 @@ impl Desk {
                     });
                     return Ok(None);
                 }
+                let vouch = |s: &Step| matches!(s.signed.deed, Deed::Vouch(_));
+                if self.tickets.given() && steps.iter().any(vouch) {
+                    return Err(crate::story::NEEDS_CODE.into());
+                }
+                let new =
+                    |s: &Step| matches!(s.signed.deed, Deed::Renew { .. } | Deed::Reset { .. });
+                let new = steps.iter().any(new);
                 self.act(&id, steps, sealed, work, &label, now)?;
+                if new {
+                    self.codes.remove(&(id, What::Change, [0; 32]));
+                    // (Everybody else is out.)
+                    let mine = v.session.filter(|s| s.0 == id).map(|s| s.1);
+                    self.private(&id)?.sessions.only(mine);
+                    self.save(&id)?;
+                }
+                if code {
+                    v.proved = self.people.view(&id).map(|f| (id, f.master));
+                }
                 Tell::Done
             }
             Say::Email {
                 device,
                 proof,
+                sig,
                 mark,
+                email,
+                old,
+                step,
             } => {
-                let id = self.his_own(&device, &proof, &c, now)?;
-                let me = self.key.id();
-                let named = self.people.view(&id, now);
-                let named = named.is_some_and(|f| f.vouch.contains(&me));
-                if mark.is_some() && !self.mails {
-                    return Err(NO_MAILS.into());
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
+                let him = self.people.view(&id).ok_or(JUNK)?;
+                if !signed_words(&him.master, &email_words(&c, &id, &mark), &sig) {
+                    return Err("That password isn't right.".into());
                 }
-                if mark.is_some() && !named {
-                    return Err("That pilot didn't name this directory for recovery.".into());
-                }
-                if (self.tally).over(format!("deed|{}", hex(&id)), DAY, DEEDS, now) {
-                    return Err(SLOWLY.into());
-                }
-                self.private(&id)?.mark = mark;
-                self.save(&id)?;
-                Tell::Done
+                // (Where no computer is known, both addresses always have a say.)
+                let first = !self.tickets.given() && him.devices.first() == Some(&device);
+                let step = step.map(|s| *s);
+                self.link(v.from, &him, first, (mark, step), (&email, &old), now)?
+            }
+            Say::Linked {
+                device,
+                proof,
+                code,
+                old,
+            } => {
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
+                self.linked(v.from, &id, (&code, &old), now)?
             }
             Say::Mail { id, email } => self.mail(v.from, &id, &email, now)?,
             Say::Code { code, step } => {
-                let wrong = "That code isn't right, or it is too old.";
                 let id = step.signed.pilot;
                 let mine = self.people.story(&id).ok_or(JUNK)?;
-                let mark = mine.mark;
-                let f = mine.face();
-                if !matches!(step.signed.deed, Deed::Ask { by: By::Email, .. })
+                let (mark, f) = (mine.mark, mine.face());
+                if !matches!(step.signed.deed, Deed::Reset { .. } | Deed::Renew { .. })
                     || !f.vouch.contains(&self.key.id())
                     || step.signed.after != f.last
                 {
                     return Err("Something changed meanwhile. Try again.".into());
                 }
-                let over = self.home_over("code", v.from, CODE_LASTS, CODE_TRIES, now);
-                if over {
-                    return Err(SLOWLY.into());
+                // (Who proved the password may take computers off: none of them counts for
+                // anything here.)
+                if matches!(step.signed.deed, Deed::Renew { .. })
+                    && self.tickets.given()
+                    && self.may_change(v, &id, now)
+                {
+                    return Ok(Some(Tell::Vouched(step.vouch(&mark, &self.key))));
                 }
-                let c = self.codes.get_mut(&id).ok_or(wrong)?;
-                c.tries += 1;
-                let typed: String = code.chars().filter(char::is_ascii_digit).collect();
-                if c.tries > CODE_TRIES_ALL || now >= c.made + CODE_LASTS {
-                    self.codes.remove(&id);
-                    return Err(wrong.into());
-                }
-                if c.digits != typed {
-                    return Err(wrong.into());
-                }
-                self.codes.remove(&id);
+                // (It is used up once the step is here: an answer may get lost.)
+                self.code_fits(v.from, (id, What::Change, [0; 32]), &code, now)?;
                 self.tally.forget(&format!("code|{}", v.from));
                 Tell::Vouched(step.vouch(&mark, &self.key))
             }
+            Say::Open => self.open_session(v, now)?,
+            Say::Session { pilot, token } => self.has_session(v, pilot, &token, now)?,
+            Say::Keep(next) => self.keep_login(v, next, now)?,
+            Say::Resume {
+                pilot,
+                number,
+                secret,
+                next,
+            } => self.resume(v, (pilot, number), (secret, next), now)?,
+            Say::Forget(number) => self.forget_login(v, &number, now)?,
+            Say::LogOut { everywhere } => self.log_out(v, everywhere, now)?,
             // (Seen to before.)
             Say::Line(_) | Say::Swap(_) | Say::Join(_) => return Err(JUNK.into()),
+            Say::Ticket {
+                device,
+                proof,
+                zone,
+            } => {
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
+                self.ticket(id, device, zone, now)?
+            }
             Say::Computers { device, proof } => {
-                let id = self.his_own(&device, &proof, &c, now)?;
-                let f = self.people.view(&id, now).ok_or(JUNK)?;
+                let id = self.his_own(v, (&device, &proof), &c, now)?;
+                let f = self.people.view(&id).ok_or(JUNK)?;
                 let mine = self.private(&id)?;
                 let mut old = false;
                 if let Some(c) = mine.computers.iter_mut().find(|c| c.key == device) {
@@ -1271,10 +1369,22 @@ impl Desk {
     }
 
     /// Whose computer this is, proven.
-    fn his_own(&self, device: &Id, proof: &Proof, c: &[u8; 32], now: u64) -> Result<Id, String> {
-        let his = self.people.whose(device, now).filter(|w| w.1);
+    fn his_own(
+        &mut self,
+        v: &Visitor,
+        (device, proof): (&Id, &Proof),
+        c: &[u8; 32],
+        now: u64,
+    ) -> Result<Id, String> {
+        // (The hand alone isn't enough: whoever once got hold of it must be logged in.)
+        let who = match self.tickets.given() {
+            true => Some(self.logged_in(v, now)?),
+            false => None,
+        };
+        let his = self.people.whose(device).filter(|w| w.1);
         let his = his.filter(|_| proven_computer(device, c, proof));
         his.map(|w| w.0)
+            .filter(|id| who.is_none_or(|w| w == *id))
             .ok_or_else(|| "This computer isn't on that pilot's list.".into())
     }
 
@@ -1304,18 +1414,15 @@ impl Desk {
     }
 
     /// What this pilot's password is proven with now.
-    fn sealed(&mut self, id: &Id, now: u64) -> Result<Option<Sealed>, String> {
-        let Some(f) = self.people.view(id, now) else {
+    fn sealed(&mut self, id: &Id) -> Result<Option<Sealed>, String> {
+        let Some(f) = self.people.view(id) else {
             return Ok(None);
         };
         let of = |s: &&Sealed| s.master == f.master;
         if let Some(s) = self.people.sealed(id).iter().find(of) {
             return Ok(Some(s.clone()));
         }
-        // (From before there were pilot codes: only here.)
-        let old = &self.private(id)?.secrets;
-        let s = old.iter().find(|s| s.0 == f.master);
-        Ok(s.map(|s| Sealed::bare(f.master, s.1.clone())))
+        Ok(None)
     }
 
     fn login(&mut self, v: &mut Visitor, id: Id, b: &[u8], now: u64) -> Result<Tell, String> {
@@ -1334,14 +1441,13 @@ impl Desk {
         {
             return Err(SLOWLY.into());
         }
-        let kept = self.sealed(&id, now)?.ok_or(
+        let kept = self.sealed(&id)?.ok_or(
             "This directory knows this pilot only from somebody's copy, and a copy doesn't have what \
-             his password is proven with. Your 12 words work, or start the game once on a computer \
-             that knows him.",
+             his password is proven with. Start the game once on a computer that knows him.",
         )?;
         let l = &self.lodges.get(&mark).ok_or(ELSEWHERE)?.lodge;
         let (asked, answer) = l.ask(&root, Some(&kept.secret.upload), b).ok_or(JUNK)?;
-        v.asked = Some((id, asked));
+        v.asked = Some((id, kept.master, asked));
         Ok(Tell::Login(answer))
     }
 
@@ -1419,8 +1525,11 @@ impl Desk {
         }
         self.labels(&id, &n.steps, &n.label, now);
         self.news.push((id, 0));
-        self.log
-            .push(format!("new pilot \"{}\"", plain(&n.name, 40)));
+        // (Whoever runs a pilot database has no business with who is in it.)
+        self.log.push(match self.tickets.given() {
+            true => "a new pilot".into(),
+            false => format!("new pilot \"{}\"", plain(&n.name, 40)),
+        });
         Ok(Tell::Done)
     }
 
@@ -1439,7 +1548,7 @@ impl Desk {
                 continue;
             }
             let n = self.naming.remove(i);
-            let to = n.visitor;
+            let (to, id) = (n.visitor, n.steps.first().map(|s| s.signed.pilot));
             let t = match (n.refused, n.asks_leader) {
                 (Some(why), _) => Tell::No(why.into()),
                 (_, true) => {
@@ -1450,6 +1559,11 @@ impl Desk {
                 }
                 _ => self.is_named(n, now).unwrap_or_else(Tell::No),
             };
+            // (Renaming changes nothing about who is logged in.)
+            let master = id.and_then(|id| self.people.view(&id)).map(|f| f.master);
+            if let (Tell::Done, Some(v)) = (&t, self.visitors.iter_mut().find(|v| v.number == to)) {
+                v.proved = id.zip(master);
+            }
             self.tell(to, &t);
         }
     }
@@ -1466,23 +1580,14 @@ impl Desk {
         let devices: Vec<Id> = (steps.iter())
             .filter_map(|s| match &s.signed.deed {
                 Deed::Register { .. } => Some(*id),
-                Deed::Device(d) | Deed::Ask { device: d, .. } | Deed::ByWords { device: d, .. } => {
-                    Some(*d)
-                }
+                Deed::Device(d) | Deed::Reset { device: d, .. } => Some(*d),
                 _ => None,
             })
             .collect();
-        let Some(f) = self.people.view(id, now) else {
+        let Some(f) = self.people.view(id) else {
             return;
         };
-        let mut masters = vec![f.master];
-        let mut his = f.devices.clone();
-        for o in &f.open {
-            if let Deed::Ask { master, device, .. } = o.deed {
-                masters.push(master);
-                his.push(device);
-            }
-        }
+        let his = f.devices.clone();
         let Ok(p) = self.private(id) else { return };
         let was = p.clone();
         for d in devices {
@@ -1495,8 +1600,7 @@ impl Desk {
                 }),
             }
         }
-        // What no password or computer of his needs any more goes.
-        p.secrets.retain(|s| masters.contains(&s.0));
+        // What no computer of his needs any more goes.
         p.computers.retain(|c| his.contains(&c.key));
         if f.vouch.is_empty() {
             p.mark = None;
@@ -1522,8 +1626,6 @@ impl Desk {
             .story(id)
             .ok_or("There is no such pilot.")?
             .clone();
-        let asks = |s: &Step| matches!(s.signed.deed, Deed::Ask { .. });
-        s.frozen = self.people.doubt;
         for x in &steps {
             // (Whoever is made here is asked for.)
             if matches!(x.signed.deed, Deed::Register { .. }) {
@@ -1538,21 +1640,13 @@ impl Desk {
             s.add(x, now)?;
         }
         // A new password without what proves it would lock him out.
-        let needs = steps.iter().any(|s| {
-            matches!(
-                s.signed.deed,
-                Deed::Renew { .. } | Deed::Ask { .. } | Deed::ByWords { .. }
-            )
-        });
+        let needs = |s: &Step| matches!(s.signed.deed, Deed::Renew { .. } | Deed::Reset { .. });
+        let needs = steps.iter().any(needs);
         if needs && sealed.is_none() || sealed.as_ref().is_some_and(|s| !s.is_real(id)) {
             return Err(JUNK.into());
         }
         // (Looked at first: only what is really his counts for the limit.)
-        let (most, what) = match steps.iter().any(asks) {
-            true => (ASKS, "ask"),
-            false => (DEEDS, "deed"),
-        };
-        if (self.tally).over(format!("{what}|{}", hex(id)), DAY, most, now) {
+        if (self.tally).over(format!("deed|{}", hex(id)), DAY, DEEDS, now) {
             return Err("Too many changes to this pilot today. Try again tomorrow.".into());
         }
         let p = Parcel {
@@ -1565,9 +1659,6 @@ impl Desk {
             })
         };
         let c = self.people.bring(&p, Word::None, now)?;
-        if c.took.waits.is_some() {
-            return Err(TOO_EARLY.into());
-        }
         if let Some(why) = c.took.why {
             return Err(why);
         }
@@ -1578,9 +1669,10 @@ impl Desk {
         Ok(())
     }
 
-    fn mail(&mut self, from: IpAddr, id: &Id, email: &str, now: u64) -> Result<Tell, String> {
+    /// Somebody at this home wants an email sent; the same answer whoever he is.
+    fn may_mail(&mut self, from: IpAddr, now: u64) -> Result<(), String> {
         if !self.mails {
-            return Err("This directory sends no recovery emails.".into());
+            return Err(NO_MAILS.into());
         }
         if now / DAY != self.mail_day {
             (self.mail_day, self.shown.mails) = (now / DAY, 0);
@@ -1588,9 +1680,65 @@ impl Desk {
         if self.home_over("mail", from, DAY, MAILS_ASKED, now) || self.shown.mails >= MAILS {
             return Err("Too many emails were asked for today. Try again tomorrow.".into());
         }
-        let address = clean_address(email).ok_or("That isn't an email address.")?;
+        if now < self.mail_fails + MAIL_TROUBLE {
+            return Err(
+                "The PFRS can't send emails at the moment: its owner has to see to that. \
+                 Try again in a few minutes."
+                    .into(),
+            );
+        }
+        if self.tally.over("looks".into(), DAY, 10 * MAILS, now) {
+            return Err("Too many emails were asked for today. Try again tomorrow.".into());
+        }
+        Ok(())
+    }
+
+    /// A code to this address, if it is the one under `mark`. Whether one more goes
+    /// there today.
+    fn send_code(
+        &mut self,
+        (pilot, what): (Id, What),
+        name: &str,
+        (mark, address): ([u8; 32], String),
+        link: Option<Box<Linking>>,
+        now: u64,
+    ) -> Result<bool, String> {
+        let to = format!("to|{}|{what:?}|{address}", hex(&pilot));
+        if self.tally.over(to, DAY, MAILS_TO_ONE, now) {
+            return Ok(false);
+        }
+        let r = random()?;
+        let n = u64::from_le_bytes(r[..8].try_into().expect("8 bytes")) % 100_000_000;
+        // (While one is good the same goes out again: whoever asks for another can't
+        // spoil the one he is typing.)
+        let of = link.as_ref().map_or([0; 32], |l| l.mark);
+        let good = |c: &&Code| now < c.made + CODE_LASTS;
+        let old = self.codes.get(&(pilot, what, of)).filter(good);
+        let digits = old.map_or(format!("{n:08}"), |c| c.digits.clone());
+        let _ = self.jobs.send(Job::Check {
+            pilot,
+            name: name.to_owned(),
+            mark,
+            address,
+            digits,
+            what,
+            link,
+            last: self.people.story(&pilot).ok_or(JUNK)?.face().last,
+        });
+        Ok(true)
+    }
+
+    fn mail(&mut self, from: IpAddr, id: &Id, email: &str, now: u64) -> Result<Tell, String> {
+        let address = clean_address(email).ok_or(NO_ADDRESS)?;
+        // (Said whether the address fits or not.)
+        if self.home_over(&format!("mail|{}", hex(id)), from, DAY, MAILS_HE_ASKED, now) {
+            return Err(
+                "Too many codes were asked for this pilot today. Try again tomorrow.".into(),
+            );
+        }
+        self.may_mail(from, now)?;
         let me = self.key.id();
-        let f = self.people.view(id, now);
+        let f = self.people.view(id);
         // The answer is the same, whether there is one or not.
         let Some(f) = f.filter(|f| f.vouch.contains(&me)) else {
             return Ok(Tell::Sent);
@@ -1598,25 +1746,126 @@ impl Desk {
         let Some(mark) = self.private(id)?.mark else {
             return Ok(Tell::Sent);
         };
-        if (self.tally).over(format!("to|{}|{address}", hex(id)), DAY, MAILS_TO_ONE, now) {
-            return Ok(Tell::Sent);
-        }
-        if self.tally.over("looks".into(), DAY, 10 * MAILS, now) {
-            return Err("Too many emails were asked for today. Try again tomorrow.".into());
-        }
-        let r = random()?;
-        let n = u64::from_le_bytes(r[..8].try_into().expect("8 bytes")) % 100_000_000;
-        let _ = self.jobs.send(Job::Check {
-            pilot: *id,
-            name: f.name,
-            mark,
-            address,
-            digits: format!("{n:08}"),
-        });
+        self.send_code((*id, What::Change), &f.name, (mark, address), None, now)?;
         Ok(Tell::Sent)
+    }
+
+    /// His codes are to go to another address. It counts once the codes came back
+    /// ([`Desk::linked`]), so a typing mistake shows at once.
+    fn link(
+        &mut self,
+        from: IpAddr,
+        him: &Face,
+        first: bool,
+        (mark, step): ([u8; 32], Option<Step>),
+        (email, old): (&str, &str),
+        now: u64,
+    ) -> Result<Tell, String> {
+        let address = clean_address(email).ok_or(NO_ADDRESS)?;
+        let was = self.private(&him.id)?.mark;
+        let me = self.key.id();
+        let good = match &step {
+            Some(s) => s.signed.deed == Deed::Vouch(vec![me]) && s.signed.after == him.last,
+            None => him.vouch.contains(&me),
+        };
+        if !him.vouch.is_empty() && !him.vouch.contains(&me) {
+            return Err("This pilot's email address is linked at another PFRS.".into());
+        }
+        if !good {
+            return Err("Something changed meanwhile. Try again.".into());
+        }
+        // (Who only learned the password can't take his codes from him.)
+        let was = was.filter(|w| *w != mark && !first);
+        let old = match was {
+            Some(w) => Some((w, clean_address(old).ok_or(OLD_ADDRESS)?)),
+            None => None,
+        };
+        self.may_mail(from, now)?;
+        let new = (mark, address);
+        let too_many = "Too many emails to that address today. Try again tomorrow.";
+        let link = Box::new(Linking {
+            mark,
+            step,
+            old: old.is_some(),
+        });
+        // (In its place once that email is out: until then a request before it, with
+        // its codes, stands.)
+        if !self.send_code((him.id, What::New), &him.name, new, Some(link.clone()), now)? {
+            return Err(too_many.into());
+        }
+        if let Some(o) = old {
+            self.send_code((him.id, What::Old), &him.name, o, Some(link), now)?;
+        }
+        Ok(Tell::Sent)
+    }
+
+    fn linked(
+        &mut self,
+        from: IpAddr,
+        id: &Id,
+        (code, old): (&str, &str),
+        now: u64,
+    ) -> Result<Tell, String> {
+        // (Several may be under way, one perhaps a thief's: the code says which.)
+        let typed: String = code.chars().filter(char::is_ascii_digit).collect();
+        let marks: Vec<Mark> = (self.linking.keys())
+            .filter(|k| k.0 == *id)
+            .map(|k| k.1)
+            .collect();
+        let is = |m: &&Mark| {
+            let c = self.codes.get(&(*id, What::New, **m));
+            c.is_some_and(|c| c.digits == typed)
+        };
+        let Some(mark) = marks.iter().find(is).or(marks.first()).copied() else {
+            return Err(WRONG_CODE.into());
+        };
+        let l = self.linking.get(&(*id, mark)).ok_or(WRONG_CODE)?;
+        let (step, both) = (l.step.clone(), l.old);
+        self.code_fits(from, (*id, What::New, mark), code, now)?;
+        if both {
+            self.code_fits(from, (*id, What::Old, mark), old, now)?;
+        }
+        if let Some(s) = step {
+            self.act(id, vec![s], None, 0, "", now)?;
+        }
+        self.private(id)?.mark = Some(mark);
+        self.save(id)?;
+        self.linking.retain(|k, _| k.0 != *id);
+        self.codes.retain(|k, _| k.0 != *id);
+        self.tally.forget(&format!("code|{from}"));
+        Ok(Tell::Done)
+    }
+
+    /// The code that was sent for this. (Whoever had it right forgets the tries once
+    /// all went well.)
+    fn code_fits(
+        &mut self,
+        from: IpAddr,
+        of: (Id, What, Mark),
+        typed: &str,
+        now: u64,
+    ) -> Result<(), String> {
+        if self.home_over("code", from, CODE_LASTS, CODE_TRIES, now) {
+            return Err(SLOWLY.into());
+        }
+        let c = self.codes.get_mut(&of).ok_or(WRONG_CODE)?;
+        c.tries += 1;
+        let typed: String = typed.chars().filter(char::is_ascii_digit).collect();
+        if c.tries > CODE_TRIES_ALL || now >= c.made + CODE_LASTS {
+            self.codes.remove(&of);
+            return Err(WRONG_CODE.into());
+        }
+        if c.digits != typed {
+            return Err(WRONG_CODE.into());
+        }
+        Ok(())
     }
 }
 
+const WRONG_CODE: &str = "That code isn't right, or it is too old.";
+const NO_ADDRESS: &str = "That isn't an email address.";
+const OLD_ADDRESS: &str = "Type the address you had before, too: a code goes there. (Not on the \
+                           computer you have longest: that one may change it alone.)";
 const ELSEWHERE: &str =
     "This directory doesn't know that pilot's group yet. Try again in a minute.";
 

@@ -21,7 +21,9 @@ use zones::lan::orders;
 use zones::rights::{Rule, Who};
 
 mod far;
+mod looking;
 pub use far::Place;
+use looking::Seen;
 use zones::away::{Away, System};
 
 /// Lines of the zone's log kept to look at.
@@ -74,6 +76,8 @@ pub enum Hit {
     RemoveDirectory(usize),
     /// May players without an account come in?
     Guests(bool),
+    /// The pilot database that is there now is the right one.
+    NewDatabase,
     /// Arena and player: an owner or no longer.
     Owner(u16, u16, bool),
     /// Arena and player: put him out; the same for one who left lately.
@@ -262,6 +266,8 @@ pub struct App {
     pub typing: Option<(Field, look::widgets::TextField)>,
     pub ask: Option<Ask>,
     pub log: VecDeque<String>,
+    /// The directories, as long as the zone doesn't run.
+    lookout: looking::Lookout,
     /// A line under the page, and since when.
     note: Option<(String, Instant)>,
     pub done: bool,
@@ -293,6 +299,7 @@ impl App {
             typing: None,
             ask: None,
             log: VecDeque::new(),
+            lookout: looking::Lookout::default(),
             note: None,
             done: false,
         };
@@ -409,6 +416,12 @@ impl App {
         }
         self.watch();
         self.watch_there();
+        if self.page == Page::Zone && self.may_start() {
+            let all = self.listing().0;
+            self.lookout.tick(&all);
+        } else {
+            self.lookout = looking::Lookout::default();
+        }
         if let Some(p) = i.dropped {
             self.load(&p);
         }
@@ -709,7 +722,7 @@ impl App {
         let checked = match &w {
             Wish::Add(d) => directory_address(d).map(Wish::Add),
             Wish::Address(a) => players_address(a).map(Wish::Address),
-            Wish::Remove(_) | Wish::Guests(_) => Ok(w),
+            Wish::Remove(_) | Wish::Guests(_) | Wish::NewDatabase => Ok(w),
         };
         let w = match checked {
             Ok(w) => w,
@@ -736,6 +749,8 @@ impl App {
                 Wish::Remove(d) => s.directories.retain(|x| *x != d),
                 Wish::Address(a) => s.address = a,
                 Wish::Guests(may) => s.guests = may,
+                // (Asked only of a zone that runs.)
+                Wish::NewDatabase => {}
             }
         }
         self.save();
@@ -993,6 +1008,7 @@ impl App {
                 }
             }
             Hit::Guests(may) => self.wish(Wish::Guests(may)),
+            Hit::NewDatabase => self.wish(Wish::NewDatabase),
             Hit::Owner(arena, player, is) => {
                 if let Some(r) = self.controls() {
                     let there = r.arenas.get(arena as usize).map(|a| &a.1.people);
@@ -1436,19 +1452,23 @@ impl App {
             out.push(match (&p.state[..], p.knows) {
                 ("in use", _) => line.and(text(count)),
                 (_, true) => line.and(text(count)),
-                ("This directory has no pilot database.", _) => {
+                ("This directory has no PFRS.", _) => {
                     line.and(grey("your first directory keeps none"))
                 }
                 _ => line.and(bad("not reached yet")),
             });
             if p.knows && p.state != "in use" {
                 out.push(Line::from(bad(format!("    {}", p.state))));
+                if p.other {
+                    let b = button("[Take the new one]", Hit::NewDatabase);
+                    out.push(Line::from(grey("    Only if you know why: ")).end(b));
+                }
             }
         }
         let (word, other) = if guests {
             ("may come in, with ^ before the name", false)
         } else {
-            ("can't come in", true)
+            ("can't come in, but while the PFRS is away", true)
         };
         out.push(
             Line::from(grey("  Players without an account: "))
@@ -1593,6 +1613,11 @@ impl App {
         }
     }
 
+    /// [Start hosting on this computer] is there.
+    fn may_start(&self) -> bool {
+        self.loaded.is_some() && !self.on() && !self.is_away()
+    }
+
     fn directory_lines(&self, out: &mut Vec<Line>) {
         let (all, address) = self.listing();
         let told = self.remote.as_ref().map(|r| &r.listing);
@@ -1609,7 +1634,28 @@ impl App {
             let state = told.and_then(|l| l.iter().find(|s| s.0 == *d));
             let (mut more, mut then) = (None, None);
             let piece = match state.map(|s| &s.1) {
-                None if !self.on() => grey("listed there once it runs"),
+                None if self.may_start() => match self.lookout.of(d) {
+                    Seen::Looking => grey("looking for it..."),
+                    Seen::Online => {
+                        more = Some(grey(
+                            "    Click [Start hosting on this computer] for your zone to be listed \
+                             there.",
+                        ));
+                        panel::bright("directory online")
+                    }
+                    Seen::Silent => {
+                        more = Some(grey(
+                            "    It doesn't run, or a router or firewall in front of it is in the way. \
+                             Looking again...",
+                        ));
+                        panel::bad("no answer")
+                    }
+                    Seen::No(why) => {
+                        more = Some(panel::bad(format!("    {why}")));
+                        panel::bad("can't be used")
+                    }
+                },
+                None if !self.on() => grey("your zone is listed there while it runs"),
                 None | Some(State::Connecting) => grey("connecting..."),
                 Some(State::Checking) => grey("checking your address..."),
                 Some(State::Listed) => panel::bright("LISTED"),
@@ -2088,7 +2134,11 @@ mod tests {
     }
 
     fn until(a: &mut App, f: impl Fn(&App) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        until_in(a, 20, f);
+    }
+
+    fn until_in(a: &mut App, seconds: u64, f: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(seconds);
         while !f(a) {
             a.update(Input::default());
             assert!(
@@ -2391,6 +2441,45 @@ mod tests {
             t.contains("LISTED") && t.contains("in the other list") && !t.contains("not listed")
         });
         until(&mut a, |_| !two.shown().zones.is_empty());
+    }
+
+    /// Before the zone runs: is the directory there at all, and what is to be done
+    /// (owner, 2027-01-01)?
+    #[test]
+    fn a_directory_is_looked_for_before_the_zone_runs() {
+        let (mut a, base) = app("app-directory-there");
+        a.load(&a.found[0].path.clone());
+        let set = directory::Settings {
+            port: 29063,
+            ..Default::default()
+        };
+        let d = directory::start(&base.join("dir"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", d.port());
+        write(&mut a, Field::Directory, &at);
+        assert!(all_text(&a).contains("looking for it..."));
+        until(&mut a, |a| all_text(a).contains("directory online"));
+        let t = all_text(&a);
+        assert!(
+            t.contains("Click [Start hosting on this computer] for your zone to be listed there."),
+            "{t}"
+        );
+        assert!(d.shown().zones.is_empty(), "only looked");
+        press(&mut a, Hit::RemoveDirectory(0));
+        // A PFRS has no list: said before the zone runs, too.
+        let mut set = directory::Settings::database();
+        set.port = 29064;
+        let db = directory::start(&base.join("db"), &set).unwrap();
+        write(
+            &mut a,
+            Field::Directory,
+            &format!("127.0.0.1:{}", db.port()),
+        );
+        until(&mut a, |a| all_text(a).contains("This is a PFRS"));
+        press(&mut a, Hit::RemoveDirectory(0));
+        // Nobody there.
+        write(&mut a, Field::Directory, "127.0.0.1:29065");
+        until(&mut a, |a| all_text(a).contains("no answer"));
+        assert!(!all_text(&a).contains("directory online"));
     }
 
     /// Into a directory while it runs, and out again; what was typed wrong
@@ -2716,7 +2805,7 @@ mod tests {
             _ => panic!(),
         };
         let who = ("Dave", "seven red tigers", "");
-        let mut dave = make(&base.join("home"), &mut talk(), who, "", None).unwrap();
+        let dave = make(&base.join("home"), &mut talk(), who, "", None).unwrap();
         // The zone hasn't fetched that yet: he brings it along.
         let port = a.port();
         let as_dave = |d: &accounts::pilot::Account| {
@@ -2727,15 +2816,6 @@ mod tests {
         // account.
         assert_eq!(knock(port, &guest, g("dave")).unwrap().0, "^dave");
         assert_eq!(knock(port, &guest, g("^^ Eve")).unwrap().0, "^Eve");
-        // A pilot is asked for: his computers warn him, and so does the zone.
-        dave.ask_here(&mut talk(), "eight blue whales").unwrap();
-        let said = knock(port, &dave.key, Who::Pass(dave.pass().encode()))
-            .unwrap()
-            .1;
-        assert!(
-            said.contains("WARNING") && said.contains("[Stop this]"),
-            "{said}"
-        );
         // He may change the bots, if he is chosen; whoever only has his name
         // may not, nor may anybody be chosen who isn't known.
         until(&mut a, |a| all_text(a).contains("1 known"));
@@ -2839,6 +2919,151 @@ mod tests {
         let log = a.log.iter().cloned().collect::<Vec<_>>().join("\n");
         assert!(!log.contains("127.0.0.1"), "{log}");
         drop(d);
+    }
+
+    /// A pilot database of its own, and a directory that points to it.
+    #[test]
+    fn a_zone_asks_for_tickets() {
+        use accounts::pilot::{make, Account, Found, Talk};
+        use net::link::Link;
+        use net::msg::Who;
+        accounts::lock::light_work();
+        let (mut a, base) = app("app-tickets");
+        a.load(&a.found[0].path.clone());
+        write(&mut a, Field::Port, "29230");
+        let set = directory::Settings {
+            port: 29240,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&base.join("db"), &set).unwrap();
+        let to_it = directory::Settings {
+            port: 29250,
+            pilots: directory::Pilots::At(format!("127.0.0.1:{}", db.port())),
+            ..Default::default()
+        };
+        let d = directory::start(&base.join("dir"), &to_it).unwrap();
+        write(&mut a, Field::Directory, &format!("127.0.0.1:{}", d.port()));
+        a.start();
+        until(&mut a, |a| a.connected() && all_text(a).contains("0 known"));
+        let talk = |port: u16| {
+            let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+            match Talk::begin(Box::new(net::quic::connect(to, None).unwrap())) {
+                Ok(Found::Here(t)) => t,
+                _ => panic!(),
+            }
+        };
+        let pw = "seven red tigers";
+        let mut dave = make(
+            &base.join("home"),
+            &mut talk(db.port()),
+            ("Dave", pw, ""),
+            "",
+            None,
+        )
+        .unwrap();
+        let port = a.port();
+        let zone = {
+            let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+            let l = net::quic::connect(to, None).unwrap();
+            let began = Instant::now();
+            loop {
+                if let Some(f) = l.server() {
+                    break f;
+                }
+                assert!(began.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let with = |d: &Account, ticket: Option<Vec<u8>>| {
+            let pass = accounts::pilot::Pass { ticket, ..d.pass() };
+            Who::Pass(pass.encode())
+        };
+        // (The line to the database has to stand.)
+        until(&mut a, |a| {
+            all_text(a).contains("in use") || all_text(a).contains("1 known")
+        });
+        let no = knock(port, &dave.key, with(&dave, None)).unwrap_err();
+        assert!(no.contains("got no ticket"), "{no}");
+        let t = dave.ticket(&mut talk(db.port()), &zone).unwrap();
+        let in_he_is = knock(port, &dave.key, with(&dave, Some(t.clone())));
+        assert_eq!(in_he_is.unwrap().0, "Dave");
+        let no = knock(port, &dave.key, with(&dave, Some(t))).unwrap_err();
+        assert!(no.contains("no longer good"), "{no}");
+        let guest = net::player::Key::at(&base.join("guest.key")).unwrap();
+        let eve = knock(port, &guest, Who::Guest("Eve".into()));
+        assert_eq!(eve.unwrap().0, "^Eve");
+        // To another arena: the same connection, and no ticket any more.
+        let t = dave.ticket(&mut talk(db.port()), &zone).unwrap();
+        let mut l = enter(port, &dave.key, with(&dave, Some(t)));
+        until(&mut a, |a| all_text(a).contains("1 known"));
+        let c = l.connection().unwrap();
+        let again = net::msg::ToServer::Hello {
+            protocol: net::msg::PROTOCOL,
+            version: "x".into(),
+            arena: 0,
+            who: with(&dave, None),
+            ship: 0,
+            host_secret: 0,
+            key: dave.key.id(),
+            proof: dave.key.prove(&c),
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        l.send(true, again.encode());
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(1) {
+            if let Some(net::link::LinkEvent::Closed(why)) = l.poll() {
+                panic!("{why}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        l.close("");
+        // The PFRS is away: nobody can say who he is. He may play all the same, with ^.
+        let mut ann = make(
+            &base.join("pc"),
+            &mut talk(db.port()),
+            ("Ann", pw, ""),
+            "",
+            None,
+        )
+        .unwrap();
+        ann.refresh(&mut talk(db.port())).unwrap();
+        drop(db);
+        until(&mut a, |a| {
+            all_text(a).contains("doesn't answer") || all_text(a).contains("shut down")
+        });
+        for p in [&dave, &ann] {
+            let no = knock(port, &p.key, with(p, None)).unwrap_err();
+            assert!(no.contains("can't be reached"), "{no}");
+        }
+        press(&mut a, Hit::Guests(false));
+        let eve = knock(port, &guest, Who::Guest("Dave".into()));
+        assert_eq!(eve.unwrap().0, "^Dave");
+        press(&mut a, Hit::Guests(true));
+        // Another one in its place isn't taken before the owner says so.
+        std::fs::remove_dir_all(base.join("db")).unwrap();
+        let db = directory::start(&base.join("db"), &set).unwrap();
+        // (It looks again after half a minute.)
+        until_in(&mut a, 70, |a| {
+            all_text(a).contains("another PFRS than before")
+        });
+        let who = ("Carl", pw, "");
+        let mut carl = make(&base.join("lap"), &mut talk(db.port()), who, "", None).unwrap();
+        let t = carl.ticket(&mut talk(db.port()), &zone).unwrap();
+        assert!(knock(port, &carl.key, with(&carl, Some(t))).is_err());
+        press(&mut a, Hit::NewDatabase);
+        until_in(&mut a, 70, |a| {
+            all_text(a).contains("in use")
+                || a.remote
+                    .as_ref()
+                    .is_some_and(|r| r.pilots.state == "in use")
+        });
+        let t = carl.ticket(&mut talk(db.port()), &zone).unwrap();
+        let in_he_is = knock(port, &carl.key, with(&carl, Some(t)));
+        assert_eq!(in_he_is.unwrap().0, "Carl");
+        // Nothing in the log opens a door, or says where somebody is.
+        let log = a.log.iter().cloned().collect::<Vec<_>>().join("\n");
+        assert!(!log.contains("eyJ") && !log.contains("127.0.0.1"), "{log}");
+        drop((db, d));
     }
 
     #[test]

@@ -2,15 +2,21 @@
 # Stops the server; it doesn't start by itself any more either.
 here=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 cd "$here" || exit 1
-name=subspace-eternal-@TAG@
-if [ -f "/etc/systemd/system/$name.service" ]; then
+program=subspace-eternal-server
+path=$(printf %s "$here" | sed 's/%/%%/g')
+# (Also what runs this folder under another name: another download was copied
+# over it.)
+for f in /etc/systemd/system/subspace-eternal-*.service; do
+    grep -qxF "ExecStart=\"$path/$program\"" "$f" 2>/dev/null || continue
+    name=$(basename "$f" .service)
     if [ "$(id -u)" != 0 ]; then
         exec sudo sh "$here/stop.sh"
     fi
     systemctl disable --now "$name" >/dev/null 2>&1
     rm -f "/etc/systemd/system/$name.service"
     systemctl daemon-reload
-fi
+done
+name=subspace-eternal-@TAG@
 if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -q "# $name\$"; then
     crontab -l | grep -v "# $name\$" | crontab -
 fi

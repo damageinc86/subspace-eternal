@@ -59,6 +59,7 @@ pub struct QuicLink {
     from: Option<SocketAddr>,
     queued: Arc<AtomicUsize>,
     end: Arc<End>,
+    life: Arc<()>,
 }
 
 /// The game is done with the connection.
@@ -122,6 +123,10 @@ impl Link for QuicLink {
         let _ = self.end.why.set(reason.to_owned());
         self.end.now.notify_one();
         self.closed = true;
+    }
+
+    fn life(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.life)
     }
 
     fn connection(&self) -> Option<[u8; 32]> {
@@ -275,6 +280,7 @@ fn link() -> (
         from: None,
         queued: Arc::default(),
         end: Arc::default(),
+        life: Arc::default(),
     };
     (l, out_rx, in_tx)
 }

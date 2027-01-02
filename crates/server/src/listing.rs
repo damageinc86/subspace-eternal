@@ -149,7 +149,7 @@ impl Listing {
             Wish::Remove(d) => all.retain(|x| x != d),
             Wish::Address(a) => address.clone_from(a),
             // (The door sees to those.)
-            Wish::Guests(_) => return Ok(()),
+            Wish::Guests(_) | Wish::NewDatabase => return Ok(()),
         }
         self.change(&all, &address)
     }

@@ -1,7 +1,8 @@
 //! Standing lines against a real database: letters, channels, `?find`.
-use super::tests::{enter, until, World};
+use super::tests::{until, World};
 use crate::board::zone_line;
 use crate::line::{Event, Line};
+use crate::pilot::enter;
 use crate::pilot::{make, unix, Account};
 use crate::say::{Say, Tell};
 use crate::talk::{Down, Fate, Letter, Session, Up};

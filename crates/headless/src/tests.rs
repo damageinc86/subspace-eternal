@@ -641,6 +641,130 @@ fn real_2_reach() {
     }
 }
 
+/// A pilot database on a server, and a directory there that points to it.
+#[test]
+fn a_database_is_made_and_runs() {
+    use accounts::pilot::{enter, make, Found, Talk};
+    accounts::lock::light_work();
+    let base = testzone::folder("headless-database");
+    let (one, two) = (base.join("one"), base.join("two"));
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    run::new_database(&one, " Our pilots ").unwrap();
+    assert!(run::new_database(&one, "Again").is_err(), "it stays");
+    assert_eq!(run::port(&one), directory::DATABASE_PORT);
+    let port = |root: &Path, p: u16| {
+        let dir = root.join("data/directory");
+        let mut s = directory::Settings::open(&dir);
+        s.port = p;
+        s.save(&dir).unwrap();
+    };
+    port(&one, 29451);
+    assert!(run::new_directory(&two, "Two", "db no address at all").is_err());
+    run::new_directory(&two, "Two", "db 127.0.0.1:29451").unwrap();
+    port(&two, 29452);
+    let says = |at: &Path, what: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !run::last(at).contains(what) {
+            assert!(Instant::now() < end, "{what}: {}", run::last(at));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let (m, d) = (Machine::start(&one), Machine::start(&two));
+    says(&one, "The PFRS \"Our pilots\" runs on port 29451.");
+    says(&one, "Recovery emails: off");
+    says(&two, "Its pilots are those of the PFRS at 127.0.0.1:29451.");
+    let talk = |port: u16| {
+        let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+        Talk::begin(Box::new(net::quic::connect(to, None).unwrap())).unwrap()
+    };
+    let there = |port: u16| match talk(port) {
+        Found::Here(t) => t,
+        Found::Elsewhere(_) => panic!(),
+    };
+    assert!(matches!(talk(29452), Found::Elsewhere(a) if a == "127.0.0.1:29451"));
+    let who = ("Davefirst", "seven red tigers", "");
+    let dave = make(&base.join("pc"), &mut there(29451), who, "", None).unwrap();
+    // An account for emails is typed into a file, and taken from there.
+    let mail = one.join("mail.txt");
+    std::fs::write(&mail, "address = me@gmail.com\npassword = abcd efgh\n").unwrap();
+    says(&one, "Recovery emails: on");
+    assert!(!mail.exists());
+    says(&one, "Pilots: 1, 0 of them online.");
+    let t = run::last(&one);
+    assert!(!t.contains("Davefirst") && !t.contains("gmail"), "{t}");
+    // Nobody may say there whose name it is.
+    let orders = one.join("data/directory/directories.txt");
+    std::fs::write(&orders, "release Davefirst\n127.0.0.1:29452\n").unwrap();
+    while orders.exists() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    m.pull_the_plug().unwrap();
+    let m = Machine::start(&one);
+    says(&one, "Pilots: 1");
+    says(&one, "Recovery emails: on");
+    let who = ("Davefirst", "seven red tigers");
+    let lap = enter(&base.join("laptop"), &mut there(29451), who, "").unwrap();
+    assert_eq!((lap.id, &lap.name[..]), (dave.id, "Davefirst"));
+    m.pull_the_plug().unwrap();
+    d.pull_the_plug().unwrap();
+}
+
+/// The folder of a directory, made at home, copied into the folder of a PFRS by
+/// mistake (owner, 2027-01-01): the PFRS stays what it is, and it is said.
+#[test]
+fn a_directory_copied_over_a_pfrs_changes_nothing() {
+    let base = testzone::folder("headless-wrong-folder");
+    let (vps, home) = (base.join("vps"), base.join("home"));
+    std::fs::create_dir_all(&vps).unwrap();
+    run::new_database(&vps, "Our pilots").unwrap();
+    let dir = vps.join("data/directory");
+    let mut s = directory::Settings::open(&dir);
+    s.port = 29461;
+    s.save(&dir).unwrap();
+    let says = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !last(&vps).contains(what) {
+            assert!(Instant::now() < end, "{what}: {}", last(&vps));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let pfrs = Machine::start(&vps);
+    says("The PFRS \"Our pilots\" runs on port 29461.");
+
+    let list = directory::Settings {
+        name: "My list".into(),
+        port: 29462,
+        ..Default::default()
+    };
+    drop(directory::start(&home, &list).unwrap());
+    list.save(&home).unwrap();
+    let program = base.join("program");
+    std::fs::write(&program, b"program").unwrap();
+    for mine in [false, true] {
+        let mut m = Made::new(Kind::Directory, "directory", "My list", None).unwrap();
+        m.replace = mine;
+        let servers = base.join("servers");
+        let made = away::make(&servers, System::Linux, &program, &m, &home, 29462).unwrap();
+        assert!(made.ends_with("subspace-eternal-directory"));
+        upload(&made, &vps);
+        // While the PFRS runs: the reason is said, not only that it can't.
+        let e = run::run(&vps, &AtomicBool::new(false)).unwrap_err();
+        assert!(e.contains("a folder of its own"), "{e}");
+        assert!(!e.contains("zone"), "{e}");
+    }
+    pfrs.pull_the_plug().unwrap();
+    let pfrs = Machine::start(&vps);
+    says("The PFRS \"Our pilots\" runs on port 29461.");
+    says("a folder of its own");
+    pfrs.pull_the_plug().unwrap();
+    // Said once: after that the folder is in order again.
+    let pfrs = Machine::start(&vps);
+    says("Recovery emails: off");
+    assert!(!last(&vps).contains("its own"), "{}", last(&vps));
+    pfrs.pull_the_plug().unwrap();
+}
+
 /// The download for a new directory: made where it runs, with nothing from home.
 #[test]
 fn a_directory_begins_on_the_server() {

@@ -125,6 +125,9 @@ Compiled into the game from crates.io, unchanged: `quinn`, `tokio`, `rcgen`,
 same licences. `Cargo.lock` lists the versions; each one's notice is in its
 source on crates.io.
 
+Tickets of the pilot database: `jsonwebtoken` (MIT), `serde`, `serde_json`, `base64` and `signature`
+(MIT or Apache-2.0), unchanged, from crates.io.
+
 ## Mesa (only in the download for Windows servers without a graphics card)
 
 `opengl32.dll` and `libgallium_wgl.dll` of Mesa 26.2.4 (https://mesa3d.org, MIT licence), as built by

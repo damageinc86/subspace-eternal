@@ -3093,6 +3093,7 @@ original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its o
 
 ### A directory for a Linux server, by itself (owner, 2026-12-28)
 
+Each server has a folder of its own: what is copied over the folder of another kind (a directory over a PFRS) isn't used, and that is said (2027-01-01).
 A download of one `.tar.gz` (CI artifact `subspace-eternal-linux-directory-server`): the server program, `start.sh`, `stop.sh`, `START HERE.txt`. No
 Directory Database Host is needed: `sh start.sh` asks once for a name and for another directory's address (or none), makes the directory with a key
 of its own there, and starts it (systemd, else cron). `status.txt` says how many zones, games and pilots there are, and how it is with the other
@@ -3173,6 +3174,47 @@ Full text: `docs/superpowers/specs/2026-12-28-directory-cluster-design.md`. In s
   a game that somebody was just kicked from a squad.
 - Test networks only: throw away, who leads, the waiting times, and playing dead ([Power cut], [Gone for good], [Catastrophe...]). These can be
   pressed at any directory of the line; the order goes to the one that leads (`cluster::Order`).
+
+### One pilot database, and tickets (owner, 2026-12-31; branch `oath-networking`)
+
+Design: `docs/superpowers/specs/2026-12-31-pilot-database-and-tickets-design.md`, approved by the owner. It takes the place of "Directories as equals" and "One network of
+directories", step by step. Being decentralized had become too complicated, and players lost their codes: some trust in one place is needed, but whoever runs it gets as little
+power as can be managed.
+
+- **Seven steps:** 1 the database as a program of its own, and tickets (**built**, this branch); 2 recovery by email at once, no codes, no 12 words, no 7 days; 3 the locked safety copy; 4 the directory
+  as a small program, the network of directories taken out; 5 chats that stay until 30 quiet days, `auto-backup`; 6 records without a limit, [Back up my statistics...]; 7 noticing banned players.
+- **Pilot Database** (`crates/pilothost`, port 7701; on a Linux server `--new-database`) is the same `Desk` as before in the `directory` crate with `zones = no`. No directory can link to it. Its window and its log
+  name nobody, and nothing in it changes a pilot.
+- **Tickets** (`accounts::ticket`): a JWT signed with Ed25519, for one pilot, computer and zone, 5 minutes, used once. `jsonwebtoken` runs on `ring`; what the header says chooses nothing.
+- **The door** (`server::gate`): the first database a zone meets is remembered; another one only if the owner clicks [Take the new one]. Times are the database's. Once in, the same connection goes to other
+  arenas without a ticket. (While the database is away: see below, "No key on a computer".)
+- **Several directories:** the zone says which database it means (its key), and the game asks all the player's directories at once, and the address where that database was last. One that is off, or has
+  pilots of its own, keeps nobody out. A zone that asks for tickets never stops asking because of a directory without them.
+- **Clocks:** the zone counts on from what the database said, not by its own clock, and asks again every minute.
+- **A lost password (step 2, built 2027-01-01):** an email address is linked with a code; a code from it sets a new password at once (`Deed::Reset`, signed by the new password, the computer and the
+  database). No pilot codes, no 12 words, no waiting anywhere. Who only has the password can neither change the address (a code goes to the old one, too, except on the computer first in the list) nor take a
+  computer off that is longer in the list than his. In the database nothing that is there gives way to another end of a story, and a zone takes a story only if the ticket says it is that one.
+- **The sender of the emails is part of the database** (the `lettre` library): the database's owner enters a mail account, Gmail for example. A mail server of our own at home would end up in everybody's spam.
+- **No safety by linking a second database** (owner, 2027-01-01: fine): a backup for a catastrophe is a project of its own (step 3).
+- **Nothing holds up an arena** (owner, 2027-01-01: "absolutely cannot have any slight hitches"): who comes in is looked at by a thread of its own (`door::receive`), bans and the door's file are written
+  beside the game, the records are shown and saved from a copy, and what a game sends goes on to the others within about 1 ms instead of at the next tick, as in the original's servers. Measured with
+  `cargo test --release -p server a_big_fight -- --ignored --nocapture` (`MANY=120`). Anything new in a room's tick: no disk, no signatures, nothing that grows with all pilots ever known.
+- **Called Pilot Flight Reporting System, PFRS** (owner, 2027-01-01; program `subspace-eternal-pfrs`). "Pilot database" in older parts of this document and in comments means it.
+- **No key on a computer** (owner, 2027-01-01: one that "can be copied to another computer ... seems like a recipe for disaster"; design: `docs/superpowers/specs/2027-01-01-login-and-names-design.md`). The
+  password opens the master key, from that comes the pilot's *hand*, which signs for him, in memory only (`accounts::pilot::seat`). Beside it the PFRS gives a token (`accounts::desk::sessions`): a hand
+  without one gets nothing there, and a story handed over by anybody changes nothing about a pilot who is known. So the PFRS's owner still can't sign for anybody.
+- **Stay logged in**, a box, off by default: a secret that is replaced with every use. Shown twice, it is over, with everybody who came in by it.
+- **Another password, or [Log out everywhere],** ends all other logins. Nobody is thrown out of a zone for it (owner).
+- **While the PFRS is away** nobody can be confirmed: they come in as `^Name`, also where the owner lets nobody in without an account (owner: "nobody with a real name can still go in" otherwise). Who is in
+  stays. The memory of 30 days is gone, and so is the list of computers.
+- **Names:** the first start asks for one; the plate at the top of the hangar, left of its middle, shows it and how it stands. Like a profile menu: everything about the pilot is behind it, and no login window opens by itself at the start, also not for who was logged out everywhere (owner, 2027-01-01). Its window is small and in the middle of the screen. Where a zone asks for the password the small login window comes up alone, and the right password leads straight into that zone (owner, 2027-01-01). LAN games have a name of their own, and keys and scores of their own as before.
+- **Players see no addresses but those they type** (owner, 2027-01-01: "all they should be inputting and know of, is the directory server IP address ... If they happen to have been given a zone's IP address
+  directly ..., then of course they can input that, and be shown that"). The PFRS is shown by the name its owner gave it (default "PFRS"), a directory by its name; an error about an address nobody typed doesn't say
+  that address. The pilot window looks for the PFRS by itself every 10 seconds and says on the page how it is: no pop-up, no button for it (owner).
+- **The games keep nothing any more from which a lost PFRS could be made again:** its backup (step 3) matters more than before.
+- **Directories with pilots of their own** give no tickets and work as before, until step 4.
+- Decided on the way: email address optional, with his red warning; no address and a forgotten password means the pilot is lost. Names of unused pilots becoming free again: put off. Zone files stay scrambled;
+  a live statistics website is a later project.
 
 ### Progress bars (owner, 2026-12-27)
 

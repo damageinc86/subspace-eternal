@@ -7,7 +7,7 @@ use crate::board::zone_line;
 use crate::far::Far;
 use crate::line::{Event, Line};
 use crate::people::Played;
-use crate::pilot::{self, make, recover, unix, Account, Found, Talk, LATER};
+use crate::pilot::{self, make, unix, Account, Found, Talk, LATER};
 use crate::say::Card;
 use crate::talk::{Down, Fate, Letter, Session};
 use net::cert::Identity;
@@ -15,7 +15,6 @@ use net::memory::Net;
 use std::sync::{Arc, Mutex, Weak};
 
 const PASSWORD: &str = "seven red tigers";
-const CODE: &str = "test-code";
 
 struct Place {
     net: Net,
@@ -266,7 +265,7 @@ fn a_second_directory_needs_only_the_address() {
     assert_eq!(zed.book, dave.book, "they are one group");
     w.even(&[0, 1]);
     // Any of them takes him, with his password; and changes it.
-    pilot::enter(&w.pc("a2"), &mut w.talk(1), ("Dave", PASSWORD, CODE), "").unwrap();
+    pilot::enter(&w.pc("a2"), &mut w.talk(1), ("Dave", PASSWORD), "").unwrap();
     let new = "eight blue whales";
     dave.change(&mut w.talk(1), PASSWORD, new).unwrap();
     w.even(&[0, 1]);
@@ -275,13 +274,13 @@ fn a_second_directory_needs_only_the_address() {
     std::fs::remove_dir_all(w.at(0)).unwrap();
     w.start(2, &[1]);
     w.even(&[1, 2]);
-    let who = ("Dave", new, CODE);
+    let who = ("Dave", new);
     pilot::enter(&w.pc("a3"), &mut w.talk(2), who, "").unwrap();
     assert!(
         dave.refresh(&mut w.talk(2)).unwrap(),
         "he has a computer more"
     );
-    let e = pilot::enter(&w.pc("x"), &mut w.talk(2), ("Dave", PASSWORD, CODE), "");
+    let e = pilot::enter(&w.pc("x"), &mut w.talk(2), ("Dave", PASSWORD), "");
     assert!(e.is_err(), "the old password is over there too");
     // An empty one at the old address with a folder of its own is filled too.
     w.start(0, &[]);
@@ -331,7 +330,7 @@ fn a_name_is_given_up_in_a_test() {
         make(
             &w.pc("b"),
             &mut w.talk(0),
-            ("Altec", PASSWORD, ""),
+            ("Altec", "eight blue whales", ""),
             "",
             None
         )
@@ -406,7 +405,8 @@ fn a_name_is_given_once() {
     w.start(1, &[0]);
     w.pilot(0, "a", "Dave");
     w.even(&[0, 1]);
-    let try_it = |i, pc: &str, n| make(&w.pc(pc), &mut w.talk(i), (n, PASSWORD, ""), "", None);
+    let other = "eight blue whales";
+    let try_it = |i, pc: &str, n| make(&w.pc(pc), &mut w.talk(i), (n, other, ""), "", None);
     assert_eq!(try_it(1, "b", "DAVE").err().unwrap(), NAME_TAKEN);
     // At the same moment at both.
     let one = |i: usize| {
@@ -440,7 +440,7 @@ fn two_groups_meet() {
     // Each still gets in everywhere, under the name both have.
     for (i, id) in [(0, b.id), (1, a.id)] {
         // (The same password: the first of the two is taken. So by number.)
-        let who = ("Dave~2", PASSWORD, CODE);
+        let who = ("Dave~2", PASSWORD);
         let l = pilot::enter(&w.pc(&format!("l{i}")), &mut w.talk(i), who, "").unwrap();
         assert_eq!(l.id, id);
     }
@@ -457,7 +457,7 @@ fn two_groups_meet() {
         assert_eq!(w.with(i, |d| d.people.named("max")), Some(b.id));
     }
     // The password is as it was.
-    let who = ("Max", PASSWORD, CODE);
+    let who = ("Max", PASSWORD);
     pilot::enter(&w.pc("m"), &mut w.talk(1), who, "").unwrap();
 }
 
@@ -477,7 +477,7 @@ fn cut_and_joined() {
     assert_eq!(w.with(0, |d| d.people.len()), 2);
     // His own game carries it over, too.
     dave.refresh(&mut w.talk(0)).unwrap();
-    let who = ("Dave", "eight blue whales", CODE);
+    let who = ("Dave", "eight blue whales");
     until(|| pilot::enter(&w.pc("d"), &mut w.talk(0), who, "").ok());
     w.cut(1, false);
     w.even(&[0, 1]);
@@ -493,43 +493,6 @@ fn cut_and_joined() {
     });
 }
 
-/// Neither of two can say alone that somebody asked by email.
-#[test]
-fn email_needs_two() {
-    let w = World::new("email", 2);
-    w.start(0, &[]);
-    w.start(1, &[0]);
-    let mut dave = w.pilot(0, "a", "Dave");
-    w.even(&[0, 1]);
-    let to = Some("dave@mail.com");
-    dave.email(&mut w.talk(0), Some(&mut w.talk(1)), PASSWORD, to)
-        .unwrap();
-    w.even(&[0, 1]);
-    let both = || [w.talk(1), w.talk(0)];
-    let new = "nine green parrots";
-    assert!(pilot::mail(&mut [w.talk(0)], "Dave", "dave@mail.com").is_err());
-    assert_eq!(pilot::mail(&mut both(), "Dave", "dave@mail.com"), Ok(2));
-    let codes = until(|| {
-        let l = w.letters.lock().unwrap();
-        (l.len() == 2).then(|| l.clone())
-    });
-    until(|| {
-        let got = |i| w.with(i, |d| d.codes.len() == 1);
-        (got(0) && got(1)).then_some(())
-    });
-    let one = |i: usize| codes.iter().find(|c| c.0 == i).unwrap().1.clone();
-    let e = recover(&w.pc("n"), &mut both(), ("Dave", &one(0), new), "");
-    assert!(e.err().unwrap().contains("type both"));
-    let text = format!("{} {}", one(1), one(0));
-    let r = recover(&w.pc("n"), &mut both(), ("Dave", &text, new), "").unwrap();
-    assert!(!r.is_in(unix()));
-    w.pass(crate::book::WAIT + 1);
-    assert!(r.is_in(unix()));
-    // The address is only where he told it.
-    let all = |i: usize| w.with(i, |d| d.private(&dave.id).unwrap().mark.is_some());
-    assert!(all(0) && all(1));
-}
-
 /// Somebody copied the whole folder to a second computer.
 #[test]
 fn a_copied_folder_becomes_another_directory() {
@@ -537,7 +500,7 @@ fn a_copied_folder_becomes_another_directory() {
     w.start(0, &[]);
     w.pilot(0, "a", "Dave");
     w.stop(0);
-    super::copy_all(&w.at(0), &w.at(1)).unwrap();
+    super::tests::copy_all(&w.at(0), &w.at(1)).unwrap();
     w.start(0, &[]);
     w.start(1, &[0]);
     // Which one is the copy only their owner knows.
@@ -567,31 +530,6 @@ fn an_address_that_leads_to_itself() {
         l[0].why.contains("itself").then_some(())
     });
     w.pilot(0, "a", "Dave");
-}
-
-/// (Else requests of thieves would count at once.)
-#[test]
-fn a_clock_years_ahead_lets_nothing_through() {
-    let w = World::new("clock", 2);
-    w.start(0, &[]);
-    let mut dave = w.pilot(0, "a", "Dave");
-    w.start(1, &[0]);
-    w.even(&[0, 1]);
-    let ahead = 3 * crate::book::WAIT;
-    // (As if its own clock were wrong: the other tells another time.)
-    w.with(1, |d| d.links_test_ahead(ahead as i64));
-    dave.ask_here(&mut w.talk(1), "eight blue whales").unwrap();
-    let now = w.now();
-    let t = w.with(1, |d| d.shown(now).trouble);
-    assert!(t.unwrap().contains("clock"));
-    // Not even after a week, as long as the two don't agree.
-    let week = crate::book::WAIT + 1;
-    w.with(1, |d| {
-        let open = |d: &Desk| d.people.view(&dave.id, unix() + week).unwrap().open.len();
-        assert_eq!(open(d), 1);
-        d.people.doubt = false;
-        assert_eq!(open(d), 0);
-    });
 }
 
 /// Somebody who runs a changed directory: it joins as any other.
@@ -1164,7 +1102,7 @@ fn a_squad_talks_across_directories() {
     assert_eq!(n("", &squad_id), None, "she isn't in it");
     assert_eq!(n("The Aces", &[1; 32]), None);
     // One more of his computers, and somebody new: both read what comes now.
-    let lap = pilot::enter(&w.pc("a2"), &mut w.talk(1), ("Dave", PASSWORD, CODE), "").unwrap();
+    let lap = pilot::enter(&w.pc("a2"), &mut w.talk(1), ("Dave", PASSWORD), "").unwrap();
     let mut d2 = line(&w, 1, &lap);
     let mut bob = w.pilot(0, "e", "Bob");
     w.even(&[0, 1]);
@@ -1453,7 +1391,7 @@ fn the_next_in_line_takes_over() {
     let e = make(&w.pc("b"), &mut w.talk(2), ("Zoe", PASSWORD, ""), "", None);
     assert_eq!(e.err().unwrap(), cluster::NOBODY_LEADS);
     // Whoever has a pilot doesn't notice.
-    pilot::enter(&w.pc("c"), &mut w.talk(2), ("Dave", PASSWORD, CODE), "").unwrap();
+    pilot::enter(&w.pc("c"), &mut w.talk(2), ("Dave", PASSWORD), "").unwrap();
     w.until_line(&[1, 2], &["D1", "D2", "D0"]);
     w.pilot(2, "b", "Zoe");
     // Until it met them it gives out no names: they have somebody else for that.
@@ -1637,7 +1575,7 @@ fn accidents_convict_nobody() {
     w.pilot(0, "a", "Dave");
     w.stays(&[0, 1], &["D0", "D1"], 130);
     w.stop(0);
-    super::copy_all(&w.at(0), &w.pc("kept")).unwrap();
+    super::tests::copy_all(&w.at(0), &w.pc("kept")).unwrap();
     w.start(0, &[]);
     w.stays(&[0, 1], &["D0", "D1"], 100);
     w.even(&[0, 1]);
@@ -1647,7 +1585,7 @@ fn accidents_convict_nobody() {
     }
     w.stop(0);
     std::fs::remove_dir_all(w.at(0)).unwrap();
-    super::copy_all(&w.pc("kept"), &w.at(0)).unwrap();
+    super::tests::copy_all(&w.pc("kept"), &w.at(0)).unwrap();
     w.start(0, &[]);
     w.stays(&[0, 1], &["D0", "D1"], 100);
     w.even(&[0, 1]);
@@ -1656,32 +1594,25 @@ fn accidents_convict_nobody() {
     assert!((0..2).all(|i| w.bad(i).is_empty()));
 }
 
-/// A change only counts at one of two directories, for a week or for good: both have
-/// all pilots, say so, and don't look busy.
-fn differs(name: &str, late: bool) {
-    let w = World::new(name, 2);
+/// A change only counts at one of two directories, for good: both have all pilots,
+/// say so, and don't look busy.
+#[test]
+fn a_change_in_two_places_is_no_trouble() {
+    let w = World::new("fork", 2);
     w.start(1, &[]);
     let mut dave = w.pilot(1, "a", "Dave");
-    if late {
-        // 12 words count after 7 days. The new directory can't know that they passed.
-        let words = crate::lock::make_words().unwrap();
-        dave.words(&mut w.talk(1), PASSWORD, &words).unwrap();
-        w.pass(8 * 24 * 3600);
-        dave.refresh(&mut w.talk(1)).unwrap();
-    } else {
-        // Two changes long ago, at directories that didn't know of each other.
-        w.start(0, &[]);
-        for i in [1, 0] {
-            pilot::bring(&w.pc("a"), &mut dave, &mut w.talk(i)).unwrap();
-        }
-        let who = ("Dave", PASSWORD, CODE);
-        let mut lap = pilot::enter(&w.pc("b"), &mut w.talk(1), who, "").unwrap();
-        dave.change(&mut w.talk(0), PASSWORD, "eight blue whales")
-            .unwrap();
-        squad(&w, 1, &mut lap, "?squadcreate=Lions:tiger");
-        w.pass(8 * 24 * 3600);
-        w.stop(0);
+    // Two changes long ago, at directories that didn't know of each other.
+    w.start(0, &[]);
+    for i in [1, 0] {
+        pilot::bring(&w.pc("a"), &mut dave, &mut w.talk(i)).unwrap();
     }
+    let who = ("Dave", PASSWORD);
+    let mut lap = pilot::enter(&w.pc("b"), &mut w.talk(1), who, "").unwrap();
+    dave.change(&mut w.talk(0), PASSWORD, "eight blue whales")
+        .unwrap();
+    squad(&w, 1, &mut lap, "?squadcreate=Lions:tiger");
+    w.pass(8 * 24 * 3600);
+    w.stop(0);
     w.stop(1);
     w.start(0, &[]);
     w.with(0, |d| d.begin_test());
@@ -1712,16 +1643,6 @@ fn differs(name: &str, late: bool) {
     };
     assert!(said(0) + said(1) > 0);
     assert!(w.bad(0).is_empty() && w.bad(1).is_empty());
-}
-
-#[test]
-fn a_change_that_waits_is_no_trouble() {
-    differs("waits", true);
-}
-
-#[test]
-fn a_change_in_two_places_is_no_trouble() {
-    differs("fork", false);
 }
 
 /// A computer slept, or its clock was put right: that nothing was heard for hours says
@@ -1763,7 +1684,7 @@ fn a_power_cut_takes_nothing_away() {
         w.until_acts(&[0, 1, 2], 0);
         w.stays(&[0, 1, 2], &line, 100);
         // Whoever is new meanwhile is known there.
-        let who = (&format!("Zoe{i}")[..], PASSWORD, CODE);
+        let who = (&format!("Zoe{i}")[..], PASSWORD);
         pilot::enter(&w.pc(&format!("c{i}")), &mut w.talk(0), who, "").unwrap();
         w.pilot(1, &format!("d{i}"), &format!("Ann{i}"));
         w.even(&[0, 1, 2]);

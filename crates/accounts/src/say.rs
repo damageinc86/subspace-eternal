@@ -4,13 +4,14 @@
 
 use crate::people::Sealed;
 use crate::story::Step;
+use net::cert::Fingerprint;
 use net::msg::{cut, R, W};
 use net::player::{signed_words, Id, Key, Proof};
 
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 11;
+pub const SPEAKS: u16 = 15;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;
@@ -31,8 +32,6 @@ pub struct Secret {
     /// As the directory keeps it ([`crate::login::keep`]).
     pub upload: Vec<u8>,
     pub locked: Vec<u8>,
-    /// A pilot code is in the password: anybody may have this.
-    pub coded: bool,
 }
 
 impl std::fmt::Debug for Secret {
@@ -121,12 +120,26 @@ pub enum Say {
         work: u64,
         label: String,
     },
-    /// Send codes for this pilot to this address, if it is his.
+    /// Codes for this pilot go to this address from now on. `sig`: his password's
+    /// word for it ([`email_words`]). A code goes there first, and if he had
+    /// another address, one to that (`old`), unless this is the computer he has
+    /// longest. The answer is [`Say::Linked`]; a [`Tell::No`] says what is missing.
     Email {
         device: Id,
         proof: Proof,
-        /// None: forget it.
-        mark: Option<Mark>,
+        sig: Proof,
+        mark: Mark,
+        email: String,
+        old: String,
+        /// The first address: his [`crate::book::Deed::Vouch`], for when the code came.
+        step: Option<Box<Step>>,
+    },
+    /// Both codes; the second one is empty if none was needed.
+    Linked {
+        device: Id,
+        proof: Proof,
+        code: String,
+        old: String,
     },
     /// Send a code to this address, if it is this pilot's.
     Mail {
@@ -142,6 +155,36 @@ pub enum Say {
     Computers {
         device: Id,
         proof: Proof,
+    },
+    /// I am this computer, and want to go into this zone
+    /// ([`crate::ticket`]). `proof`: as in [`Say::Computers`].
+    Ticket {
+        device: Id,
+        proof: Proof,
+        zone: Fingerprint,
+    },
+    /// This connection just proved the password (or registered, or had a code): log me in.
+    Open,
+    /// I am logged in as this pilot, with this token. First on a connection, before
+    /// anything that needs it.
+    Session {
+        pilot: Id,
+        token: [u8; 32],
+    },
+    /// "Stay logged in on this computer": what the next start has to show, scrambled.
+    Keep([u8; 32]),
+    /// The game started again: its secret, and the next one, scrambled.
+    Resume {
+        pilot: Id,
+        number: [u8; 16],
+        secret: [u8; 32],
+        next: [u8; 32],
+    },
+    /// This saved login is over.
+    Forget([u8; 16]),
+    /// I log out here; or everywhere, saved logins too.
+    LogOut {
+        everywhere: bool,
     },
     /// On a standing line ([`crate::talk::Up`]).
     Line(Vec<u8>),
@@ -184,6 +227,14 @@ pub enum Tell {
         pilots: u32,
         /// Other directories: should this one be gone.
         known: Vec<String>,
+        /// Its clock.
+        now: u64,
+        /// The key its tickets are checked with, and its signature under
+        /// [`ticket_words`]. (Nobody's: it gives none.)
+        tickets: Id,
+        tickets_sig: Proof,
+        /// What its owner calls it.
+        name: String,
     },
     /// This directory's zones use the pilots of another.
     Elsewhere(String),
@@ -204,6 +255,19 @@ pub enum Tell {
     /// The directory's signature under the request.
     Vouched(Proof),
     Computers(Vec<Computer>),
+    Ticket(Vec<u8>),
+    /// Logged in: the token for [`Say::Session`].
+    Session([u8; 32]),
+    /// A saved login, and the database's half of its lock.
+    Kept {
+        number: [u8; 16],
+        share: [u8; 32],
+    },
+    /// Logged in again with a saved one.
+    Resumed {
+        share: [u8; 32],
+        token: [u8; 32],
+    },
     /// On a standing line ([`crate::talk::Down`]).
     Line(Vec<u8>),
     Swap(Vec<u8>),
@@ -255,6 +319,18 @@ pub fn proven_computer(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
     signed_words(id, &mine(connection), proof)
 }
 
+/// What the password signs for another email address ([`Say::Email`]).
+pub fn email_words(connection: &[u8; 32], pilot: &Id, mark: &Mark) -> Vec<u8> {
+    let head = b"subspace-eternal: codes for my pilot go there\0";
+    [&head[..], connection, pilot, mark].concat()
+}
+
+/// What a database signs about the key its tickets are checked with.
+pub fn ticket_words(tickets: &Id) -> Vec<u8> {
+    let head = b"subspace-eternal: my tickets are signed with this\0";
+    [&head[..], tickets].concat()
+}
+
 /// What who began a group signs about its passwords.
 pub fn lodge_words(mark: &Id, lodge: &[u8]) -> Vec<u8> {
     let head = b"subspace-eternal: passwords of my group are proven with this\0";
@@ -271,12 +347,6 @@ pub fn speaks(m: &[u8]) -> Option<u16> {
     let mut r = R(m);
     r.u8().filter(|b| *b == OURS)?;
     r.u16()
-}
-
-fn read_mark(r: &mut R) -> Option<Option<Mark>> {
-    let has = r.flag()?;
-    let m = r.take()?;
-    Some(has.then_some(m))
 }
 
 fn head(kind: u8) -> W {
@@ -375,13 +445,44 @@ impl Say {
             Say::Email {
                 device,
                 proof,
+                sig,
                 mark,
-            } => (head(10).raw(device).raw(proof))
-                .u8(u8::from(mark.is_some()))
-                .raw(&mark.unwrap_or_default()),
+                email,
+                old,
+                step,
+            } => {
+                let w = head(10).raw(device).raw(proof).raw(sig).raw(mark);
+                let w = w.text(email).text(old).u8(u8::from(step.is_some()));
+                match step {
+                    Some(s) => s.write(w),
+                    None => w,
+                }
+            }
+            Say::Linked {
+                device,
+                proof,
+                code,
+                old,
+            } => (head(21).raw(device).raw(proof)).text(code).text(old),
             Say::Mail { id, email } => head(11).raw(id).text(email),
             Say::Code { code, step } => step.write(head(12).text(code)),
             Say::Computers { device, proof } => head(13).raw(device).raw(proof),
+            Say::Ticket {
+                device,
+                proof,
+                zone,
+            } => head(20).raw(device).raw(proof).raw(zone),
+            Say::Open => head(22),
+            Say::Session { pilot, token } => head(23).raw(pilot).raw(token),
+            Say::Keep(next) => head(24).raw(next),
+            Say::Resume {
+                pilot,
+                number,
+                secret,
+                next,
+            } => (head(25).raw(pilot).raw(number)).raw(secret).raw(next),
+            Say::Forget(number) => head(26).raw(number),
+            Say::LogOut { everywhere } => head(27).u8(u8::from(*everywhere)),
             Say::Line(b) => head(14).raw(b),
             Say::Swap(b) => head(15).raw(b),
             Say::Join(c) => c.write(head(16)),
@@ -437,7 +538,20 @@ impl Say {
             10 => Say::Email {
                 device: r.take()?,
                 proof: r.take()?,
-                mark: read_mark(r)?,
+                sig: r.take()?,
+                mark: r.take()?,
+                email: r.text(MAX_EMAIL)?,
+                old: r.text(MAX_EMAIL)?,
+                step: match r.flag()? {
+                    true => Some(Box::new(Step::read(r)?)),
+                    false => None,
+                },
+            },
+            21 => Say::Linked {
+                device: r.take()?,
+                proof: r.take()?,
+                code: r.text(64)?,
+                old: r.text(64)?,
             },
             11 => Say::Mail {
                 id: r.take()?,
@@ -450,6 +564,27 @@ impl Say {
             13 => Say::Computers {
                 device: r.take()?,
                 proof: r.take()?,
+            },
+            20 => Say::Ticket {
+                device: r.take()?,
+                proof: r.take()?,
+                zone: r.take()?,
+            },
+            22 => Say::Open,
+            23 => Say::Session {
+                pilot: r.take()?,
+                token: r.take()?,
+            },
+            24 => Say::Keep(r.take()?),
+            25 => Say::Resume {
+                pilot: r.take()?,
+                number: r.take()?,
+                secret: r.take()?,
+                next: r.take()?,
+            },
+            26 => Say::Forget(r.take()?),
+            27 => Say::LogOut {
+                everywhere: r.flag()?,
             },
             14 => Say::Line(rest(r)),
             15 => Say::Swap(rest(r)),
@@ -471,11 +606,19 @@ impl Tell {
                 mail,
                 pilots,
                 known,
+                now,
+                tickets,
+                tickets_sig,
+                name,
             } => (head(1).raw(key).raw(proof).raw(mark))
                 .list(marks, |w, m| w.raw(m))
                 .u8(u8::from(*mail))
                 .u32(*pilots)
-                .list(known, |w, a| w.text(a)),
+                .list(known, |w, a| w.text(a))
+                .u64(*now)
+                .raw(tickets)
+                .raw(tickets_sig)
+                .text(name),
             Tell::Elsewhere(a) => head(2).text(a),
             Tell::Story { data, last } => head(3).bytes(data).u8(u8::from(*last)),
             Tell::Are(all) => head(4).list(all, |w, n| {
@@ -493,6 +636,10 @@ impl Tell {
             Tell::Computers(all) => {
                 head(12).list(all, |w, c| w.raw(&c.key).text(&c.label).u64(c.seen))
             }
+            Tell::Ticket(b) => head(20).bytes(b),
+            Tell::Session(t) => head(21).raw(t),
+            Tell::Kept { number, share } => head(22).raw(number).raw(share),
+            Tell::Resumed { share, token } => head(23).raw(share).raw(token),
             Tell::Line(b) => head(13).raw(b),
             Tell::Swap(b) => head(14).raw(b),
             Tell::Joined(c) => c.write(head(15)),
@@ -515,6 +662,10 @@ impl Tell {
                 mail: r.flag()?,
                 pilots: r.u32()?,
                 known: r.list(address).filter(|k| k.len() <= MOST_KNOWN)?,
+                now: r.u64()?,
+                tickets: r.take()?,
+                tickets_sig: r.take()?,
+                name: plain(&r.text(net::directory::MAX_NAME)?, net::directory::MAX_NAME),
             },
             2 => Tell::Elsewhere(r.text(net::directory::MAX_ADDRESS)?),
             3 => Tell::Story {
@@ -543,6 +694,16 @@ impl Tell {
                     seen: r.u64()?,
                 })
             })?),
+            20 => Tell::Ticket(r.bytes(crate::ticket::LONGEST)?),
+            21 => Tell::Session(r.take()?),
+            22 => Tell::Kept {
+                number: r.take()?,
+                share: r.take()?,
+            },
+            23 => Tell::Resumed {
+                share: r.take()?,
+                token: r.take()?,
+            },
             13 => Tell::Line(rest(r)),
             14 => Tell::Swap(rest(r)),
             15 => Tell::Joined(Box::new(Card::read(r)?)),

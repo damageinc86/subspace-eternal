@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     use crate::app::{App, Hit, Page};
-    use look::panel::{count, frame, page, question, rows, under, Input};
+    use look::panel::{count, frame_of, page, question, rows, under, Input};
     use look::widgets::List;
     use zones::lan::testzone;
 
@@ -24,7 +24,7 @@ mod tests {
                 let mut list = List::default();
                 let mut seen = Vec::new();
                 for _ in 0..20 {
-                    let f = frame(size);
+                    let f = frame_of(&a, size);
                     let all = page(&a, &mut list, size);
                     for (i, d) in all.iter().enumerate() {
                         let r = d.rect;
@@ -44,7 +44,7 @@ mod tests {
                             seen.push(d.hit);
                         }
                     }
-                    list.wheel(3, count(&a, size), rows(size));
+                    list.wheel(3, count(&a, size), rows(&a, size));
                 }
                 let last = a.lines().iter().rev().find_map(|l| l.right.last()?.hit);
                 assert!(last.is_none() || seen.contains(&last), "{p:?}: {last:?}");

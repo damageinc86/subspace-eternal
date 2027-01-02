@@ -152,7 +152,8 @@ pub struct Line {
 
 impl Line {
     /// `been`: zones he was in lately.
-    pub fn begin(t: Talk, a: &Account, been: Vec<Fingerprint>) -> Result<Line, String> {
+    pub fn begin(mut t: Talk, a: &Account, been: Vec<Fingerprint>) -> Result<Line, String> {
+        a.show_him(&mut t)?;
         let (place, vowed) = (t.key, crate::pilot::unix());
         let link = t.into_link();
         let (secret, made) = a.letter_box()?;

@@ -11,6 +11,7 @@ pub mod book;
 pub mod chain;
 pub mod control;
 pub mod door;
+pub mod gate;
 pub mod listing;
 pub mod name;
 pub mod pilots;
@@ -104,14 +105,24 @@ pub struct Beacon {
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
+enum Moment {
+    Tick(u32),
+    /// This one comes next.
+    Before(u32),
+}
+
+/// Between two ticks of an arena with players it is looked so often whether
+/// something came in.
+const LOOK: Duration = Duration::from_millis(1);
+
 /// Run `f` every hundredth of a second, with the zone's clock, until told
 /// to stop.
-fn every_tick(started: Instant, stop: &Stop, mut f: impl FnMut(u32)) {
+fn every_tick(started: Instant, stop: &Stop, mut f: impl FnMut(Moment) -> bool) {
     // Everybody in the zone has the same clock.
     let real = || (started.elapsed().as_millis() / 10) as u32;
     let mut tick = real();
     while !stop.is_set() {
-        f(tick);
+        let busy = f(Moment::Tick(tick));
         tick = tick.wrapping_add(1);
         // A little late: catch up, so no tick of the game is lost. After a
         // hold-up (a sleeping computer), go on from the real time.
@@ -121,7 +132,12 @@ fn every_tick(started: Instant, stop: &Stop, mut f: impl FnMut(u32)) {
             tick = real;
         } else if behind <= 0 {
             let next = Duration::from_millis(10) * (tick - real);
-            std::thread::sleep(next.min(Duration::from_millis(20)));
+            let next = Instant::now() + next.min(Duration::from_millis(20));
+            while busy && Instant::now() + LOOK < next {
+                std::thread::sleep(LOOK);
+                f(Moment::Before(tick));
+            }
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     }
 }
@@ -273,7 +289,14 @@ impl Beacon {
                     room.obey(w);
                 }
                 let mut timing = Timing::default();
-                every_tick(started, &stop, |tick| {
+                every_tick(started, &stop, |moment| {
+                    let tick = match moment {
+                        Moment::Tick(t) => t,
+                        Moment::Before(t) => {
+                            room.pass_on(t);
+                            return true;
+                        }
+                    };
                     let began = Instant::now();
                     room.tick(tick);
                     room.took(began.elapsed().as_micros() as f32);
@@ -287,10 +310,13 @@ impl Beacon {
                             l.extend(new.into_iter().map(|l| format!("{name}{l}")));
                         }
                     }
+                    // (Alone there is nobody to tell.)
+                    room.players() > 1
                 });
                 room.shut_down(bye(stop.why()));
             })?;
         }
+        let mut reception = None;
         drop(ready);
         for _ in 0..count {
             // (A game that crashed while it was made says nothing.)
@@ -298,7 +324,16 @@ impl Beacon {
                 .unwrap_or_else(|_| Err("the zone couldn't be started".into()))?;
         }
         let (stop, log) = (b.stop.clone(), b.log.clone());
+        if let Some(r) = &roll {
+            let (to, from) = channel();
+            let (r, ways) = (r.clone(), ways.clone());
+            b.spawn(format!("lan-reception-{port}"), move || {
+                door::receive(&r, &from, &ways)
+            })?;
+            reception = Some(to);
+        }
         let mut door = Door::new(about.clone(), Box::new(outside), ways, moving);
+        door.reception = reception;
         let me = (id, &about.zone_name[..]);
         let records = book.clone().map(|b| b.0);
         door.clerk = roll.map(|r| {
@@ -333,7 +368,8 @@ impl Beacon {
         let latest = b.latest.clone();
         let running = b.running.clone();
         b.spawn(format!("lan-door-{port}"), move || {
-            every_tick(started, &stop, |tick| {
+            every_tick(started, &stop, |moment| {
+                let (Moment::Tick(tick) | Moment::Before(tick)) = moment;
                 door.tick(tick);
                 let mut new = door.take_log();
                 // Not on an arena's time: a disk can be slow.
@@ -351,10 +387,13 @@ impl Beacon {
                         *seen = l.len();
                     }
                 }
+                false
             });
             door.shut_down(bye(stop.why()));
             // The connections are the door's, and go with it: the arenas say
             // their goodbyes first (they may wait for signatures, and save).
+            // (Nobody comes any more: that thread ends, too.)
+            drop(door.reception.take());
             let until = Instant::now() + ARENAS_END;
             while running.load(Relaxed) > 1 && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
@@ -912,5 +951,77 @@ mod tests {
             LinkEvent::Closed(why) => panic!("{why}"),
         });
         assert!(host, "and an owner still");
+    }
+
+    /// How long a position takes from one game to all others in one big fight,
+    /// through the real network code; `many` from the environment.
+    #[test]
+    #[ignore = "a measurement"]
+    fn a_big_fight() {
+        let many: usize = std::env::var("MANY").map_or(100, |t| t.parse().unwrap());
+        // (The zone's clock, near enough.)
+        let began = Instant::now();
+        let z = public("fight", 200);
+        let mut all: Vec<_> = (0..many).map(|i| z.join(&format!("p{i}"))).collect();
+        let mut took: Vec<u32> = Vec::new();
+        let (mut got, mut bytes) = (0u64, 0u64);
+        let mut next: Vec<u64> = (0..many)
+            .map(|i| 3000 + i as u64 * 100 / many as u64)
+            .collect();
+        let mut joined = 0;
+        let end = 13_000;
+        while (began.elapsed().as_millis() as u64) < end {
+            for (i, l) in all.iter_mut().enumerate() {
+                while let Some(e) = l.poll() {
+                    let LinkEvent::Message(m) = e else {
+                        panic!("{e:?}")
+                    };
+                    let n = m.len() as u64;
+                    match ToClient::decode(&m) {
+                        Some(ToClient::Welcome { .. }) => {
+                            joined += 1;
+                        }
+                        Some(ToClient::Position { at, .. }) => {
+                            let now = began.elapsed().as_micros() as u32;
+                            took.push(now.wrapping_sub(at.items));
+                            (got, bytes) = (got + 1, bytes + n);
+                        }
+                        _ => {}
+                    }
+                }
+                let now = began.elapsed().as_millis() as u64;
+                if now >= next[i] {
+                    next[i] += 100;
+                    let p = net::msg::Position {
+                        time: (began.elapsed().as_millis() / 10) as u32,
+                        x: 8000 + i as i16,
+                        y: 8000,
+                        items: began.elapsed().as_micros() as u32,
+                        ..Default::default()
+                    };
+                    l.send(false, ToServer::Position(p).encode());
+                }
+            }
+            std::thread::sleep(Duration::from_micros(300));
+        }
+        took.sort_unstable();
+        let at = |p: usize| took[(took.len() - 1) * p / 1000] as f64 / 1000.0;
+        println!(
+            "{many} ({joined} in): {got} positions, {:.1}% of all, {} bytes each, ms: half {:.1}, 99% {:.1}, 99.9% {:.1}, worst {:.1}",
+            got as f64 * 100.0 / (many * (many - 1) * 100) as f64,
+            bytes / got.max(1),
+            at(500),
+            at(990),
+            at(999),
+            at(1000)
+        );
+        let h: Vec<_> = all.iter().filter_map(|l| l.health()).collect();
+        println!(
+            "packets each game sent: {}",
+            h.iter().map(|h| h.sent).sum::<u64>() / many as u64
+        );
+        for l in z.beacon.take_log().iter().filter(|l| l.contains("ticks")) {
+            println!("{l}");
+        }
     }
 }
