@@ -2639,8 +2639,8 @@ Later that day, after the owner's test of this build (parts A to E passed on his
   Now the death names its shot. Measured over a bad line: no such death in any set of bots, 0.5% in a long run. No physics or damage changed by it.
 - Files and record copies have a stream of their own behind everything else, bots' positions go together, energy and items only to those who may see them. **Network version 27: all programs together.**
 - As the original, in every mode but Killer Wasp and Sniper 1996: C7 to C9, round blasts, a proximity bomb on top of an enemy. Both modes are proven to play exactly as before.
-- SNIPER.EXE read a second time: most confirmed, eight differences (C26 to C33).
+- SNIPER.EXE read a second time: most confirmed, eight differences (C26 to C33). Owner: ours stays; only the start place (C27) is open.
 - The sweep of the reference folder: C10 to C25. Not read there: billing and directory protocols, most of Discretion's modules, several guides of ASSS and Gigamon, other bots' readmes, cheat notes,
   a full disassembly of Continuum, pictures, sounds and maps.
 - Not done: an independent review; a test over the real internet.
-- Next: the owner's test, and his answers to C10 to C33.
+- Next: the owner's test, and his answers to C10 to C25 and C27.

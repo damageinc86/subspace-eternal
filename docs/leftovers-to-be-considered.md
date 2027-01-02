@@ -186,16 +186,10 @@ for Killer Wasp or Sniper 1996. "C" is C nullspace (`src/null`), his choice wher
   and settings nobody reads here (among them `Kill:MaxBonus`/`MaxPenalty`/`RewardBase`, `Misc:NearDeathLevel`, `SheepMessage`, `GreetMessage`, `PeriodicMessage`, `TickerDelay`,
   `Spectator:HideFlags`/`NoXRadar`, `Team:MaxPerPrivateTeam`, `Wormhole:SwitchTime`, `SpectatorQuiet`, `TimedGame`, `ShipChangeInterval`, `Lag:*`, `Chat:Flood*`).
 
-**Sniper 1996: our mode against the program of 1996** (re-read 2027-01-02, `docs/SNIPER_1996.md`, "Read again"). Asked, waiting. Nothing of its physics changes without his yes.
+**Sniper 1996 against the program of 1996** (`docs/SNIPER_1996.md`, "Read again"). C26 and C28 to C33 are settled: ours stays. Only this one looks like an oversight and not an
+improvement (`WarpRadiusLimit` is missing in `sniper.conf`); it stays too unless he says he wants it spread out.
 
-- **C26. Bonuses:** the program tries one every 5 s, anywhere in the middle 264 x 264 tiles, all 21 kinds equally likely, never a bad one, for 60 to 130 s. Ours: weights, 1 in 20 bad, 10 to 30 s.
 - **C27. Start places:** anywhere in a middle square of 256 tiles + players x 1024/96, with a free tile all round, facing any way. Ours: always within about 20 tiles of the map's middle.
-- **C28. Shrapnel does a bullet's random damage** (0 to 219 at level 1). Ours: always 219, and nothing in the first quarter second.
-- **C29. The Cloak bonus** gives Ghosting to every ship but the Spider. Ours gives the others a full charge.
-- **C30. Glued ships turn slowly** (33 a tick); ours turns as always. Shift held turns slowly too (66 a tick), and the afterburner isn't used up while glued.
-- **C31. Bullets and bombs reach 16 px** to each side of the ship's middle; ours 17.5.
-- **C32. Warping leaves 0 energy;** ours 1.
-- **C33. Energy exactly 0 is alive;** ours dead (the same as C15, for Sniper).
 
 ## F. Small fixes found and put off
 
@@ -457,6 +451,9 @@ that it still happens before fixing it.
 - **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled
+
+- **C26, C28 to C33. Sniper 1996 differs from the program of 1996** in bonuses, shrapnel's damage, the Cloak bonus, turning while glued, a shot's reach, energy after a warp and
+  energy of exactly 0 (owner, 2027-01-02): **ours stays**, "quality of life improvements that were made that I would want to keep in our version". Don't ask again.
 
 - **C7, C8, C9. Warp and portal as the original** (owner, 2027-01-02: "Build the plan"): built the same day in every mode but Killer Wasp and Sniper 1996, which keep their own
   rules. `World::warp`, `World::fire`; tests in `world.rs`.

@@ -109,7 +109,8 @@ The program was disassembled a second time at the owner's request, to check the 
 3000 ticks (the help text says otherwise, the program counts), SuperPower's saving and giving back, shields, bounty +1 and +5, bonuses at a kill, bullet damage, bomb damage by true
 distance without the shooter's share, proximity reach, repel (512 px, 5000, 150 ticks without a speed limit), energy of cloak/stealth/ghost/X-radar, the limit of 512 shots.
 
-**Now known, and different here** (C26 to C33 in `docs/leftovers-to-be-considered.md`; nothing is changed before the owner says so):
+**Now known, and different here.** The owner keeps ours (2027-01-02: "quality of life improvements that were made that I would want to keep in our version"). Don't "correct" these. Only
+the start place looks like an oversight; it stays as well unless he asks for it (C27 in `docs/leftovers-to-be-considered.md`):
 
 | What | The program | Ours |
 |---|---|---|
