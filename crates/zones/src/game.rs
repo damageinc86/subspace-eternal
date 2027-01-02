@@ -809,6 +809,7 @@ impl Game {
     pub fn apply_mode_rules(&mut self) {
         self.world.flags_off = self.mode_info.no_flags() || self.world.arena.sniper_1996;
         self.world.warp_off = self.mode_info.no_warp();
+        self.world.own_rules = matches!(self.mode_info.kind, modes::ModeKind::KillerWasp(_));
         let crowns = self.crowns_on();
         self.mode.set_crowns(crowns);
     }
@@ -2130,12 +2131,16 @@ mod tests {
     /// when the parts that run a zone moved out of the game's program
     /// (owner, 2026-12-25: playing alone must not change). Recorded anew when
     /// walls became as solid as they look: `main` before the two branches met
-    /// gives the very same numbers (2026-12-28).
+    /// gives the very same numbers (2026-12-28). And anew with the original's
+    /// round blasts, bombs fired on top of somebody and warping (2027-01-02):
+    /// with `own_rules` the numbers were the ones before, until the pub bots
+    /// learnt to warp only when they can. Anew the same day, with bombs, prizes,
+    /// energy and start places as in the code of Continuum.
     #[test]
     fn the_same_game_as_before() {
         for (file, as_before) in [
-            ("svs", 0x6f61_6d1d_485e_4cc9u64),
-            ("trench", 0x1a6b_0d83_06a1_fe58),
+            ("svs", 0xb5bc_82e2_c484_cadcu64),
+            ("trench", 0x5bb2_56f6_39d2_c897),
         ] {
             let mut g = from_builtin(file);
             g.world.greens.set_seed(4711);
@@ -2171,6 +2176,58 @@ mod tests {
             }
             assert!(g.world.players.len() > 1, "{file}: bots are in");
             assert!(hash == as_before, "{file}: {hash:#x}");
+        }
+    }
+
+    /// Sniper plays as the program of 1996 did, and Killer Wasp is a mode of our
+    /// own: what the other modes take over from the original changes nothing in
+    /// them (owner, 2027-01-02). Killer Wasp's number is from `main` as it was
+    /// before (d9aaf6c). Sniper's was too, and stayed the same, until he wanted
+    /// its own differences from 1996 gone; since then it is this one.
+    #[test]
+    fn modes_with_rules_of_their_own_play_as_before() {
+        for (file, as_before) in [
+            ("sniper-1996", 0x9f68_519d_a3b4_0b4eu64),
+            ("killer-wasp", 0xd6ee_2c11_5e31_04c4),
+        ] {
+            let mut g = from_builtin(file);
+            g.world.greens.set_seed(4711);
+            g.world.doors.reseed(815, 0);
+            g.start_greens(Some(4711));
+            if g.bots.lineup.bots.is_empty() {
+                g.bots.lineup.load(&bots::set::builtin_sets()[0]);
+            }
+            g.bots.lineup.dispersal.bring_in = bots::lineup::BringIn::AllAtOnce;
+            g.bots.lineup.deploy_all = true;
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            let mut shots = 0;
+            for t in 0..9_000u32 {
+                if t == 10 && file == "killer-wasp" {
+                    assert!(g.mode_command(".startkw"), "a match starts");
+                }
+                g.run_tick(Input {
+                    forward: t % 200 < 90,
+                    right: t % 170 < 25,
+                    bullet: t % 60 < 5,
+                    bomb: t % 400 == 50,
+                    warp: t % 900 == 0,
+                    portal: t % 1800 == 0,
+                    ..Input::NONE
+                });
+                shots += g.world.weapons.list.len();
+                for p in g.world.players.iter().filter(|_| t % 10 == 0) {
+                    let s = &p.ship;
+                    for n in [s.x, s.y, s.energy.into(), p.points] {
+                        for b in n.to_le_bytes() {
+                            hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                        }
+                    }
+                }
+            }
+            // (Killer Wasp's fighting isn't done with the weapons counted here.)
+            let fought = shots > 0 || file == "killer-wasp";
+            assert!(g.world.players.len() > 1 && fought, "{file}");
+            assert_eq!(hash, as_before, "{file}: {hash:#x}");
         }
     }
 

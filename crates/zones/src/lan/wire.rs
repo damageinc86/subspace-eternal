@@ -6,9 +6,9 @@ use net::msg::{self, FlagNews, Position, Round, Said};
 use sim::duty::StrikeKind;
 use sim::flaggame::FlagState;
 use sim::player::{Player, Score};
-use sim::remote::{Items, RemoteState, Shot, ToldStrike};
+use sim::remote::{Blow, Items, RemoteState, Shot, ToldStrike};
 use sim::settings::ShipKind;
-use sim::weapon::{BombWeapon, BulletWeapon, WeaponKind};
+use sim::weapon::{BombWeapon, BulletWeapon, Class, WeaponKind};
 use sim::world::Event;
 use sim::UNITS_PER_PIXEL;
 
@@ -133,6 +133,7 @@ impl Teller {
 
 pub fn state(at: &Position) -> RemoteState {
     let n = |i: u32| (at.items >> (4 * i) & 15) as u8;
+    let told = at.items & msg::HIDDEN == 0;
     RemoteState {
         x: at.x.into(),
         y: at.y.into(),
@@ -141,9 +142,9 @@ pub fn state(at: &Position) -> RemoteState {
         direction: at.direction,
         status: at.status,
         flash: at.flash,
-        energy: at.energy.into(),
+        energy: told.then_some(at.energy.into()),
         bounty: at.bounty,
-        items: Items {
+        items: told.then_some(Items {
             repels: n(0),
             bursts: n(1),
             decoys: n(2),
@@ -153,11 +154,34 @@ pub fn state(at: &Position) -> RemoteState {
             portals: n(6),
             super_power: at.items >> 28 & 1 != 0,
             shields: at.items >> 29 & 1 != 0,
-        },
+        }),
     }
 }
 
-pub fn death(p: &Player, killer: u16, time: u32) -> msg::Death {
+/// What killed somebody, in a world now at tick `tick`, on the server's clock
+/// `now`; `owner` is the server's number of whoever fired it.
+pub fn blow(b: &Blow, owner: u16, tick: u32, now: u32) -> msg::Blow {
+    msg::Blow {
+        owner,
+        weapon: b.weapon as u8,
+        time: now.wrapping_sub(tick.wrapping_sub(b.tick)),
+        x: small(b.x),
+        y: small(b.y),
+    }
+}
+
+/// The same in our world. `None`: no weapon we know.
+pub fn sim_blow(b: &msg::Blow, owner: u16, tick: u32, now: u32) -> Option<Blow> {
+    Some(Blow {
+        owner,
+        weapon: *Class::ALL.get(usize::from(b.weapon))?,
+        x: b.x.into(),
+        y: b.y.into(),
+        tick: tick.wrapping_sub(now.wrapping_sub(b.time)),
+    })
+}
+
+pub fn death(p: &Player, killer: u16, time: u32, blow: Option<msg::Blow>) -> msg::Death {
     let s = &p.ship;
     msg::Death {
         time,
@@ -167,6 +191,7 @@ pub fn death(p: &Player, killer: u16, time: u32) -> msg::Death {
         vx: small(s.vx),
         vy: small(s.vy),
         bounty: s.bounty,
+        blow,
     }
 }
 
@@ -179,9 +204,9 @@ pub fn dead_state(d: &msg::Death) -> RemoteState {
         direction: 0,
         status: 0,
         flash: false,
-        energy: 0,
+        energy: None,
         bounty: d.bounty,
-        items: Items::default(),
+        items: None,
     }
 }
 
@@ -724,8 +749,11 @@ mod tests {
         p.ship.shield_ticks = 9;
         let at = Teller::default().tell(p, 5, 10).unwrap();
         assert!(at.flash, "the first one is an arrival");
-        let i = state(&at).items;
+        let i = state(&at).items.unwrap();
         assert_eq!((i.repels, i.bursts, i.portals, i.thors), (3, 15, 1, 0));
         assert!(i.shields && !i.super_power);
+        let s = state(&at.hidden());
+        assert_eq!((s.x, s.bounty), (at.x.into(), at.bounty));
+        assert!(s.energy.is_none() && s.items.is_none());
     }
 }

@@ -459,7 +459,12 @@ impl Recorder {
                 }
             }
             // (Of people these three come by themselves: `used`.)
-            Event::PrizeTaken { player, .. } => self.add(player, Number::Greens, 1),
+            // (A teammate's green isn't his.)
+            Event::PrizeTaken {
+                player,
+                shared: false,
+                ..
+            } => self.add(player, Number::Greens, 1),
             Event::RocketStarted { player } => self.add(player, Number::Rockets, 1),
             Event::PortalPlaced { player } => self.add(player, Number::Portals, 1),
             Event::BricksDropped { player, count } => {

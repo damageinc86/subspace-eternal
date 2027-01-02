@@ -152,6 +152,8 @@ pub struct Session {
     pub screen: (u16, u16),
     screen_told: (u16, u16),
     received: u32,
+    /// How many messages were positions of several ships at once.
+    together: u32,
 }
 
 impl Session {
@@ -191,6 +193,7 @@ impl Session {
             screen_told: (0, 0),
             logged: now,
             received: 0,
+            together: 0,
         }
     }
 
@@ -270,7 +273,7 @@ impl Session {
             if last {
                 self.gift = None;
             }
-            self.send(true, &ToServer::Gift { last, data });
+            self.link.send_bulk(ToServer::Gift { last, data }.encode());
         }
     }
 
@@ -546,6 +549,12 @@ impl Session {
                 game.squads.retain(|s| s.0 != here);
                 self.others.retain(|o| o.server != id);
             }
+            ToClient::Positions(all) => {
+                self.together += 1;
+                for (id, at) in all {
+                    self.hear(ToClient::Position { id, at }, game, chat, now);
+                }
+            }
             ToClient::Position { id, at } => {
                 let Some(o) = self.others.iter_mut().find(|o| o.server == id) else {
                     return;
@@ -646,8 +655,13 @@ impl Session {
                 }
                 let here = o.here;
                 let killer = killer.unwrap_or(here);
+                let blow = death.blow.and_then(|b| {
+                    let owner = self.anyone(b.owner, game)?;
+                    wire::sim_blow(&b, owner, game.world.tick, clock)
+                });
+                let state = wire::dead_state(&death);
                 game.world
-                    .outside(|w| w.died_remote(here, killer, &wire::dead_state(&death)));
+                    .outside(|w| w.died_remote(here, killer, &state, blow));
             }
             ToClient::Greens(list) => {
                 let new = list.iter().filter_map(|g| {
@@ -670,6 +684,11 @@ impl Session {
                 let list = &mut game.world.greens.list;
                 if let Some(i) = list.iter().position(|g| (g.px, g.py) == at) {
                     list.remove(i);
+                }
+            }
+            ToClient::GreenTaken { id, prize } => {
+                if let Some(by) = self.anyone(id, game) {
+                    game.world.outside(|w| w.share_prize(by, prize.into()));
                 }
             }
             ToClient::Doors(closed) => game.world.outside(|w| w.set_doors(closed)),
@@ -816,6 +835,7 @@ impl Session {
             self.next_sync = now.wrapping_add(if self.asked < few { soon } else { SYNC });
         }
         if let Some(time) = self.clock.server_tick(now) {
+            game.world.clock_ahead = time.wrapping_sub(game.world.tick);
             for o in &self.others {
                 let silent = |t: u32| time.wrapping_sub(t) as i32 >= UNHEARD;
                 if o.at.is_some_and(silent) {
@@ -863,10 +883,13 @@ impl Session {
         if now.wrapping_sub(self.logged) >= 1000 {
             self.logged = now;
             crate::freeze_log::event(format_args!(
-                "lan: {} others={} messages={}",
+                "lan: {} others={} messages={} positions={} deaths={}",
                 self.lag_text(),
                 self.others.len(),
-                std::mem::take(&mut self.received)
+                std::mem::take(&mut self.received),
+                std::mem::take(&mut self.together),
+                // (Whose shot was still flying here, was gone, never came.)
+                game.world.take_blow_log()
             ));
         }
     }
@@ -896,11 +919,19 @@ impl Session {
                     }
                 }
                 Done::Died {
-                    killer, tick: at, ..
+                    killer,
+                    tick: at,
+                    blow,
+                    ..
                 } => {
-                    let time = clock.unwrap_or(0).wrapping_sub(tick.wrapping_sub(at));
+                    let t = clock.unwrap_or(0);
+                    let time = t.wrapping_sub(tick.wrapping_sub(at));
+                    let blow = blow.and_then(|b| {
+                        let owner = self.server_id(b.owner, game)?;
+                        Some(wire::blow(&b, owner, tick, t))
+                    });
                     let killer = self.server_id(killer, game).unwrap_or(self.welcome.id);
-                    let death = wire::death(game.player(), killer, time);
+                    let death = wire::death(game.player(), killer, time, blow);
                     self.teller.again();
                     self.send(true, &ToServer::Died(death));
                 }
@@ -948,6 +979,7 @@ impl Session {
                 }
                 // Only a beacon says these; damage was told above.
                 Done::Bricks { .. }
+                | Done::Took { .. }
                 | Done::Doom { .. }
                 | Done::Limit { .. }
                 | Done::Order { .. }
@@ -3016,6 +3048,36 @@ mod tests {
         }
     }
 
+    /// A green is his teammates' too, over the network: another pilot's and a
+    /// bot's (`PrizeShareLimit`).
+    #[test]
+    fn a_teammate_shares_his_green() {
+        let mut l = Lan::new(1, 0, 0);
+        let (a, b, c) = (l.join("Ann", 1), l.join("Bob", 2), l.join("Cid", 3));
+        l.run(3000, &[]);
+        let team = |i: usize| l.pilots[i].game.player().frequency;
+        assert!(team(a) == team(c) && team(a) != team(b));
+        let repel = sim::prize::Prize::Repel as i32;
+        l.set(|w| {
+            for s in &mut w.ships {
+                s.weapons.prize_share_limit = 20_000;
+                s.weapons.max_repel = 200;
+            }
+            for g in &mut w.greens.list {
+                g.prize_id = repel;
+            }
+        });
+        // (The zone tells of the changed greens.)
+        l.run(50, &[]);
+        let repels = |l: &Lan, i: usize| l.pilots[i].game.ship().repels;
+        let was = [a, b, c].map(|i| repels(&l, i));
+        let green = l.pilots[a].game.world.greens.list[0];
+        l.put(a, green.x, green.y);
+        l.run(20, &[]);
+        let now = [a, b, c].map(|i| repels(&l, i));
+        assert_eq!(now, [was[0] + 1, was[1], was[2] + 1]);
+    }
+
     #[test]
     fn flags_are_carried_dropped_and_won_for_all() {
         let mut l = Lan::new(2, 0, 0);
@@ -3519,6 +3581,120 @@ mod tests {
         if delay == 0 {
             l.agree();
         }
+    }
+
+    /// Whoever blows up on a player's screen was hit there too: by a shot, or
+    /// by a blast around him. Three games, so that luck doesn't decide.
+    fn nobody_dies_unhit(delay: u32, loss: u32, jitter: u32) {
+        // (Each begins another moment before she joins.)
+        let games = [0, 150, 310].map(|early| {
+            std::thread::spawn(move || {
+                let mut l = Lan::zone("trench", delay, loss, jitter);
+                l.run(early, &[]);
+                unhit_deaths(l, 18_000, delay, jitter)
+            })
+        });
+        let (mut unhit, mut deaths) = (0, 0);
+        for game in games {
+            let (u, d) = game.join().unwrap();
+            (unhit, deaths) = (unhit + u, deaths + d);
+        }
+        assert!(deaths > 300);
+        assert!(unhit * 25 <= deaths, "{unhit} of {deaths}");
+    }
+
+    /// How many died without a hit on a player's screen, and how many died.
+    fn unhit_deaths(mut l: Lan, ticks: u32, delay: u32, jitter: u32) -> (usize, usize) {
+        let a = l.join("Ann", 1);
+        let (mut hits, mut deaths) = (Vec::new(), Vec::new());
+        for t in 0..ticks {
+            l.tick(&[]);
+            let p = &mut l.pilots[a];
+            if t == 4000 && p.game.mode.wasp().is_some() {
+                let line = Sent {
+                    kind: Kind::Public,
+                    to: None,
+                    text: ".startkw".into(),
+                };
+                p.session.say(&line, None, &p.game);
+            }
+            let w = &l.pilots[a].game.world;
+            for e in &w.events {
+                match e {
+                    Event::Explosion(e) => {
+                        // How far it reaches; a thor a step further. (And he
+                        // may have moved on a little since.)
+                        let steps = e.kind.bomb().map(|b| {
+                            let thor = matches!(e.kind, sim::weapon::WeaponKind::Thor(_));
+                            i64::from(b.level) + 1 + i64::from(thor)
+                        });
+                        let pixels = i64::from(w.arena.weapons.bomb_explode_pixels);
+                        let blast = steps.map(|n| (n * pixels + 40) * UNITS_PER_PIXEL);
+                        hits.push((t, e.hit_player, blast, e.x, e.y));
+                    }
+                    Event::Killed { player, .. } => {
+                        let s = &w.players[*player as usize].ship;
+                        deaths.push((t, *player, s.x, s.y));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // (The hit may show a little before or after, by the way's length;
+        // what got lost is sent again a round trip later.)
+        let late = 3 + 3 * delay + jitter;
+        let unhit = (deaths.iter())
+            .filter(|&&(t, p, x, y)| {
+                !hits.iter().any(|&(at, hit, blast, hx, hy)| {
+                    let off = (hx - x).abs().max((hy - y).abs());
+                    at.abs_diff(t) <= late && (hit == Some(p) || blast.is_some_and(|b| off < b))
+                })
+            })
+            .count();
+        println!("{unhit} of {} deaths without a hit", deaths.len());
+        (unhit, deaths.len())
+    }
+
+    /// Not only the Trench bots: every set that comes with the game (owner,
+    /// 2027-01-02), over a bad connection. (Not Killer Wasp, where nobody died
+    /// in minutes of this.)
+    #[test]
+    fn bots_of_every_set_die_of_shots_we_see() {
+        let (delay, loss, jitter) = (8, 2, 4);
+        let (mut unhit, mut deaths) = (0, 0);
+        for set in bots::set::builtin_sets() {
+            if set.name == bots::set::KILLER_WASP_SET {
+                continue;
+            }
+            // (Those of the Trench fight for a base.)
+            let zone = if set.name.starts_with("TW") {
+                "trench"
+            } else {
+                "svs"
+            };
+            let l = Lan::zone(zone, delay, loss, jitter);
+            {
+                let g = &mut l.host.0.borrow_mut().game;
+                g.world.arena.flags.max_per_team = 0;
+                g.bots.lineup.load(&set);
+                g.bots.lineup.deploy_all = true;
+            }
+            print!("{}: ", set.name);
+            let (u, d) = unhit_deaths(l, 12_000, delay, jitter);
+            (unhit, deaths) = (unhit + u, deaths + d);
+        }
+        assert!(deaths > 200, "{deaths}");
+        assert!(unhit * 50 <= deaths, "{unhit} of {deaths}");
+    }
+
+    #[test]
+    fn bots_die_of_shots_we_see() {
+        nobody_dies_unhit(0, 0, 0);
+    }
+
+    #[test]
+    fn bots_die_of_shots_we_see_over_a_bad_connection() {
+        nobody_dies_unhit(8, 2, 4);
     }
 
     #[test]
@@ -4624,7 +4800,8 @@ mod tests {
             let me = g.me;
             g.world.warp_to_tile(me, x, 300, false);
         }
-        l.run(100, &[]);
+        // (Until both have heard of each other, on a slow line too.)
+        l.run(100 + 6 * delay, &[]);
         let turning = Input {
             forward: true,
             right: true,
@@ -4649,8 +4826,26 @@ mod tests {
         l.run(100, &[]);
         let (x, y) = (l.error(a, b), l.error(b, a));
         println!("delay {delay}: worst {worst} px flying, {x} and {y} px coasting");
-        assert!(x <= 2 && y <= 2, "{x} and {y} pixels off");
+        // (On a line that wavers, the clocks may be a tick or two apart.)
+        let most = 2 + i64::from(jitter.div_ceil(3));
+        assert!(x <= most && y <= most, "{x} and {y} pixels off");
         assert!(worst <= 40, "{worst} pixels off while flying");
+    }
+
+    /// So a wormhole sends everybody round the same place (`SwitchTime`).
+    #[test]
+    fn everybody_has_the_same_clock() {
+        for (delay, loss, jitter) in [(0, 0, 0), (15, 5, 6)] {
+            let mut l = Lan::new(delay, loss, jitter);
+            l.join("Ann", 4_000_000_000);
+            l.join("Bob", 17);
+            l.run(300, &[]);
+            let host = l.host.0.borrow().game.world.shared_clock();
+            for p in &l.pilots {
+                let off = p.game.world.shared_clock().wrapping_sub(host) as i32;
+                assert!(off.abs() <= 3 + jitter as i32, "{off} ticks off");
+            }
+        }
     }
 
     #[test]

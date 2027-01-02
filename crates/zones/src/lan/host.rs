@@ -118,6 +118,8 @@ pub struct Host {
     out: Vec<Out>,
     /// Ticks between the bots' positions.
     wait: u32,
+    /// When they were last told.
+    told_at: u32,
     /// The server's clock at the last tick.
     now: u32,
     // What everybody was told last.
@@ -146,6 +148,7 @@ impl Host {
     pub fn new(game: Game, version: &str) -> Host {
         Host {
             wait: wire::position_wait(&game.cfg),
+            told_at: 0,
             now: 0,
             game,
             people: Vec::new(),
@@ -418,10 +421,12 @@ impl Host {
                     player,
                     killer,
                     tick: at,
+                    blow,
                 } => {
                     let time = now.wrapping_sub(tick.wrapping_sub(at));
                     let p = &self.game.world.players[player as usize];
-                    let death = wire::death(p, killer, time);
+                    let blow = blow.map(|b| wire::blow(&b, b.owner, tick, now));
+                    let death = wire::death(p, killer, time, blow);
                     if let Some(b) = self.bots.iter_mut().find(|b| b.id == player) {
                         b.teller.again();
                         b.at = None;
@@ -496,6 +501,13 @@ impl Host {
                     self.say(To::One(player), true, ToClient::Limit(items));
                 }
                 Sent::Doom { player } => self.say(To::One(player), true, ToClient::Doom),
+                Sent::Took { player, prize } => {
+                    let m = ToClient::GreenTaken {
+                        id: player,
+                        prize: prize as i8,
+                    };
+                    self.say(To::Others(player), true, m);
+                }
                 // Only players' computers say these.
                 Sent::Press(_)
                 | Sent::Picked { .. }
@@ -538,10 +550,17 @@ impl Host {
         }
     }
 
+    /// All bots tell at the same moment, so that it goes in one packet; who
+    /// has just appeared, at once.
     fn tell_positions(&mut self, now: u32) {
+        let due = now.wrapping_sub(self.told_at) >= self.wait;
+        if due {
+            self.told_at = now;
+        }
+        let wait = if due { 1 } else { i32::MAX as u32 };
         for b in &mut self.bots {
             let p = &self.game.world.players[b.id as usize];
-            if let Some(at) = b.teller.tell(p, now, self.wait) {
+            if let Some(at) = b.teller.tell(p, now, wait) {
                 b.at = Some(at);
                 self.out.push(Out {
                     to: To::All,
@@ -958,6 +977,21 @@ impl Arena for Host {
         Ok(())
     }
 
+    /// As ASSS (`game.c`, `extralen`): by `Misc:SeeEnergy`; who watches may
+    /// look at anybody.
+    fn sees(&self, viewer: &Flying, id: u16) -> bool {
+        use sim::settings::SeeEnergy;
+        let w = &self.game.world;
+        viewer.spectating
+            || match w.arena.see_energy {
+                SeeEnergy::Everybody => true,
+                SeeEnergy::Team => {
+                    (w.players.get(id as usize)).is_some_and(|p| p.frequency == viewer.freq)
+                }
+                SeeEnergy::Nobody | SeeEnergy::Watched => false,
+            }
+    }
+
     fn position_range(&self) -> i64 {
         // (Everybody sees the whole board, and there are few.)
         if self.game.mode.wasp().is_some() {
@@ -1255,7 +1289,7 @@ impl Arena for Host {
                 if (w.players.get(d.killer as usize)).is_none_or(|k| k.left) {
                     death.killer = id;
                 }
-                w.outside(|w| w.died_remote(id, death.killer, &wire::dead_state(&death)));
+                w.outside(|w| w.died_remote(id, death.killer, &wire::dead_state(&death), None));
                 if (self.people.iter()).any(|p| p.id == id && p.obeyed != p.warps) {
                     self.game.mode.missed_warp(id);
                 }
@@ -1265,8 +1299,11 @@ impl Arena for Host {
                 let at = (i64::from(*x), i64::from(*y));
                 let list = &mut w.greens.list;
                 if let Some(i) = list.iter().position(|g| (g.px, g.py) == at) {
-                    list.remove(i);
+                    let prize = list.remove(i).prize_id;
                     self.recorder.used(id, Number::Greens);
+                    w.outside(|w| w.share_prize(id, prize));
+                    let prize = prize as i8;
+                    self.say(To::Others(id), true, ToClient::GreenTaken { id, prize });
                 }
             }
             ToServer::Used(item) => {
@@ -1422,6 +1459,8 @@ impl Arena for Host {
 
     fn tick(&mut self, now: u32) {
         self.now = now;
+        let world = &mut self.game.world;
+        world.clock_ahead = now.wrapping_sub(world.tick);
         let people: Vec<u16> = self.people.iter().map(|p| p.id).collect();
         self.game.host_tick(&people);
         self.recorder.tick(&self.game, &self.game.mode_out);

@@ -636,8 +636,11 @@ pub fn use_burst(c: &mut Ctx) -> Status {
 }
 
 /// Warp out (to our portal if one is laid).
+/// Without a portal it takes full energy, as for everybody.
 pub fn warp_out(c: &mut Ctx) -> Status {
-    if !item_ok(c) {
+    let p = me(c);
+    let ready = p.ship.portal.is_some() || !c.world.as_original() || p.ship.is_max_energy();
+    if !item_ok(c) || !ready {
         return Failure;
     }
     c.bb.wish.press.warp = true;
@@ -822,6 +825,21 @@ mod tests {
             };
             f(&mut ctx)
         }
+    }
+
+    /// Without full energy the key does nothing: no time is lost on it.
+    #[test]
+    fn warps_out_only_when_it_can() {
+        let mut w = duel(0, (8000, 8200));
+        let skill = Skill::Hard;
+        let me = &mut w.players[0].ship;
+        me.energy = me.max_energy;
+        assert_eq!(Bot::new(skill).run(&w, 0, warp_out), Status::Success);
+        let me = &mut w.players[0].ship;
+        me.energy = me.max_energy - 1;
+        let mut tired = Bot::new(skill);
+        assert_eq!(tired.run(&w, 0, warp_out), Status::Failure);
+        assert_eq!(tired.bb.timer(Timer::Defense), 0);
     }
 
     /// Me (id 0, freq 0) at (8000, 8000) px facing `rotation`; enemy (id

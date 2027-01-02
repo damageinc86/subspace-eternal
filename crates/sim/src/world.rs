@@ -22,12 +22,12 @@ use crate::flaggame::FlagGame;
 use crate::greens::{Collector, Greens, SeedSource};
 use crate::map::{on_radar, Brick, TileMap};
 use crate::player::Player;
-use crate::prize::{apply_prize, death_prize_id, Prize, PRIZE_COUNT};
-use crate::remote::{Role, Sent, Shot};
+use crate::prize::{apply_prize, by_continuum, death_prize_id, Prize, LOST_BY_DAMAGE, PRIZE_COUNT};
+use crate::remote::{Blow, Role, Sent, Shot};
 use crate::rng::VieRng;
 use crate::settings::{ArenaSettings, BrickMode, ShipKind, ShipSettings};
 use crate::ship::{flags, Input, ENERGY_UNITS};
-use crate::spawn::spawn_tile;
+use crate::spawn::{spawn_tile, spawn_tile_about};
 use crate::trig::scaled;
 use crate::weapon::{
     BombWeapon, BulletWeapon, Class, Explosion, Repelled, Target, WeaponKind, Weapons,
@@ -207,6 +207,10 @@ pub enum Event {
         prize: Prize,
         negative: bool,
         at_limit: bool,
+        /// How much of its most the ship has now.
+        percent: Option<u8>,
+        /// A teammate took the green.
+        shared: bool,
     },
 }
 
@@ -230,6 +234,9 @@ pub struct World {
     /// Doors opening and closing (`crate::doors`).
     pub doors: crate::doors::Doors,
     pub tick: u32,
+    /// The server's clock minus `tick`, in an online game: for what everybody
+    /// there must see alike ([`World::shared_clock`]).
+    pub clock_ahead: u32,
     /// What happened during the last tick.
     pub events: Vec<Event>,
     /// Each player's map regions (index = player id).
@@ -241,6 +248,9 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// The mode's weapons have rules of its own (Killer Wasp): what was brought
+    /// in line with the original on 2027-01-02 leaves it alone.
+    pub own_rules: bool,
     /// Bots who make room for people on a full team (Killer Wasp; empty
     /// elsewhere).
     pub yielding: Vec<u16>,
@@ -252,6 +262,13 @@ pub struct World {
     /// What players of this computer did that the others must hear about,
     /// until LAN play takes it (nothing when playing alone).
     pub sent: Vec<crate::remote::Sent>,
+    /// Deaths whose shot hasn't come yet: who, by what, and since when.
+    pub(crate) blows: Vec<(u16, Blow, u32)>,
+    /// What went off lately on a player's screen, and when.
+    pub(crate) gone: Vec<(Explosion, u32)>,
+    /// For the session log: deaths whose shot was still flying, whose shot had
+    /// to be shown again, and whose shot never came.
+    pub(crate) blow_log: [u32; 3],
     /// Players who ever came in ([`Player::stay`]).
     stays: u32,
     /// What came from other computers since the last tick: the next one's
@@ -292,7 +309,12 @@ impl World {
             yielding: Vec::new(),
             duties: Vec::new(),
             role: Default::default(),
+            clock_ahead: 0,
+            own_rules: false,
             sent: Vec::new(),
+            blows: Vec::new(),
+            gone: Vec::new(),
+            blow_log: [0; 3],
             stays: 0,
             arrived: Vec::new(),
             sniper_rng: crate::sniper::SniperRng(1),
@@ -322,7 +344,7 @@ impl World {
         if newly == 0 {
             return;
         }
-        let count = self.player_count();
+        let count = self.start_crowd();
         for i in 0..self.players.len() {
             let p = &self.players[i];
             if !p.in_game || p.is_dead() || p.left || p.remote.is_some() {
@@ -447,6 +469,11 @@ impl World {
         self.players.iter().filter(|p| !p.left).count() as u32
     }
 
+    /// The players [`spawn_tile`] reckons with.
+    fn start_crowd(&self) -> u32 {
+        crate::spawn::crowd(self.player_count(), self.as_original())
+    }
+
     /// Change a player's ship: its weapons vanish and the new ship appears
     /// at a start position next tick.
     pub fn change_ship(&mut self, id: u16, kind: ShipKind) {
@@ -540,7 +567,7 @@ impl World {
             return;
         }
         let s = self.settings_of(i);
-        let count = self.player_count();
+        let count = self.start_crowd();
         let (tx, ty) = spawn_tile(
             &self.arena,
             &self.map,
@@ -650,19 +677,29 @@ impl World {
         // 1. Timers and movement. A ship whose centre lands on a wormhole's
         // centre goes through: to a start position with 20% of its energy
         // (C nullspace / zero `PlayerManager`).
-        let count = self.player_count();
+        let count = self.start_crowd();
         for i in 0..self.players.len() {
             let s = self.settings_of(i);
             self.players[i].move_tick(&s, &self.arena, &self.map);
             let p = &self.players[i];
             if p.remote.is_none() && p.in_game && !p.is_dead() && p.ship.in_wormhole(&self.map) {
-                let (tx, ty) = spawn_tile(
+                // For `SwitchTime` the place is drawn from the same number,
+                // which is the same on all computers (Continuum 0x43c6be).
+                let keeps = self.arena.weapons.wormhole_switch_time;
+                let (seed, spread) = if keeps > 0 && self.as_original() {
+                    let own = self.tick.wrapping_mul(128) ^ u32::from(p.id);
+                    (self.shared_clock() / keeps, Some(own))
+                } else {
+                    (self.tick, None)
+                };
+                let (tx, ty) = spawn_tile_about(
                     &self.arena,
                     &self.map,
                     s.radius_pixels(),
                     p.frequency,
                     count,
-                    self.tick as i32,
+                    seed as i32,
+                    spread,
                 );
                 let p = &mut self.players[i];
                 p.ship.x = tx * UNITS_PER_TILE;
@@ -690,7 +727,8 @@ impl World {
         self.weapons = weapons;
 
         // 4. Controls and firing.
-        let count = self.player_count();
+        let original = self.as_original();
+        let count = self.start_crowd();
         for i in 0..self.players.len() {
             let mut input = inputs.get(i).copied().unwrap_or_default();
             input = self.duty_input(i, input);
@@ -720,8 +758,17 @@ impl World {
                 let sh = &self.players[i].ship;
                 (sh.multifire, sh.status)
             };
-            let controlled =
-                self.players[i].control_tick(input, &s, &self.arena, &self.map, self.tick, count);
+            // Only this tick's turn goes at another rate; the ship keeps its own.
+            let p = &mut self.players[i];
+            let own = p.ship.rotation_rate;
+            let flies = original && p.in_game && !p.is_dead() && !p.left && p.remote.is_none();
+            if flies {
+                p.ship.rotation_rate = p.ship.turn_rate(input.left != input.right);
+            }
+            let controlled = p.control_tick(input, &s, &self.arena, &self.map, self.tick, count);
+            if flies {
+                self.players[i].ship.rotation_rate = own;
+            }
             if !controlled {
                 if was_out && self.players[i].in_game {
                     self.duty_home(i);
@@ -823,7 +870,7 @@ impl World {
         let green_count = if self.green_players > 0 {
             self.green_players
         } else {
-            count
+            self.player_count()
         };
         if let Some(seed) = self.seed_source.as_mut().and_then(SeedSource::tick) {
             self.greens.set_seed(seed);
@@ -836,6 +883,13 @@ impl World {
             .tick(&collectors, &self.arena, &self.map, green_count);
         for (player, id) in taken {
             self.take_prize(player as usize, id);
+            // (A member's word of it goes to the host: [`Sent::Picked`].)
+            if self.role != Role::Member {
+                self.share_prize(player, id);
+            }
+            if self.role == Role::Host {
+                self.sent.push(Sent::Took { player, prize: id });
+            }
         }
         if self.role == Role::Member {
             for &(px, py) in &self.greens.picked {
@@ -850,6 +904,7 @@ impl World {
     /// Move `weapons` (the arena's, or shots catching up) one tick: what
     /// they hit, push and damage.
     pub(crate) fn weapons_tick(&mut self, weapons: &mut Weapons) {
+        weapons.own_rules = self.own_rules;
         let targets = self.targets();
         let mut explosions = Vec::new();
         let mut repelled = Vec::new();
@@ -871,10 +926,18 @@ impl World {
             self.events.push(Event::Repelled { player });
         }
 
+        self.explode_all(&explosions);
+    }
+
+    /// These went off: everybody takes his damage.
+    pub(crate) fn explode_all(&mut self, explosions: &[Explosion]) {
+        if self.role == Role::Member && !explosions.is_empty() {
+            self.remember_gone(explosions);
+        }
         for e in explosions {
-            self.events.push(Event::Explosion(e));
+            self.events.push(Event::Explosion(*e));
             for i in 0..self.players.len() {
-                self.apply_damage(i, &e);
+                self.apply_damage(i, e);
             }
         }
     }
@@ -1035,8 +1098,8 @@ impl World {
     }
 
     /// Whether an enemy's antiwarp (or the settling after a warp) stops
-    /// player `i` warping: an enemy within `AntiWarpPixels` in a straight
-    /// line who is also in the radar's view (nullspace `IsAntiwarped`).
+    /// player `i` warping: an enemy less than `AntiWarpPixels` away, across and
+    /// down (Killer Wasp: in a straight line, and in the radar's view).
     pub fn antiwarped(&self, i: usize) -> bool {
         self.players[i].ship.fake_antiwarp_ticks > 0 || self.antiwarped_by(i).is_some()
     }
@@ -1066,27 +1129,63 @@ impl World {
             return None;
         }
         let reach = self.arena.weapons.antiwarp_pixels as i64 * UNITS_PER_PIXEL;
+        // A square round him, whatever the radar shows (Continuum, 0x454430).
+        let square = self.as_original();
         let stops = |p: &&Player| {
             p.frequency != me.frequency
                 && !region(p.id as usize).no_antiwarp
                 && p.in_game
                 && !p.is_dead()
                 && p.ship.status & flags::ANTIWARP != 0
-                && on_radar(me.ship.x, p.ship.x)
-                && on_radar(me.ship.y, p.ship.y)
                 && {
                     let dx = me.ship.x - p.ship.x;
                     let dy = me.ship.y - p.ship.y;
-                    dx * dx + dy * dy <= reach * reach
+                    if square {
+                        dx.abs() < reach && dy.abs() < reach
+                    } else {
+                        on_radar(me.ship.x, p.ship.x)
+                            && on_radar(me.ship.y, p.ship.y)
+                            && dx * dx + dy * dy <= reach * reach
+                    }
                 }
         };
         self.players.iter().find(stops).map(|p| p.id)
+    }
+
+    /// Whether `Bomb:BombSafety` lets player `i` fire a bomb, mine or thor now:
+    /// no enemy may be within so many times 18 pixels of him, across or down:
+    /// 1 for a plain bomb, `ProximityDistance` and the level for a proximity
+    /// bomb, and 3 more for a thor (Continuum, 0x43a950).
+    pub fn bomb_safe(&self, i: usize, thor: bool) -> bool {
+        let a = &self.arena.weapons;
+        if !a.bomb_safety || !self.as_original() {
+            return true;
+        }
+        let me = &self.players[i];
+        let set = i64::from(a.proximity_distance);
+        let steps = if thor {
+            set + 3
+        } else if me.ship.capability & flags::PROXIMITY != 0 {
+            set + i64::from(me.ship.bombs) - 1
+        } else {
+            1
+        };
+        let reach = steps * 18 * UNITS_PER_PIXEL;
+        !self.players.iter().any(|p| {
+            p.frequency != me.frequency
+                && p.in_game
+                && !p.left
+                && !p.is_dead()
+                && (p.ship.x - me.ship.x).abs() < reach
+                && (p.ship.y - me.ship.y).abs() < reach
+        })
     }
 
     /// The firing part of the controls (nullspace-rs `fire_weapons`).
     /// Returns the weapon to create, if any; items that don't make a weapon
     /// (rocket, portal, warp, brick) act here.
     fn fire(&mut self, i: usize, input: Input, s: &ShipSettings) -> Option<WeaponKind> {
+        let original = self.as_original();
         let w = &s.weapons;
         let a = self.arena.weapons;
         let in_safe = {
@@ -1102,7 +1201,9 @@ impl World {
         let flagger = self.players[i].ship.flags > 0;
         let mut bomb_delay = w.bomb_fire_delay as u32;
         if flagger && fa.flagger_bomb_fire_delay > 0 {
-            bomb_delay += fa.flagger_bomb_fire_delay as u32;
+            // (In place of the ship's own: Continuum, 0x422f63.)
+            let own = if original { 0 } else { bomb_delay };
+            bomb_delay = own + fa.flagger_bomb_fire_delay as u32;
         }
         let gun_up = (flagger && fa.flagger_gun_upgrade) as u8;
         let bomb_up = (flagger && fa.flagger_bomb_upgrade) as u8;
@@ -1123,6 +1224,7 @@ impl World {
             *cr = REPEL_DELAY_TICKS;
         };
 
+        let thor_safe = self.bomb_safe(i, true);
         {
             let sh = &mut self.players[i].ship;
             if input.repel && sh.repel_cooldown == 0 && sh.repels > 0 {
@@ -1139,7 +1241,7 @@ impl World {
                 }
                 item_cooldowns(&mut cd_bomb, &mut cd_item, &mut cd_bullet, &mut cd_repel);
             }
-            if input.thor && sh.bomb_cooldown == 0 && sh.thors > 0 && can_fast_shoot {
+            if input.thor && sh.bomb_cooldown == 0 && sh.thors > 0 && can_fast_shoot && thor_safe {
                 kind = Some(WeaponKind::Thor(BombWeapon::new(0, false, false, 0)));
                 if !in_safe {
                     sh.thors -= 1;
@@ -1181,11 +1283,17 @@ impl World {
             cd_bomb = bomb_delay;
             cd_item = bomb_delay;
             cd_bullet = bomb_delay;
+            if original {
+                self.players[i].ship.hold_fire(bomb_delay);
+            }
         }
 
         {
+            // (Not before he could fire again: Continuum 0x422fc3.)
+            let waits = self.as_original();
             let sh = &mut self.players[i].ship;
-            if input.rocket && sh.rocket_ticks == 0 && sh.rockets > 0 {
+            let waits = waits && (sh.item_cooldown > 0 || cd_item > 0);
+            if input.rocket && sh.rocket_ticks == 0 && sh.rockets > 0 && !waits {
                 sh.rockets -= 1;
                 sh.rocket_ticks = w.rocket_time as u32;
                 self.events.push(Event::RocketStarted { player: i as u16 });
@@ -1203,6 +1311,9 @@ impl World {
             cd_bomb = cd_bomb.max(60);
             cd_item = cd_item.max(60);
             cd_bullet = cd_bullet.max(60);
+            if original {
+                self.players[i].ship.hold_fire(REPEL_DELAY_TICKS);
+            }
             self.events.push(Event::PortalPlaced { player: i as u16 });
             if self.role == Role::Member {
                 self.sent.push(Sent::Portal { player: i as u16 });
@@ -1211,14 +1322,29 @@ impl World {
 
         if input.warp && self.warp_off {
             self.notice(i, "Warping is off in this game mode.");
-        } else if input.warp && !self.stopped_by_antiwarp(i) {
-            self.warp(i, &mut cd_bomb, &mut cd_item, &mut cd_bullet);
+        } else if input.warp
+            && !(input.portal && self.as_original())
+            && !self.stopped_by_antiwarp(i)
+        {
+            // (Portal and warp on one key only drop the portal: C nullspace
+            // `ShipController`.)
+            let warped = self.warp(i);
+            if warped && self.as_original() {
+                // His weapons wait (Continuum, 0x423c03).
+                self.players[i].ship.hold_fire(REPEL_DELAY_TICKS);
+            } else if warped {
+                cd_bomb = cd_bomb.max(REPEL_DELAY_TICKS);
+                cd_item = cd_item.max(REPEL_DELAY_TICKS);
+                cd_bullet = cd_bullet.max(REPEL_DELAY_TICKS);
+            }
         }
 
         let mut cost: i64 = 0;
         let sh = self.players[i].ship;
         let super_power = sh.super_ticks > 0;
         let energy_ok = |cost: i64| super_power || sh.energy as i64 >= cost;
+        // (Too close to somebody: Continuum 0x423138 asks before the energy.)
+        let bomb_safe = self.bomb_safe(i, false);
 
         if input.bullet && sh.bullet_cooldown == 0 && sh.guns > 0 && can_fast_shoot {
             let multi = sh.multifire && sh.capability & flags::MULTIFIRE != 0;
@@ -1268,7 +1394,10 @@ impl World {
             b
         };
 
-        if input.mine && sh.bomb_cooldown == 0 && sh.bombs > 0 {
+        if (input.mine || input.bomb) && sh.bomb_cooldown == 0 && sh.bombs > 0 && !bomb_safe {
+            kind = None;
+        }
+        if input.mine && sh.bomb_cooldown == 0 && sh.bombs > 0 && bomb_safe {
             let p = &self.players[i];
             let check = self.weapons.mine_check(
                 p.id,
@@ -1282,7 +1411,9 @@ impl World {
                 Ok(()) => {
                     let mut b = bomb_for(true, &sh);
                     b.init_seed(sh.x, sh.y, sh.vx, sh.vy, sh.direction(), 0, p.frequency);
-                    let level = b.level as i64;
+                    // (A flagger's better bomb costs no more.)
+                    let paid = if original { sh.bombs - 1 } else { b.level };
+                    let level = i64::from(paid);
                     kind = Some(if sh.capability & flags::PROXIMITY != 0 {
                         WeaponKind::ProximityBomb(b)
                     } else {
@@ -1323,9 +1454,10 @@ impl World {
             }
         }
 
-        if input.bomb && sh.bomb_cooldown == 0 && sh.bombs > 0 {
+        if input.bomb && sh.bomb_cooldown == 0 && sh.bombs > 0 && bomb_safe {
             let b = bomb_for(false, &sh);
-            let level = b.level as i64;
+            let paid = if original { sh.bombs - 1 } else { b.level };
+            let level = i64::from(paid);
             kind = Some(if sh.capability & flags::PROXIMITY != 0 {
                 WeaponKind::ProximityBomb(b)
             } else {
@@ -1411,6 +1543,11 @@ impl World {
     /// `[PrizeWeight]`, never a bad one) and every client drops it where the
     /// ship died, if the ship was moving (C nullspace `OnPlayerDeathPkt`).
     pub fn kill(&mut self, i: usize, killer: u16) {
+        self.kill_by(i, killer, None);
+    }
+
+    /// The same, by this weapon.
+    fn kill_by(&mut self, i: usize, killer: u16, by: Option<(&Explosion, Class)>) {
         let arena = self.arena;
         let tick = self.tick;
         let killer_freq = self.players.get(killer as usize).map(|k| k.frequency);
@@ -1425,7 +1562,17 @@ impl World {
                 player: i as u16,
                 killer,
                 tick,
+                blow: by.map(|(e, weapon)| Blow {
+                    owner: e.owner,
+                    weapon,
+                    x: e.x / UNITS_PER_PIXEL,
+                    y: e.y / UNITS_PER_PIXEL,
+                    tick: e.fired_tick,
+                }),
             });
+        }
+        if first_death && killer as usize != i {
+            self.killed_for_time(i, killer);
         }
         if !member {
             // The server counts before the flags change hands (ASSS asks
@@ -1497,17 +1644,41 @@ impl World {
         });
     }
 
+    /// A flagger's drop timer starts again when he kills somebody worth
+    /// `FlagDropResetReward` points or carrying flags (Continuum, 0x42793e).
+    fn killed_for_time(&mut self, i: usize, killer: u16) {
+        let fs = self.arena.flags;
+        let Some(k) = self.players.get(killer as usize) else {
+            return;
+        };
+        if !self.as_original() || k.ship.flags == 0 || fs.flag_drop_delay <= 0 {
+            return;
+        }
+        let worth = self.kill_worth(i, killer).unwrap_or(0);
+        if worth >= i64::from(fs.flag_drop_reset_reward) || self.players[i].ship.flags > 0 {
+            self.players[killer as usize].ship.flag_timer = fs.flag_drop_delay as u32;
+        }
+    }
+
     /// The points `killer` gets for killing player `i` (ASSS
     /// `points_kill.c`).
     fn give_kill_points(&mut self, i: usize, killer: u16) {
-        let r = self.arena.kill_points;
-        let k = killer as usize;
-        let Some(by) = self.players.get(k).filter(|p| !p.left && k != i) else {
+        let Some(points) = self.kill_worth(i, killer) else {
             return;
         };
+        let p = &mut self.players[killer as usize];
+        p.points = p.points.saturating_add(points);
+        p.kill_points = p.kill_points.saturating_add(points);
+    }
+
+    /// The same as a number; `None`: no kill that counts.
+    fn kill_worth(&self, i: usize, killer: u16) -> Option<i64> {
+        let r = self.arena.kill_points;
+        let k = killer as usize;
+        let by = self.players.get(k).filter(|p| !p.left && k != i)?;
         let team = by.frequency;
         if team == self.players[i].frequency && !r.team_kills {
-            return;
+            return None;
         }
         let bounty = i64::from(self.players[i].ship.bounty);
         let mut points = if r.fixed == -1 { bounty } else { r.fixed };
@@ -1517,14 +1688,55 @@ impl World {
                 + g.carried_by(killer) as i64 * r.per_carried_flag
                 + self.flags_of_team(team) as i64 * r.per_team_flag;
         }
-        let p = &mut self.players[k];
-        p.points = p.points.saturating_add(points);
-        p.kill_points = p.kill_points.saturating_add(points);
+        Some(points)
+    }
+
+    /// Player `by` took the prize `id`: his teammates flown here get it too
+    /// (`PrizeShareLimit`). As Continuum (0x43a2f0): who has less bounty than
+    /// his ship's limit and isn't in a safe zone, and who rides on him in any
+    /// case; never a warp, and to the others no glue, super, shields or bricks.
+    pub fn share_prize(&mut self, by: u16, id: i32) {
+        const WARP: u32 = Prize::Warp as u32;
+        let kind = id.unsigned_abs();
+        let [thor, burst, brick] = self.arena.weapons.dont_share;
+        let kept = (thor && kind == Prize::Thor as u32)
+            || (burst && kind == Prize::Burst as u32)
+            || (brick && kind == Prize::Brick as u32);
+        if !self.as_original() || id == 0 || kind == WARP || kept {
+            return;
+        }
+        let Some(team) = self.players.get(by as usize).map(|p| p.frequency) else {
+            return;
+        };
+        let own = [
+            Prize::EngineShutdown,
+            Prize::Super,
+            Prize::Shields,
+            Prize::Brick,
+        ];
+        let own = own.iter().any(|p| *p as u32 == kind);
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let here = p.remote.is_none() && p.in_game && !p.left && !p.is_dead();
+            if !here || p.id == by || p.frequency != team {
+                continue;
+            }
+            let limit = self.ships[p.kind.index()].weapons.prize_share_limit;
+            let rides = p.attached_to == Some(by);
+            if rides || !own && !p.ship.safe && p.ship.bounty < limit {
+                self.give_prize(i, id, true);
+            }
+        }
     }
 
     /// Player `i` picks up prize `id`: its effect, bounty accounting, and
     /// a move to a start position for Warp.
     pub fn take_prize(&mut self, i: usize, id: i32) {
+        self.give_prize(i, id, false);
+    }
+
+    fn give_prize(&mut self, i: usize, id: i32, shared: bool) {
+        let original = self.as_original();
         let s = self.settings_of(i);
         let arena = self.arena;
         let tick = self.tick;
@@ -1540,7 +1752,11 @@ impl World {
         {
             return;
         }
-        let result = if arena.sniper_1996 && Prize::from_id(id) == Some(Prize::Antiwarp) {
+        // The Cloak bonus is the Spider's alone; any other ship gets Ghosting
+        // from it (0x4154e4).
+        let ghost = Prize::from_id(id) == Some(Prize::Antiwarp)
+            || id == Prize::Cloak as i32 && s.weapons.cloak_status == 0;
+        let result = if arena.sniper_1996 && ghost {
             // The existing prize slot and Shift+End key are reused only as
             // transport for Ghost; it never grants actual antiwarp.
             if id < 0 {
@@ -1582,6 +1798,7 @@ impl World {
                 prize,
                 negative: id < 0,
                 at_limit: active != 0,
+                percent: None,
             })
         } else if arena.sniper_1996 && Prize::from_id(id) == Some(Prize::EngineShutdown) {
             // Both original glue paths replace the timer and stop motion
@@ -1594,7 +1811,10 @@ impl World {
                 prize: Prize::EngineShutdown,
                 negative: id < 0,
                 at_limit: false,
+                percent: None,
             })
+        } else if original {
+            by_continuum(&s, &arena, &mut p.ship, tick, id, false)
         } else {
             apply_prize(&s, &arena, &mut p.ship, tick, id)
         };
@@ -1607,11 +1827,12 @@ impl World {
             if id > 0 {
                 p.ship.bounty = p.ship.bounty.saturating_add(1);
             }
-        } else {
+        } else if id > 0 || !original {
+            // (A bad one doesn't count: Continuum, 0x430f49.)
             p.ship.bounty = p.ship.bounty.wrapping_add(1);
         }
         if r.prize == Prize::Warp && !r.negative && !self.warp_off {
-            let count = self.player_count();
+            let count = self.start_crowd();
             let (tx, ty) = spawn_tile(
                 &self.arena,
                 &self.map,
@@ -1632,13 +1853,30 @@ impl World {
             prize: r.prize,
             negative: r.negative,
             at_limit: r.at_limit,
+            percent: r.percent,
+            shared,
         });
     }
 
+    /// The server's clock: the same for everybody in an online game.
+    pub fn shared_clock(&self) -> u32 {
+        self.tick.wrapping_add(self.clock_ahead)
+    }
+
+    /// Whether what was brought in line with the original on 2027-01-02 counts
+    /// here: not in Killer Wasp, nor in Sniper, which plays as the program of
+    /// 1996 did (owner, 2027-01-02).
+    pub fn as_original(&self) -> bool {
+        !self.own_rules && !self.arena.sniper_1996
+    }
+
     /// The warp key: to the portal if one is set (free), otherwise to a
-    /// start position, which needs full energy and leaves 1 point.
-    fn warp(&mut self, i: usize, cd_bomb: &mut u32, cd_item: &mut u32, cd_bullet: &mut u32) {
-        let count = self.player_count();
+    /// start position, which needs full energy and leaves 1 point. Whether he
+    /// went.
+    fn warp(&mut self, i: usize) -> bool {
+        let original = self.as_original();
+        let sniper = self.arena.sniper_1996;
+        let count = self.start_crowd();
         let s = self.settings_of(i);
         let p = &self.players[i];
         let (target, use_energy) = match p.ship.portal {
@@ -1657,7 +1895,7 @@ impl World {
         };
         if use_energy && !p.ship.is_max_energy() {
             self.notice(i, "Not enough energy to warp.");
-            return;
+            return false;
         }
         let settle = self.arena.weapons.antiwarp_settle_delay as u32;
         let p = &mut self.players[i];
@@ -1668,16 +1906,17 @@ impl World {
         p.ship.x = target.0;
         p.ship.y = target.1;
         p.flash();
-        *cd_bomb = (*cd_bomb).max(REPEL_DELAY_TICKS);
-        *cd_item = (*cd_item).max(REPEL_DELAY_TICKS);
-        *cd_bullet = (*cd_bullet).max(REPEL_DELAY_TICKS);
         if use_energy {
-            p.ship.energy = ENERGY_UNITS;
+            // (Nothing is left, in the program of 1996 as well.)
+            p.ship.energy = if sniper || original { 0 } else { ENERGY_UNITS };
             p.ship.vx = 0;
             p.ship.vy = 0;
+        }
+        if use_energy || original {
             p.ship.fake_antiwarp_ticks = settle;
         }
         self.events.push(Event::Warped { player: i as u16 });
+        true
     }
 
     /// Lay the bricks a ship drops, as the ASSS server does
@@ -1827,6 +2066,15 @@ impl World {
         let a = self.arena.weapons;
         let tick = self.tick;
         let sniper = self.arena.sniper_1996;
+        // A blast is round: by the true distance (C nullspace `OnWeaponHit`).
+        let original = self.as_original();
+        let distance = |dx: i64, dy: i64| {
+            if !original {
+                return dx.abs().max(dy.abs()) / UNITS_PER_PIXEL;
+            }
+            let (dx, dy) = (i128::from(dx), i128::from(dy));
+            crate::isqrt((dx * dx + dy * dy) as u128) as i64 / UNITS_PER_PIXEL
+        };
         let shooter = self
             .players
             .get(e.owner as usize)
@@ -1842,7 +2090,9 @@ impl World {
             return;
         }
         let p = &self.players[i];
-        if p.remote.is_some() || !p.in_game || p.is_dead() || p.ship.energy == 0 {
+        // (In Continuum and the program of 1996 a ship lives on with exactly 0.)
+        let empty = self.own_rules && p.ship.energy == 0;
+        if p.remote.is_some() || !p.in_game || p.is_dead() || empty {
             return;
         }
         if let Some(d) = self.duty(i as u16) {
@@ -1869,9 +2119,18 @@ impl World {
                 }
             }
             WeaponKind::Shrapnel { level, .. } if hit_me => {
-                let alive = a.bullet_alive_time as i64 - e.remaining_ticks as i64;
+                // (A repel gives it its time again, but not its youth.)
+                let alive = if original {
+                    i64::from(e.flown)
+                } else {
+                    a.bullet_alive_time as i64 - e.remaining_ticks as i64
+                };
                 if alive <= 25 {
                     a.inactive_shrap_damage as i64 * *level as i64
+                } else if sniper {
+                    // As a bullet of its level (0x41344f).
+                    self.sniper_rng
+                        .bullet_damage(*level, a.bullet_damage_level.saturating_add(1000))
                 } else {
                     let d = a.bullet_damage_level as i64
                         + a.bullet_damage_upgrade as i64 * *level as i64;
@@ -1888,11 +2147,18 @@ impl World {
                 if b.emp {
                     full = full * a.ebomb_damage_percent as i64 / 1000;
                 }
-                if b.remaining_bounces > 0 {
+                let bounces = if original {
+                    b.bouncer && !matches!(e.kind, WeaponKind::Thor(_))
+                } else {
+                    b.remaining_bounces > 0
+                };
+                if bounces {
                     full = full * a.bouncing_bomb_damage_percent as i64 / 1000;
                 }
-                let pixels = a.bomb_explode_pixels as i64 * (1 + level);
-                let dist = (mx - e.x).abs().max((my - e.y).abs()) / UNITS_PER_PIXEL;
+                // (A thor's is 5 steps wide: Continuum, 0x43aee4.)
+                let thor = original && matches!(e.kind, WeaponKind::Thor(_));
+                let pixels = a.bomb_explode_pixels as i64 * (1 + level + i64::from(thor));
+                let dist = distance(mx - e.x, my - e.y);
                 if sniper {
                     crate::sniper::bomb_damage(full, pixels, mx - e.x, my - e.y)
                 } else if pixels > 0 && dist < pixels {
@@ -1901,7 +2167,7 @@ impl World {
                     // hitting itself).
                     if e.owner != me {
                         if let Some((sx, sy, true)) = shooter {
-                            let sd = (sx - e.x).abs().max((sy - e.y).abs()) / UNITS_PER_PIXEL;
+                            let sd = distance(sx - e.x, sy - e.y);
                             if sd < pixels {
                                 d = (d - (pixels - sd) * (full / pixels) / 2).max(0);
                             }
@@ -1910,7 +2176,9 @@ impl World {
                     if d > 0 && b.emp && e.owner != me && full != 0 {
                         let emp = a.ebomb_shutdown_time as i64 * d / full;
                         if emp > 0 && !in_safe {
-                            p.ship.emp_ticks = emp as u32;
+                            // (The longer one stays: Continuum, 0x43ad2f.)
+                            let left = if original { p.ship.emp_ticks } else { 0 };
+                            p.ship.emp_ticks = left.max(emp as u32);
                         }
                     }
                     d
@@ -1953,9 +2221,10 @@ impl World {
         let is_bomb = e.kind.bomb().is_some();
         let weapon = Class::of(&e.kind).unwrap_or(Class::Bullet);
         let energy = p.ship.energy as i64;
-        // Your own bomb can't kill you: it leaves 1 point.
+        // Your own bomb can't kill you: it leaves nothing, which is enough to
+        // live on (Killer Wasp, Sniper: 1 point).
         if damage > energy && !in_safe && is_bomb && e.owner == me {
-            p.ship.energy = ENERGY_UNITS;
+            p.ship.energy = if original { 0 } else { ENERGY_UNITS };
             self.events.push(Event::Damaged {
                 player: me,
                 bomb: true,
@@ -1977,16 +2246,23 @@ impl World {
             by: e.owner,
             weapon,
         });
-        let dead = p.ship.energy == 0;
+        let dead = if self.own_rules {
+            p.ship.energy == 0
+        } else {
+            damage > energy
+        };
         self.tell_hurt(me, e.owner, weapon, damage);
         let p = &mut self.players[i];
         if dead {
-            self.kill(me as usize, e.owner);
+            self.kill_by(me as usize, e.owner, Some((e, weapon)));
             return;
         }
 
         // A hit may knock a prize off a ship with bounty.
         let factor = s.weapons.damage_factor as i64;
+        // (Not off a ship that had all its energy, or all but 10 points:
+        // Continuum, 0x444e53.)
+        let full = original && energy >= i64::from(p.ship.max_energy) - 10 * ENERGY_UNITS as i64;
         if sniper {
             if let Some(choice) = self.sniper_rng.downgrade_choice(
                 damage,
@@ -2000,23 +2276,29 @@ impl World {
                     });
                 }
             }
-        } else if p.ship.bounty > 0 && factor > 0 {
+        } else if (original || p.ship.bounty > 0) && factor > 0 && !full {
             let chance = ((factor * 200_000) / damage + 1) as u32;
             let mut rng = VieRng::xorshift((mx as i32 ^ my as i32 ^ tick as i32) as u32);
             if chance > 0 && rng.is_multiple_of(chance) {
-                let mut id = 7;
-                while matches!(id, 7 | 13 | 14 | 17 | 18 | 25) {
-                    rng = VieRng::xorshift(rng);
-                    id = (rng % PRIZE_COUNT as u32) as i32;
-                }
                 let arena = self.arena;
-                if let Some(r) = apply_prize(&s, &arena, &mut p.ship, tick, -id) {
+                let result = if original {
+                    // It costs 1 bounty, whether there is something to lose or
+                    // not (Continuum, 0x4450c6).
+                    rng = VieRng::xorshift(rng);
+                    p.ship.bounty = p.ship.bounty.saturating_sub(1);
+                    let id = LOST_BY_DAMAGE[rng as usize % LOST_BY_DAMAGE.len()];
+                    by_continuum(&s, &arena, &mut p.ship, tick, -id, true)
+                } else {
+                    let mut id = 7;
+                    while matches!(id, 7 | 13 | 14 | 17 | 18 | 25) {
+                        rng = VieRng::xorshift(rng);
+                        id = (rng % PRIZE_COUNT as u32) as i32;
+                    }
+                    apply_prize(&s, &arena, &mut p.ship, tick, -id)
+                };
+                if let Some(r) = result {
                     if r.prize != Prize::None && !r.prize.message(true).is_empty() {
-                        let text = format!(
-                            "DAMAGE: {}{}",
-                            r.prize.message(true),
-                            if r.at_limit { " MIN" } else { "" }
-                        );
+                        let text = format!("DAMAGE: {}{}", r.prize.message(true), r.suffix());
                         self.events.push(Event::Notice { player: me, text });
                     }
                 }
@@ -2112,6 +2394,9 @@ mod tests {
 
         let mut normal = world();
         let bounty = normal.players[0].ship.bounty;
+        normal.take_prize(0, -(Prize::Energy as i32));
+        assert_eq!(normal.players[0].ship.bounty, bounty);
+        normal.own_rules = true;
         normal.take_prize(0, -(Prize::Energy as i32));
         assert_eq!(normal.players[0].ship.bounty, bounty + 1);
     }
@@ -2457,7 +2742,7 @@ mod tests {
         assert!(w.weapons.list.iter().any(|x| x.kind.bomb().is_some()));
         // Facing up: pushed down by BombThrust.
         assert_eq!((sh.vx, sh.vy), (vx, vy + 300));
-        // A bomb going off right on the ship at low energy leaves 1 point.
+        // A bomb going off right on the ship at low energy leaves nothing, and it lives.
         let me = w.players[0].ship;
         w.players[0].ship.energy = 10_000;
         let e = Explosion {
@@ -2470,9 +2755,10 @@ mod tests {
             remaining_ticks: 100,
             harmless: false,
             fired_tick: 0,
+            flown: 100,
         };
         w.apply_damage(0, &e);
-        assert_eq!(w.players[0].ship.energy, 1000);
+        assert_eq!(w.players[0].ship.energy, 0);
         assert!(!w.players[0].is_dead());
     }
 
@@ -2493,6 +2779,7 @@ mod tests {
             remaining_ticks: 100,
             harmless: false,
             fired_tick: 0,
+            flown: 100,
         };
         w.events.clear();
         w.apply_damage(0, &e);
@@ -2523,6 +2810,7 @@ mod tests {
             remaining_ticks: 100,
             harmless: false,
             fired_tick: 0,
+            flown: 100,
         };
         w.apply_damage(0, &shot(1));
         // BulletDamageLevel 200 + BulletDamageUpgrade 100 x level 1.
@@ -2554,6 +2842,7 @@ mod tests {
             remaining_ticks: 100,
             harmless: false,
             fired_tick: 0,
+            flown: 100,
         };
         w.events.clear();
         w.apply_damage(0, &shot);
@@ -2621,11 +2910,15 @@ mod tests {
             .events
             .iter()
             .any(|e| matches!(e, Event::Notice { text, .. } if text.contains("Not enough"))));
-        w.players[0].ship.energy = w.players[0].ship.max_energy;
-        w.players[0].ship.recharge = 0;
+        // He may try again at once, his bomb loaded or not; then his weapons
+        // wait half a second (Continuum).
+        let ship = &mut w.players[0].ship;
+        (ship.energy, ship.recharge, ship.bomb_cooldown) = (ship.max_energy, 0, 20);
         w.step(&[warp]);
         assert!(w.events.contains(&Event::Warped { player: 0 }));
-        assert_eq!(w.players[0].ship.energy, 1000);
+        let ship = w.players[0].ship;
+        assert_eq!((ship.bomb_cooldown, ship.bullet_cooldown), (50, 50));
+        assert_eq!(ship.energy, 0);
 
         // Portal: drop it, fly away, warp back for free.
         w.players[0].ship.portals = 1;
@@ -2641,6 +2934,660 @@ mod tests {
             here.0 / UNITS_PER_TILE
         );
         assert!(p.portal.is_none());
+    }
+
+    #[test]
+    fn the_settling_begins_at_a_portal_too() {
+        for portal in [false, true] {
+            let mut w = world();
+            w.arena.weapons.antiwarp_settle_delay = 30;
+            let ship = &mut w.players[0].ship;
+            ship.energy = ship.max_energy;
+            ship.portal = portal.then_some((ship.x, ship.y));
+            ship.portal_ticks = 1000;
+            w.step(&[press(|i| i.warp = true)]);
+            assert!(w.events.contains(&Event::Warped { player: 0 }));
+            let waits = (0..100).take_while(|_| {
+                w.step(&[]);
+                w.antiwarped(0)
+            });
+            assert!((28..=31).contains(&waits.count()), "portal {portal}");
+        }
+    }
+
+    #[test]
+    fn portal_and_warp_on_one_key_only_drop_the_portal() {
+        let mut w = world();
+        w.players[0].ship.portals = 1;
+        w.players[0].ship.energy = w.players[0].ship.max_energy;
+        let both = press(|i| (i.portal, i.warp) = (true, true));
+        w.step(&[both]);
+        assert!(w.events.contains(&Event::PortalPlaced { player: 0 }));
+        assert!(!w.events.contains(&Event::Warped { player: 0 }));
+        // None left: the key still doesn't warp.
+        w.step(&[both]);
+        assert!(!w.events.contains(&Event::Warped { player: 0 }));
+        assert!(w.players[0].ship.portal.is_some());
+    }
+
+    /// Ships start all over the middle 256 tiles, not in one small spot (owner,
+    /// 2027-01-02).
+    #[test]
+    fn sniper_ships_start_spread_out() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let (mut low, mut high) = ((1024, 1024), (0, 0));
+        for seed in 1..3000 {
+            let (x, y) = spawn_tile(&w.arena, &w.map, 14, 0, 4, seed * 7919);
+            low = (low.0.min(x), low.1.min(y));
+            high = (high.0.max(x), high.1.max(y));
+        }
+        for (low, high) in [(low.0, high.0), (low.1, high.1)] {
+            assert!((240..=276).contains(&(high - low)), "{low} to {high}");
+            assert!((low + high - 1024).abs() < 20, "{low} to {high}");
+        }
+    }
+
+    /// Sniper and Killer Wasp warp as they did before.
+    #[test]
+    fn modes_of_their_own_warp_as_before() {
+        for sniper in [false, true] {
+            let mut w = world();
+            (w.own_rules, w.arena.sniper_1996) = (!sniper, sniper);
+            w.arena.weapons.antiwarp_settle_delay = 30;
+            let ship = &mut w.players[0].ship;
+            (ship.energy, ship.bomb_cooldown) = (ship.max_energy / 2, 20);
+            let warp = press(|i| i.warp = true);
+            w.step(&[warp]);
+            assert_eq!(w.players[0].ship.bomb_cooldown, 19, "a try costs nothing");
+            w.step(&[]);
+            w.players[0].ship.energy = w.players[0].ship.max_energy;
+            w.step(&[warp]);
+            assert!(w.events.contains(&Event::Warped { player: 0 }), "{sniper}");
+            w.step(&[]);
+            // Both keys: the portal is laid and used at once, with no settling.
+            let ship = &mut w.players[0].ship;
+            (ship.portals, ship.fake_antiwarp_ticks) = (1, 0);
+            w.step(&[press(|i| (i.portal, i.warp) = (true, true))]);
+            assert!(w.events.contains(&Event::Warped { player: 0 }));
+            assert!(w.players[0].ship.portal.is_none() && !w.antiwarped(0));
+        }
+    }
+
+    #[test]
+    fn a_rocket_waits_until_the_ship_can_fire() {
+        for own_rules in [false, true] {
+            let mut w = world();
+            w.own_rules = own_rules;
+            w.players[0].ship.rockets = 1;
+            w.step(&[press(|i| i.bullet = true)]);
+            w.step(&[press(|i| i.rocket = true)]);
+            let started = |w: &World| w.events.contains(&Event::RocketStarted { player: 0 });
+            assert_eq!(started(&w), own_rules);
+            for _ in 0..200 {
+                w.step(&[]);
+            }
+            w.step(&[press(|i| i.rocket = true)]);
+            assert_eq!(started(&w), !own_rules);
+        }
+    }
+
+    #[test]
+    fn bomb_safety_holds_bombs_back_while_somebody_is_close() {
+        // Whether it leaves, with an enemy `off` pixels away.
+        let fires = |off: i64, prox: bool, safety: bool, key: fn(&mut Input)| {
+            let mut w = three_players();
+            let (x, y) = (w.players[0].ship.x, w.players[0].ship.y);
+            w.arena.weapons.bomb_safety = safety;
+            w.arena.weapons.proximity_distance = 3;
+            w.players[2].ship.x = 0;
+            let other = &mut w.players[1].ship;
+            (other.x, other.y, other.vx, other.vy) = (x + off * UNITS_PER_PIXEL, y, 0, 0);
+            let ship = &mut w.players[0].ship;
+            (ship.bombs, ship.thors, ship.vx, ship.vy) = (1, 1, 0, 0);
+            if prox {
+                ship.capability |= flags::PROXIMITY;
+            }
+            w.step(&[press(key)]);
+            w.events.iter().any(|e| matches!(e, Event::Fired { .. }))
+        };
+        let bomb = |i: &mut Input| i.bomb = true;
+        assert!(!fires(53, true, true, bomb) && fires(54, true, true, bomb));
+        assert!(!fires(17, false, true, bomb) && fires(18, false, true, bomb));
+        let mine = |i: &mut Input| i.mine = true;
+        assert!(!fires(53, true, true, mine) && fires(54, true, true, mine));
+        let thor = |i: &mut Input| i.thor = true;
+        assert!(!fires(107, true, true, thor) && fires(108, true, true, thor));
+        assert!(fires(5, true, false, bomb), "the zone doesn't ask for it");
+    }
+
+    #[test]
+    fn a_green_goes_to_teammates_of_little_bounty() {
+        let mut w = World::new(TileMap::empty());
+        for f in [0, 0, 0, 0, 1, 0] {
+            w.add_player(ShipKind::Warbird, f);
+        }
+        w.ships[0].weapons.prize_share_limit = 10;
+        for _ in 0..2 {
+            w.step(&[]);
+        }
+        for p in &mut w.players {
+            p.ship.bounty = 0;
+            p.ship.repels = 0;
+        }
+        w.players[2].ship.bounty = 10;
+        w.players[3].ship.safe = true;
+        (w.players[5].ship.bounty, w.players[5].attached_to) = (10, Some(0));
+        let repel = Prize::Repel as i32;
+        w.share_prize(0, repel);
+        let has: Vec<u8> = w.players.iter().map(|p| p.ship.repels).collect();
+        // Not the taker himself, a rich one, one in a safe zone or an enemy; but
+        // whoever rides on him.
+        assert_eq!(has, [0, 1, 0, 0, 0, 1]);
+        assert_eq!(w.players[1].ship.bounty, 1);
+        assert!(w
+            .events
+            .iter()
+            .all(|e| !matches!(e, Event::PrizeTaken { shared: false, .. })));
+        // Warps, and for all but the rider super, shields, glue and bricks.
+        w.share_prize(0, Prize::Shields as i32);
+        assert_eq!(w.players[1].ship.shield_ticks, 0);
+        let at = (w.players[1].ship.x, w.players[1].ship.y);
+        w.share_prize(0, Prize::Warp as i32);
+        assert_eq!((w.players[1].ship.x, w.players[1].ship.y), at);
+        // The zone keeps thors to who takes them.
+        w.arena.weapons.dont_share = [true, false, false];
+        w.share_prize(0, Prize::Thor as i32);
+        assert_eq!(w.players[1].ship.thors, 0);
+        // Killer Wasp as it was.
+        w.own_rules = true;
+        w.share_prize(0, repel);
+        assert_eq!(w.players[1].ship.repels, 1);
+    }
+
+    #[test]
+    fn a_ship_lives_on_with_nothing_left() {
+        for (own_rules, lives) in [(false, true), (true, false)] {
+            let mut w = three_players();
+            w.own_rules = own_rules;
+            w.arena.weapons.exact_damage = true;
+            let hit = |w: &World| Explosion {
+                kind: WeaponKind::Bullet(BulletWeapon {
+                    level: 0,
+                    multi: false,
+                    link: None,
+                }),
+                x: w.players[1].ship.x,
+                y: w.players[1].ship.y,
+                owner: 0,
+                frequency: 0,
+                hit_player: Some(1),
+                remaining_ticks: 100,
+                harmless: false,
+                fired_tick: 0,
+                flown: 100,
+            };
+            w.players[1].ship.energy = w.arena.weapons.bullet_damage_level as u32;
+            let e = hit(&w);
+            w.apply_damage(1, &e);
+            assert_eq!(w.players[1].ship.energy, 0);
+            assert_eq!(!w.players[1].is_dead(), lives);
+            if lives {
+                let e = hit(&w);
+                w.apply_damage(1, &e);
+                assert!(w.players[1].is_dead(), "the next one kills");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hit_on_a_full_ship_knocks_nothing_off() {
+        // Whether any of many hits cost something, at so much less than all.
+        let loses = |less: u32| {
+            let mut w = three_players();
+            w.ships[0].weapons.damage_factor = 1;
+            w.arena.weapons.exact_damage = true;
+            (0..3000u32).any(|t| {
+                w.tick = t;
+                w.events.clear();
+                let ship = &mut w.players[1].ship;
+                (ship.bounty, ship.max_energy) = (50, 20_000_000);
+                ship.energy = ship.max_energy - less * ENERGY_UNITS;
+                let e = Explosion {
+                    kind: WeaponKind::Bullet(BulletWeapon {
+                        level: 2,
+                        multi: false,
+                        link: None,
+                    }),
+                    x: ship.x,
+                    y: ship.y,
+                    owner: 0,
+                    frequency: 0,
+                    hit_player: Some(1),
+                    remaining_ticks: 100,
+                    harmless: false,
+                    fired_tick: 0,
+                    flown: 100,
+                };
+                w.apply_damage(1, &e);
+                (w.events.iter())
+                    .any(|e| matches!(e, Event::Notice { text, .. } if text.contains("DAMAGE")))
+            })
+        };
+        assert!(!loses(0) && !loses(10) && loses(11));
+    }
+
+    #[test]
+    fn bouncing_bombs_hurt_by_their_percentage_all_the_way() {
+        let damage = |bounces: u32, left: u32, own_rules: bool| {
+            let mut w = three_players();
+            w.own_rules = own_rules;
+            w.arena.weapons.bouncing_bomb_damage_percent = 500;
+            let ship = &mut w.players[1].ship;
+            (ship.max_energy, ship.energy) = (20_000_000, 20_000_000);
+            let (x, y) = (ship.x, ship.y);
+            let mut b = BombWeapon::new(0, false, false, bounces);
+            b.remaining_bounces = left;
+            w.players[0].ship.x = 0;
+            let e = Explosion {
+                kind: WeaponKind::Bomb(b),
+                x,
+                y,
+                owner: 0,
+                frequency: 0,
+                hit_player: Some(1),
+                remaining_ticks: 100,
+                harmless: false,
+                fired_tick: 0,
+                flown: 100,
+            };
+            w.apply_damage(1, &e);
+            20_000 - w.players[1].ship.energy / ENERGY_UNITS
+        };
+        let whole = damage(0, 0, false);
+        assert!(damage(1, 1, false) < whole && damage(1, 0, false) < whole);
+        assert_eq!(
+            damage(1, 0, true),
+            damage(0, 0, true),
+            "Killer Wasp as it was"
+        );
+    }
+
+    #[test]
+    fn a_good_kill_gives_a_flagger_his_time_back() {
+        let time = |bounty: u16, flags: u16, own_rules: bool| {
+            let mut w = three_players();
+            w.own_rules = own_rules;
+            (
+                w.arena.flags.flag_drop_delay,
+                w.arena.flags.flag_drop_reset_reward,
+            ) = (1000, 20);
+            w.arena.kill_points.fixed = -1;
+            let ship = &mut w.players[0].ship;
+            (ship.flags, ship.flag_timer) = (1, 5);
+            let other = &mut w.players[1].ship;
+            (other.bounty, other.flags) = (bounty, flags);
+            w.kill(1, 0);
+            w.players[0].ship.flag_timer
+        };
+        assert_eq!((time(19, 0, false), time(20, 0, false)), (5, 1000));
+        assert_eq!(time(1, 2, false), 1000, "he carried flags");
+        assert_eq!(time(50, 0, true), 5, "Killer Wasp as it was");
+    }
+
+    #[test]
+    fn damage_costs_bounty_and_takes_without_it_too() {
+        // (bounty left, something lost) after the first hit that takes.
+        let after = |bounty: u16| {
+            let mut w = three_players();
+            w.ships[0].weapons.damage_factor = 1;
+            (0..5000u32).find_map(|t| {
+                w.tick = t;
+                let ship = &mut w.players[1].ship;
+                (ship.bounty, ship.max_energy, ship.energy) = (bounty, 90_000_000, 20_000_000);
+                (ship.repels, ship.guns) = (3, 3);
+                let e = Explosion {
+                    kind: WeaponKind::Bullet(BulletWeapon {
+                        level: 2,
+                        multi: false,
+                        link: None,
+                    }),
+                    x: ship.x,
+                    y: ship.y,
+                    owner: 0,
+                    frequency: 0,
+                    hit_player: Some(1),
+                    remaining_ticks: 100,
+                    harmless: false,
+                    fired_tick: 0,
+                    flown: 100,
+                };
+                w.apply_damage(1, &e);
+                let ship = &w.players[1].ship;
+                let lost = ship.repels == 2 || ship.guns == 2;
+                lost.then_some(ship.bounty)
+            })
+        };
+        assert_eq!((after(50), after(0)), (Some(49), Some(0)));
+    }
+
+    #[test]
+    fn a_bad_green_adds_no_bounty() {
+        let mut w = world();
+        w.players[0].ship.bounty = 7;
+        w.take_prize(0, -(Prize::FullCharge as i32));
+        assert_eq!(w.players[0].ship.bounty, 7);
+        w.take_prize(0, Prize::FullCharge as i32);
+        assert_eq!(w.players[0].ship.bounty, 8);
+    }
+
+    #[test]
+    fn your_own_bomb_leaves_nothing_and_you_live_on() {
+        let mut w = world();
+        let ship = &mut w.players[0].ship;
+        ship.energy = 5_000;
+        let e = Explosion {
+            kind: WeaponKind::Bomb(BombWeapon::new(2, false, false, 0)),
+            x: ship.x,
+            y: ship.y,
+            owner: 0,
+            frequency: 0,
+            hit_player: None,
+            remaining_ticks: 100,
+            harmless: false,
+            fired_tick: 0,
+            flown: 100,
+        };
+        w.apply_damage(0, &e);
+        assert!(w.players[0].ship.energy == 0 && !w.players[0].is_dead());
+        // And it comes back.
+        for _ in 0..200 {
+            w.step(&[]);
+        }
+        assert_eq!(w.players[0].ship.energy, 80 * ENERGY_UNITS);
+    }
+
+    #[test]
+    fn a_flaggers_bombs_have_their_own_delay_and_the_usual_price() {
+        let fire = |flags: u16, own_rules: bool| {
+            let mut w = world();
+            w.own_rules = own_rules;
+            (
+                w.arena.flags.flagger_bomb_fire_delay,
+                w.arena.flags.flagger_bomb_upgrade,
+            ) = (30, true);
+            w.arena.flags.flagger_fire_cost_percent = 1000;
+            let weapons = &mut w.ships[0].weapons;
+            (weapons.bomb_fire_delay, weapons.bomb_fire_energy_upgrade) = (100, 50);
+            let ship = &mut w.players[0].ship;
+            (ship.bombs, ship.flags, ship.recharge) = (1, flags, 0);
+            let before = ship.energy;
+            w.step(&[press(|i| i.bomb = true)]);
+            let ship = &w.players[0].ship;
+            let level = w.weapons.list[0].kind.bomb().unwrap().level;
+            (ship.bomb_cooldown, before - ship.energy, level)
+        };
+        let (wait, cost, _) = fire(0, false);
+        assert_eq!(wait, 100);
+        assert_eq!(fire(1, false), (30, cost, 1));
+        assert_eq!(
+            fire(1, true),
+            (130, cost + 50_000, 1),
+            "Killer Wasp as it was"
+        );
+    }
+
+    #[test]
+    fn a_thors_blast_is_five_steps_wide() {
+        let hurts = |off: i64, own_rules: bool| {
+            let mut w = three_players();
+            w.own_rules = own_rules;
+            w.arena.weapons.bomb_explode_pixels = 80;
+            w.players[0].ship.x = 0;
+            let ship = w.players[1].ship;
+            let e = Explosion {
+                kind: WeaponKind::Thor(BombWeapon::new(0, false, false, 0)),
+                x: ship.x - off * UNITS_PER_PIXEL,
+                y: ship.y,
+                owner: 0,
+                frequency: 0,
+                hit_player: None,
+                remaining_ticks: 100,
+                harmless: false,
+                fired_tick: 0,
+                flown: 100,
+            };
+            w.apply_damage(1, &e);
+            w.players[1].ship.energy < ship.energy
+        };
+        assert!(hurts(399, false) && !hurts(400, false));
+        assert!(hurts(319, true) && !hurts(320, true));
+    }
+
+    #[test]
+    fn weapons_wait_after_a_portal_and_a_brick() {
+        for own_rules in [false, true] {
+            let wait = |f: fn(&mut Input)| {
+                let mut w = world();
+                w.own_rules = own_rules;
+                w.ships[0].weapons.bomb_fire_delay = 120;
+                let ship = &mut w.players[0].ship;
+                (ship.portals, ship.bricks) = (1, 1);
+                w.step(&[press(f)]);
+                let ship = &w.players[0].ship;
+                assert_eq!(ship.portals + ship.bricks, 1);
+                ship.bullet_cooldown
+            };
+            let (portal, brick) = if own_rules { (0, 0) } else { (50, 120) };
+            assert_eq!(wait(|i| i.portal = true), portal);
+            assert_eq!(wait(|i| i.brick = true), brick);
+        }
+    }
+
+    #[test]
+    fn of_two_emps_the_longer_stays() {
+        for (own_rules, longer) in [(false, true), (true, false)] {
+            let mut w = three_players();
+            w.own_rules = own_rules;
+            w.arena.weapons.ebomb_shutdown_time = 100;
+            w.players[0].ship.x = 0;
+            let ship = &mut w.players[1].ship;
+            (ship.max_energy, ship.energy, ship.emp_ticks) = (90_000_000, 90_000_000, 5000);
+            let e = Explosion {
+                kind: WeaponKind::Bomb(BombWeapon::new(0, false, true, 0)),
+                x: ship.x,
+                y: ship.y,
+                owner: 0,
+                frequency: 0,
+                hit_player: None,
+                remaining_ticks: 100,
+                harmless: false,
+                fired_tick: 0,
+                flown: 100,
+            };
+            w.apply_damage(1, &e);
+            assert_eq!(w.players[1].ship.emp_ticks == 5000, longer);
+        }
+    }
+
+    #[test]
+    fn a_turn_begins_at_half_speed() {
+        let steps = |own_rules: bool| {
+            let mut w = world();
+            w.own_rules = own_rules;
+            w.players[0].ship.rotation = 20_000;
+            let rate = i64::from(w.players[0].ship.rotation_rate);
+            let mut turn = |go: bool| {
+                let before = w.players[0].ship.rotation;
+                w.step(&[press(|i| i.right = go)]);
+                w.players[0].ship.rotation - before
+            };
+            let slow = (0..30).take_while(|_| turn(true) == rate / 2).count();
+            assert_eq!(turn(true), rate);
+            turn(false);
+            (slow, turn(true) == rate / 2)
+        };
+        assert_eq!(steps(false), (14, true), "and again after a break");
+        assert_eq!(steps(true), (0, false), "Killer Wasp as it was");
+        // What the bots count on.
+        for units in [300, 1_500, 9_000] {
+            let mut w = world();
+            w.players[0].ship.rotation = 20_000;
+            let wants = w.players[0].ship.ticks_to_turn(units, true);
+            for _ in 0..wants {
+                w.step(&[press(|i| i.right = true)]);
+            }
+            let ship = &w.players[0].ship;
+            let left = units - (ship.rotation - 20_000);
+            assert!(
+                (0..=i64::from(ship.rotation_rate)).contains(&left),
+                "{units}: {left}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ship_with_its_engines_shut_down_turns_slowly() {
+        let turn = |shut: u32, own_rules: bool| {
+            let mut w = world();
+            w.own_rules = own_rules;
+            let ship = &mut w.players[0].ship;
+            (ship.shutdown_ticks, ship.rotation, ship.turning) = (shut, 20_000, 20);
+            let rate = ship.rotation_rate;
+            w.step(&[press(|i| i.right = true)]);
+            let ship = &w.players[0].ship;
+            assert_eq!(ship.rotation_rate, rate, "it gets its own back");
+            (ship.rotation - 20_000, i64::from(rate))
+        };
+        assert_eq!(turn(100, false).0, 33);
+        let (by, rate) = turn(0, false);
+        assert!(by == rate && rate > 33);
+        let (by, rate) = turn(100, true);
+        assert_eq!(by, rate, "Killer Wasp as it was");
+    }
+
+    #[test]
+    fn the_start_square_grows_with_the_crowd() {
+        use crate::spawn::crowd;
+        let arena = crate::settings::ArenaSettings::svs();
+        let map = TileMap::empty();
+        let wide = |players: u32, original: bool| {
+            let x = |s: i32| spawn_tile(&arena, &map, 14, 0, crowd(players, original), s * 7919).0;
+            let all: Vec<i64> = (1..3000).map(x).collect();
+            all.iter().max().unwrap() - all.iter().min().unwrap()
+        };
+        assert_eq!(wide(7, true), wide(7, false));
+        // 0x2000 / 96 = 85 tiles more for every eight.
+        let more = wide(8, true) - wide(7, true);
+        assert!((75..=95).contains(&more), "{more}");
+        assert!(wide(16, false) - wide(7, false) < 15);
+    }
+
+    fn sniper() -> World {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        w.add_player(ShipKind::Warbird, 0);
+        w.add_player(ShipKind::Spider, 1);
+        for _ in 0..3 {
+            w.step(&[]);
+        }
+        w
+    }
+
+    /// What the program of 1996 does (owner, 2027-01-02: yes).
+    #[test]
+    fn sniper_ships_turn_as_in_1996() {
+        let turn = |glued: u32, shift: bool| {
+            let mut w = sniper();
+            let ship = &mut w.players[0].ship;
+            (ship.shutdown_ticks, ship.rotation, ship.recharge) = (glued, 20_000, 0);
+            ship.energy = ship.max_energy;
+            let before = ship.energy;
+            w.step(&[press(|i| {
+                (i.right, i.forward, i.afterburner) = (true, true, shift);
+            })]);
+            let ship = &w.players[0].ship;
+            (ship.rotation - 20_000, before - ship.energy)
+        };
+        let own = i64::from(sniper().players[0].ship.rotation_rate);
+        assert_eq!(turn(0, false), (own, 0));
+        let (by, cost) = turn(0, true);
+        assert!(by == 66 && cost > 0);
+        assert_eq!(
+            turn(500, true),
+            (33, 0),
+            "glued: slowly, and no afterburner"
+        );
+    }
+
+    #[test]
+    fn sniper_bonuses_and_shrapnel_are_as_in_1996() {
+        let mut w = sniper();
+        for id in [0, 1] {
+            w.take_prize(id, Prize::Cloak as i32);
+        }
+        let has = |w: &World, id: usize| w.players[id].ship.capability;
+        assert!(has(&w, 0) & flags::GHOST != 0 && has(&w, 0) & flags::CLOAK == 0);
+        assert!(has(&w, 1) & flags::CLOAK != 0);
+
+        // Warping leaves nothing, and nothing is enough to live.
+        let ship = &mut w.players[0].ship;
+        (ship.energy, ship.recharge) = (ship.max_energy, 0);
+        w.step(&[press(|i| i.warp = true)]);
+        assert!(w.events.contains(&Event::Warped { player: 0 }));
+        assert!(w.players[0].ship.energy == 0 && !w.players[0].is_dead());
+
+        let mut damage = |flown: u32| {
+            let ship = &mut w.players[0].ship;
+            ship.energy = ship.max_energy;
+            let e = Explosion {
+                kind: WeaponKind::Shrapnel {
+                    level: 0,
+                    bouncing: false,
+                },
+                x: ship.x,
+                y: ship.y,
+                owner: 1,
+                frequency: 1,
+                hit_player: Some(0),
+                remaining_ticks: 500 - flown,
+                harmless: false,
+                fired_tick: 0,
+                flown,
+            };
+            w.apply_damage(0, &e);
+            (w.players[0].ship.max_energy - w.players[0].ship.energy) / ENERGY_UNITS
+        };
+        let all: Vec<u32> = (0..300).map(|_| damage(100)).collect();
+        assert!(all.iter().max().unwrap() > &200 && all.iter().min().unwrap() < &20);
+        assert_eq!(damage(20), 0, "its first quarter second");
+
+        // Ordinary bonuses: one try every five seconds, in the middle, never a
+        // bad one, for 60 to 130 seconds.
+        let mut w = sniper();
+        w.greens.list.clear();
+        w.greens.set_seed(99);
+        for p in &mut w.players {
+            p.ship.x = 0;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for t in 0..60_000 {
+            w.greens.tick(&[], &w.arena, &w.map, 2);
+            assert!(w.greens.list.len() <= 16);
+            for g in &w.greens.list {
+                assert!((380..=643).contains(&g.x) && (380..=643).contains(&g.y));
+                assert!((1..=21).contains(&g.prize_id) && g.remaining_ticks < 13_000);
+                if g.age_ticks == 0 {
+                    assert!(g.remaining_ticks >= 6_000 && t % 500 == 499, "{t}");
+                }
+                seen.insert(g.prize_id);
+            }
+        }
+        assert!(seen.len() > 15, "{seen:?}");
     }
 
     #[test]
@@ -2862,6 +3809,46 @@ mod tests {
     }
 
     #[test]
+    fn a_wormhole_keeps_its_destination_for_switch_time() {
+        // Where a ship comes out that goes in at `clock`, by its own count
+        // `tick` (tiles).
+        let out = |keeps: u32, clock: u32, tick: u32, own_rules: bool| {
+            let mut w = svs_world();
+            w.arena.weapons.wormhole_switch_time = keeps;
+            w.own_rules = own_rules;
+            (w.tick, w.clock_ahead) = (tick, clock.wrapping_sub(tick));
+            let holes = &w.map.objects;
+            let wh = *(holes.iter().find(|o| o.id == crate::map::TILE_WORMHOLE)).unwrap();
+            let ship = &mut w.players[0].ship;
+            ship.x = (wh.x + 2) * UNITS_PER_TILE + 8 * UNITS_PER_PIXEL;
+            ship.y = (wh.y + 2) * UNITS_PER_TILE + 8 * UNITS_PER_PIXEL;
+            (ship.vx, ship.vy) = (0, 0);
+            w.step(&[Input::NONE]);
+            assert!(w.events.contains(&Event::Warped { player: 0 }));
+            let ship = &w.players[0].ship;
+            (ship.x / UNITS_PER_TILE, ship.y / UNITS_PER_TILE)
+        };
+        let far = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        // (A wall where he would come out means another place, as in
+        // Continuum: so most, not all.)
+        let near = |keeps, own_rules| {
+            let all = (0..40u32).filter(|n| {
+                let first = 1_000_000 + n * 1000;
+                let one = out(keeps, first + 3, 77 + n, own_rules);
+                let other = out(keeps, first + 990, 50_000 + 7 * n, own_rules);
+                far(one, other) < 20
+            });
+            all.count()
+        };
+        assert!(near(1000, false) >= 30, "{}", near(1000, false));
+        assert!(near(0, false) <= 8, "another each time");
+        assert!(near(1000, true) <= 8, "Killer Wasp as it was");
+        // And then it changes.
+        let places: Vec<_> = (0..10).map(|n| out(1000, 1000 * n + 5, 9, false)).collect();
+        assert!(places.windows(2).filter(|p| far(p[0], p[1]) >= 20).count() >= 7);
+    }
+
+    #[test]
     fn a_moving_ship_drops_a_death_green_where_it_died() {
         let mut w = world();
         let (x, y) = (500 * UNITS_PER_TILE + 3_456, 520 * UNITS_PER_TILE + 7_890);
@@ -3057,9 +4044,33 @@ mod region_effect_tests {
     /// A circle around the enemy's ship, within what the radar shows
     /// (nullspace `IsAntiwarped`, `Radar::InRadarView`).
     #[test]
-    fn antiwarp_reaches_in_a_circle_and_on_the_radar() {
+    fn antiwarp_reaches_in_a_square() {
+        let stopped = |enemy: (i64, i64)| {
+            let mut w = duel(vec![], (610, 600));
+            w.arena.weapons.antiwarp_pixels = 3200;
+            w.players[1].ship.status |= flags::ANTIWARP;
+            for (i, at) in [(500, 500), enemy].into_iter().enumerate() {
+                w.players[i].ship.x = at.0 * UNITS_PER_TILE;
+                w.players[i].ship.y = at.1 * UNITS_PER_TILE;
+            }
+            w.antiwarped(0)
+        };
+        // 200 tiles across and down, the last one not; more than the radar shows.
+        for (enemy, yes) in [
+            ((699, 500), true),
+            ((700, 500), false),
+            ((699, 301), true),
+            ((500, 300), false),
+        ] {
+            assert_eq!(stopped(enemy), yes, "{enemy:?}");
+        }
+    }
+
+    #[test]
+    fn killer_wasps_antiwarp_reaches_in_a_circle_and_on_the_radar() {
         let stopped = |px: i16, me: (i64, i64), enemy: (i64, i64)| {
             let mut w = duel(vec![], (610, 600));
+            w.own_rules = true;
             w.arena.weapons.antiwarp_pixels = px;
             w.players[1].ship.status |= flags::ANTIWARP;
             for (i, at) in [me, enemy].into_iter().enumerate() {
@@ -3152,7 +4163,36 @@ mod region_effect_tests {
             remaining_ticks: 100,
             harmless: false,
             fired_tick,
+            flown: 100,
         }
+    }
+
+    /// What a bomb `off` pixels away on both axes takes.
+    fn blast(off: i64, own_rules: bool) -> u32 {
+        let mut w = duel(vec![], (600, 585));
+        w.own_rules = own_rules;
+        w.players[1].ship.energy = 1_000_000_000;
+        w.players[1].ship.shield_ticks = 0;
+        w.players[0].ship.x = 0;
+        let mut e = bomb_on(&w, 1, w.tick);
+        e.x += off * UNITS_PER_PIXEL;
+        e.y += off * UNITS_PER_PIXEL;
+        w.apply_damage(1, &e);
+        1_000_000_000 - w.players[1].ship.energy
+    }
+
+    #[test]
+    fn a_blast_is_round() {
+        let w = duel(vec![], (600, 585));
+        let pixels = w.arena.weapons.bomb_explode_pixels as i64 * 3;
+        let corner = pixels * 8 / 10;
+        assert_eq!(blast(corner, false), 0, "out of the circle");
+        assert!(blast(corner, true) > 0, "in Killer Wasp's square");
+        assert_eq!(blast(0, false), blast(0, true));
+        let full = w.arena.weapons.bomb_damage_level as i64;
+        let far = crate::isqrt((2 * 30 * 30) as u128) as i64;
+        let want = (pixels - far) * (full / pixels);
+        assert_eq!(i64::from(blast(30, false)), want);
     }
 
     #[test]

@@ -1997,6 +1997,7 @@ mod tests {
             vx: 0,
             vy: 0,
             bounty: 0,
+            blow: None,
         };
         l.w.sent(&ToServer::Died(death));
         l.begin();

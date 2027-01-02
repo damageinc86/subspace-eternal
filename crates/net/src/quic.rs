@@ -1,6 +1,7 @@
 //! The real connection: QUIC over UDP (`quinn`), always encrypted.
 //!
-//! Positions go as datagrams (they may be lost), everything else over one
+//! Positions go as datagrams (they may be lost), shots each on a stream of
+//! their own, big things on one behind all others, everything else over one
 //! ordered stream. Each endpoint has its own thread, so a game that stalls
 //! (dragging its window, say) keeps its connection.
 
@@ -37,6 +38,20 @@ const LOOSE: usize = 1 << 21;
 /// Messages on their own way at the same time at most, and the longest.
 const ALONE: u32 = 256;
 const MAX_ALONE: usize = 1200;
+/// Positions that wait to be sent, in bytes: of more, the oldest are dropped
+/// (newer ones have come since).
+const STALE: usize = 8 * 1024;
+/// Big things go in parts of so many bytes. The other side says when it has
+/// one, so we know how much is on its way: more while that takes no longer
+/// than the quickest did and a little, less as soon as it does. Otherwise
+/// they would fill the line's own queue, and the game would wait behind them
+/// there (as LEDBAT, RFC 6817).
+const PART: usize = 4 * 1024;
+const SLOWER: Duration = Duration::from_millis(30);
+/// Parts on their way at once.
+const MOST_PARTS: usize = 64;
+/// Room for what arrives while the program is busy, in bytes.
+const ARRIVING: usize = 1 << 20;
 /// A connection is closed after this long even if what was sent before
 /// doesn't arrive.
 const GOODBYE: Duration = Duration::from_secs(3);
@@ -46,6 +61,7 @@ const ALPN: &[u8] = b"subspace-eternal";
 enum Out {
     Send(bool, Vec<u8>),
     Alone(Vec<u8>),
+    Bulk(Vec<u8>),
     Close(String),
 }
 
@@ -105,6 +121,13 @@ impl Link for QuicLink {
         let _ = self.out.send(Out::Alone(data));
     }
 
+    fn send_bulk(&mut self, data: Vec<u8>) {
+        if data.len() <= MAX_MESSAGE {
+            self.queued.fetch_add(data.len(), Relaxed);
+            let _ = self.out.send(Out::Bulk(data));
+        }
+    }
+
     fn health(&self) -> Option<Health> {
         let p = self.conn.get()?.stats().path;
         Some(Health {
@@ -153,8 +176,10 @@ fn transport() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
     t.max_idle_timeout(Some(SILENCE.try_into().expect("30 s fits")));
     t.keep_alive_interval(Some(KEEP_ALIVE));
-    t.max_concurrent_bidi_streams(1u8.into());
+    // (The one everything goes on, and the one for big things.)
+    t.max_concurrent_bidi_streams(2u8.into());
     t.max_concurrent_uni_streams(ALONE.into());
+    t.datagram_send_buffer_size(STALE);
     Arc::new(t)
 }
 
@@ -322,6 +347,75 @@ fn number_of(conn: &quinn::Connection) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// Send big things, behind everything else and never more at once than the
+/// way takes without getting slower.
+async fn send_big(
+    conn: &quinn::Connection,
+    mut all: mpsc::UnboundedReceiver<Vec<u8>>,
+    queued: &AtomicUsize,
+) {
+    let mut stream = None;
+    let mut best = Duration::MAX;
+    let mut most = 1;
+    let mut going = std::collections::VecDeque::new();
+    while let Some(data) = all.recv().await {
+        if stream.is_none() {
+            let Ok((s, heard)) = conn.open_bi().await else {
+                return;
+            };
+            let _ = s.set_priority(-1);
+            stream = Some((s, heard));
+        }
+        let Some((s, heard)) = &mut stream else {
+            return;
+        };
+        let mut all = (data.len() as u32).to_le_bytes().to_vec();
+        all.extend(&data);
+        for part in all.chunks(PART) {
+            while going.len() >= most {
+                if heard.read_exact(&mut [0]).await.is_err() {
+                    return;
+                }
+                let sent: tokio::time::Instant = going.pop_front().expect("one is going");
+                let took = sent.elapsed();
+                best = best.min(took);
+                most = if took > best + SLOWER {
+                    (most / 2).max(1)
+                } else {
+                    (most + 1).min(MOST_PARTS)
+                };
+            }
+            if s.write_all(part).await.is_err() {
+                return;
+            }
+            going.push_back(tokio::time::Instant::now());
+        }
+        queued.fetch_sub(data.len(), Relaxed);
+    }
+}
+
+/// A big thing that [`send_big`] sends; says so of each part that came.
+async fn read_big(s: &mut quinn::RecvStream, heard: &mut quinn::SendStream) -> Option<Vec<u8>> {
+    let mut all = vec![0; 4];
+    s.read_exact(&mut all).await.ok()?;
+    let n = u32::from_le_bytes(all[..].try_into().ok()?) as usize;
+    if n > MAX_MESSAGE {
+        return None;
+    }
+    while all.len() < n + 4 {
+        let at = all.len();
+        let to = ((at / PART + 1) * PART).min(n + 4);
+        all.resize(to, 0);
+        s.read_exact(&mut all[at..]).await.ok()?;
+        heard.write_all(&[0]).await.ok()?;
+    }
+    if n == 0 {
+        heard.write_all(&[0]).await.ok()?;
+    }
+    all.drain(..4);
+    Some(all)
+}
+
 /// Carry messages between one connection and its [`QuicLink`] until either
 /// ends.
 async fn carry(
@@ -378,10 +472,21 @@ async fn carry(
             }
         }
     };
+    let from_bulk = async {
+        while let Ok((mut heard, mut s)) = conn.accept_bi().await {
+            while let Some(m) = read_big(&mut s, &mut heard).await {
+                if inbox.send(LinkEvent::Message(m)).await.is_err() {
+                    return;
+                }
+            }
+        }
+    };
+    let (big, big_rx) = mpsc::unbounded_channel();
+    let bulk = send_big(&conn, big_rx, &queued);
     let sending = async {
         while let Some(o) = out.recv().await {
             let size = match &o {
-                Out::Send(_, data) | Out::Alone(data) => data.len(),
+                Out::Send(_, data) | Out::Alone(data) | Out::Bulk(data) => data.len(),
                 Out::Close(_) => 0,
             };
             match o {
@@ -394,6 +499,10 @@ async fn carry(
                     if !write(&mut tx, &data).await {
                         break;
                     }
+                }
+                Out::Bulk(data) => {
+                    let _ = big.send(data);
+                    continue;
                 }
                 Out::Alone(data) => {
                     let (conn, queued) = (conn.clone(), queued.clone());
@@ -425,7 +534,9 @@ async fn carry(
         from_stream,
         from_datagrams,
         from_alone,
+        from_bulk,
         sending_until(sending, &conn),
+        sending_until(bulk, &conn),
         sending_until(overdue, &conn)
     );
     let reason = conn.close_reason().as_ref().map_or_else(String::new, why);
@@ -446,6 +557,8 @@ fn listen(port: u16) -> std::io::Result<std::net::UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let both = || -> std::io::Result<Socket> {
         let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+        // (Windows gives 64 KB, which a full zone fills in a moment.)
+        let _ = s.set_recv_buffer_size(ARRIVING);
         s.set_only_v6(false)?;
         Ok(s)
     };
@@ -918,6 +1031,100 @@ mod tests {
             let mut l = wait("the player", || s.accept());
             assert_eq!(wait("hello", || l.poll()), LinkEvent::Message(vec![7]));
         }
+    }
+
+    /// A line of `rate` bytes a second to the player, 20 ms each way, with a
+    /// queue of 64 KB, as a home's has.
+    fn slow_line(to: u16, rate: f64) -> u16 {
+        type Queue = std::collections::VecDeque<(Instant, SocketAddr, Vec<u8>)>;
+        let s = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = s.local_addr().unwrap().port();
+        s.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        std::thread::spawn(move || {
+            let way = Duration::from_millis(20);
+            let (mut down, mut up) = (Queue::new(), Queue::new());
+            let (mut who, mut free, mut b) = (None, Instant::now(), [0; 2000]);
+            let end = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < end {
+                if let Ok((n, from)) = s.recv_from(&mut b) {
+                    let now = Instant::now();
+                    if from.port() != to {
+                        who = Some(from);
+                        up.push_back((now + way, at(to), b[..n].to_vec()));
+                    } else if let Some(who) = who {
+                        free = free.max(now);
+                        if (free - now).as_secs_f64() * rate < 65_536.0 {
+                            free += Duration::from_secs_f64(n as f64 / rate);
+                            down.push_back((free + way, who, b[..n].to_vec()));
+                        }
+                    }
+                }
+                for q in [&mut down, &mut up] {
+                    while q.front().is_some_and(|x| x.0 <= Instant::now()) {
+                        let (_, to, data) = q.pop_front().unwrap();
+                        let _ = s.send_to(&data, to);
+                    }
+                }
+            }
+        });
+        port
+    }
+
+    /// The copy of a record doesn't hold up the game (2027-01-02: a death took
+    /// five seconds).
+    #[test]
+    fn big_things_go_behind_the_game() {
+        let id = Identity::make().unwrap();
+        let mut s = Server::start(&id, 48220).unwrap();
+        let line = slow_line(s.port(), 250_000.0);
+        let mut c = connect(at(line), Some(id.fingerprint())).unwrap();
+        c.send(true, vec![1]);
+        let mut l = wait("the player", || s.accept());
+        let start = Instant::now();
+        let mut took: [Vec<u128>; 3] = Default::default();
+        let (mut next, mut given, mut got) = (Duration::ZERO, 0u32, 0u32);
+        while start.elapsed() < Duration::from_secs(8) {
+            while l.poll().is_some() {}
+            if l.queued() <= 4 * 32 * 1024 {
+                let mut big = vec![9; 32 * 1024];
+                big[..4].copy_from_slice(&given.to_le_bytes());
+                l.send_bulk(big);
+                given += 1;
+            }
+            if start.elapsed() >= next {
+                next += Duration::from_millis(50);
+                for k in 0..3u8 {
+                    let mut m = vec![k];
+                    m.extend(start.elapsed().as_micros().to_le_bytes());
+                    match k {
+                        2 => l.send_alone(m),
+                        k => l.send(k == 0, m),
+                    }
+                }
+            }
+            while let Some(LinkEvent::Message(m)) = c.poll() {
+                if m.len() == 17 {
+                    let sent = u128::from_le_bytes(m[1..].try_into().unwrap());
+                    took[m[0] as usize].push((start.elapsed().as_micros() - sent) / 1000);
+                } else {
+                    assert_eq!(m[..4], got.to_le_bytes(), "in order");
+                    got += 1;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("{} KB in 8 s", got * 32);
+        for (name, v) in ["death", "position", "shot"].iter().zip(&mut took) {
+            v.sort();
+            let (middle, late) = (v[v.len() / 2], v[v.len() * 95 / 100]);
+            println!(
+                "{name}: {middle} ms, 1 in 20 over {late} ms, {} came",
+                v.len()
+            );
+            assert!(v.len() > 120 && middle < 120 && late < 400);
+        }
+        // It doesn't starve either.
+        assert!(got * 32 > 500, "{} KB", got * 32);
     }
 
     #[test]

@@ -260,11 +260,12 @@ fn threats(world: &World) -> Vec<Threat> {
                     b.level as i64
                 };
                 let reach = if fuse {
-                    (b.level as i64 + 2) * UNITS_PER_TILE + WEAPON_RADIUS
+                    world.weapons.sensor_reach(&w.kind, &world.arena).max(0)
                 } else {
                     WEAPON_RADIUS
                 };
-                let pixels = a.bomb_explode_pixels as i64 * (1 + level);
+                let wider = world.as_original() && matches!(w.kind, WeaponKind::Thor(_));
+                let pixels = a.bomb_explode_pixels as i64 * (1 + level + i64::from(wider));
                 (a.bomb_damage_level as i64, reach, pixels, fuse, b.mine)
             }
             _ => continue,
@@ -495,33 +496,35 @@ pub fn danger(
         let mut hurt = 0i64;
         let mut when = 0u32;
         // Its fuse has seen us: it goes off when we are nearest.
-        let mut nearest: Option<i64> = None;
+        let mut nearest: Option<(i64, i64)> = None;
         for (i, &(x, y)) in path.iter().enumerate() {
             let k = if t.mine { 0 } else { i + 1 + late };
             let Some(&(wx, wy)) = t.path.get(k) else {
                 break;
             };
+            // (Ships and fuses are square, blasts are round.)
             let d = (wx - x).abs().max((wy - y).abs());
+            let far = crate::maths::round(wx - x, wy - y);
             let tick = (i as u32 + 1) * STEP;
             if t.blast.is_some() && k + 1 == t.path.len() {
-                hurt = hurt.max(splash(t, d));
+                hurt = hurt.max(splash(t, far));
                 when = tick;
                 break;
             }
             if d < r + WEAPON_RADIUS && t.blast_pixels > 0 && !t.fuse {
-                hurt = splash(t, d);
+                hurt = splash(t, far);
                 when = tick;
                 break;
             }
             if t.fuse {
                 if d < r + t.reach || nearest.is_some() {
                     match nearest {
-                        Some(n) if d > n => {
-                            hurt = splash(t, n);
+                        Some((n, far)) if d > n => {
+                            hurt = splash(t, far);
                             when = tick;
                             break;
                         }
-                        _ => nearest = Some(d),
+                        _ => nearest = Some((d, far)),
                     }
                 }
             } else if d < r + t.reach {
@@ -531,8 +534,8 @@ pub fn danger(
             }
         }
         if hurt == 0 {
-            if let Some(n) = nearest {
-                hurt = splash(t, n);
+            if let Some((_, far)) = nearest {
+                hurt = splash(t, far);
                 when = path.len() as u32 * STEP;
             }
         }

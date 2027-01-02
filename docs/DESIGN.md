@@ -308,8 +308,9 @@ bombs). Bombs come from greens, as in SVS. `InitialBounty` is 0 for all.
 - **Going through a wormhole:** when the ship's centre lands on the
   wormhole's centre tile (C nullspace and zero; nullspace-rs uses 40 px)
   it goes to a start position, stops, and keeps 20% of its energy (at
-  least 1 point), with the warp sound (zubspace). `Wormhole:SwitchTime`
-  (same exit for a while) is not used yet (SVS: 0).
+  least 1 point), with the warp sound (zubspace). For
+  `Wormhole:SwitchTime` everybody comes out round the same place (owner,
+  2027-01-02; `docs/CONTINUUM_FACTS.md`); 0, as in SVS: another each time.
 - **Weapons on the radar** (zubspace): bombs and thors only if the ship's
   `SeeBombLevel` is set and the bomb's level is at least that (SVS: no
   ship), mines only with `SeeMines` (SVS: Lancaster); decoys always. Bullets,
@@ -2266,6 +2267,8 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
 - **"AntiWarp engaged by: Name"** (owner, 2026-12-31: yes; Continuum's string 0x4ae584, nullspace `PlayerManager::IsAntiwarped`), yellow, in the same place: when an enemy's
   antiwarp stops our warp, portal or attaching, once per key press (`Event::AntiwarpEngaged`). The first enemy found is named. The short settling after one's own warp or
   attaching stops us without a word. It replaces our own "Cannot attach while antiwarped."
+- **Antiwarp, newer (owner, 2027-01-02, C40): a square** of `AntiWarpPixels` to each side, whatever the radar shows, as in Continuum's own program (`docs/CONTINUUM_FACTS.md`). The
+  next entry holds for Killer Wasp only.
 - **How far an antiwarp reaches** (owner, 2026-12-31: "replicate the subspace/continuum behavior"; C nullspace and zero `IsAntiwarped`, `Radar::InRadarView`; the settings' own note:
   "enemy must also be on radar"): the enemy is within `AntiWarpPixels` in a straight line, and inside the square of map the radar shows round us (213 tiles wide, stopped at the map's
   edges; `sim::map::on_radar`). Before, near enough on one axis was enough (nullspace-rs). A player's own Radar zoom doesn't count: else zooming in would switch off an enemy's
@@ -2994,6 +2997,17 @@ Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::ap
 - **A zone gets every arena ready when it starts** (`Runner::prepare`): the first bots used to
   stop their arena for up to half a second.
 - **Zone Host shows each player's ping and loss**, and writes them down once a minute.
+
+### A fast lane, and deaths that show their shot (owner, 2027-01-02)
+
+Design and numbers: `docs/superpowers/specs/2027-01-02-network-and-original-warps-design.md`. Network version 28: all programs together.
+
+- **Files and copies of the records have a stream of their own**, behind everything else (`Link::send_bulk`). Before, a death could wait five seconds behind them.
+- **All bots' positions of a moment go in one message.** Positions that couldn't leave in time are dropped for newer ones.
+- **A ship's energy and items go only to those who may see them** (`SeeEnergy`; who watches the game sees all, as before).
+- **A death names the shot that did it.** The player's game ends its own copy of that shot on the ship. Only the picture: damage and deaths are decided as before.
+
+**Killer Wasp and Sniper 1996 keep their own physics** (owner, 2027-01-02). What brings the game in line with the original asks `World::as_original`; only the network is for all.
 
 ### Pilot accounts (owner, 2026-12-25)
 

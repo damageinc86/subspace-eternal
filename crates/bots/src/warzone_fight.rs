@@ -839,12 +839,10 @@ mod tests {
         assert!(turns < 2.0, "{turns:.1} full turns in 15 s");
     }
 
-    #[test]
-    fn a_guard_shelled_from_afar_moves_and_answers() {
-        // Owner: an entrance guard "just sat at a corner and let me bomb
-        // them from a distance without moving or firing anything".
+    /// Bombed from `far` tiles away for 20 s: bombs in answer, tiles moved.
+    fn shelled_guard(far: i64) -> (usize, i64) {
         let post = (146, 111);
-        let mut w = world(&[(Warbird, 0, post), (Warbird, 1, (107, 111))]);
+        let mut w = world(&[(Warbird, 0, post), (Warbird, 1, (146 - far, 111))]);
         for p in &mut w.players {
             p.ship.bombs = 1;
         }
@@ -875,11 +873,17 @@ mod tests {
             moved += (x - last).abs();
             last = x;
         }
-        assert!(bombs >= 3, "{bombs} bombs in answer");
-        assert!(
-            moved > 10 * UNITS_PER_TILE,
-            "{} tiles",
-            moved / UNITS_PER_TILE
-        );
+        (bombs, moved / UNITS_PER_TILE)
+    }
+
+    #[test]
+    fn a_guard_shelled_from_afar_moves_and_answers() {
+        // Owner: an entrance guard "just sat at a corner and let me bomb
+        // them from a distance without moving or firing anything". (From one
+        // distance alone it is luck how often he comes to shoot.)
+        let guards: Vec<_> = (35..47).map(shelled_guard).collect();
+        let bombs: usize = guards.iter().map(|g| g.0).sum();
+        assert!(bombs >= 4 * guards.len(), "{guards:?}");
+        assert!(guards.iter().all(|g| g.1 > 10), "{guards:?}");
     }
 }

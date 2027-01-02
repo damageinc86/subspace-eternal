@@ -293,6 +293,12 @@ pub trait Arena {
         BotsNow::default()
     }
 
+    /// Whether `viewer` may see how much energy and which items player `id`
+    /// has.
+    fn sees(&self, _viewer: &Flying, _id: u16) -> bool {
+        true
+    }
+
     /// From this far away nobody hears of a ship's positions, in pixels
     /// (ASSS `Net:PositionExtraPixels`).
     fn position_range(&self) -> i64 {

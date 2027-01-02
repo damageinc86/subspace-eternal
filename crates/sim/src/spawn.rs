@@ -56,6 +56,17 @@ pub fn spawn_area(arena: &ArenaSettings, frequency: u16) -> Option<(i64, i64, i6
     Some((centre(area.x), centre(area.y), area.radius as i64))
 }
 
+/// The players [`spawn_tile`] is to reckon with. Its square grows by
+/// `0x200` for every eight, as in nullspace-rs; Continuum's (0x43be10), C
+/// nullspace's and zero's by `0x2000`.
+pub fn crowd(players: u32, original: bool) -> u32 {
+    if original {
+        players / 8 * 128
+    } else {
+        players
+    }
+}
+
 /// The start tile for a ship. The ship is placed on that tile's top-left
 /// corner, as in the reference.
 pub fn spawn_tile(
@@ -66,6 +77,22 @@ pub fn spawn_tile(
     player_count: u32,
     seed: i32,
 ) -> (i64, i64) {
+    spawn_tile_about(arena, map, radius, frequency, player_count, seed, None)
+}
+
+/// [`spawn_tile`], with the up to 20 tiles by which each ship misses the drawn
+/// place from a number of their own: whoever has the same `seed` comes out
+/// round the same place (Continuum 0x43be10).
+pub fn spawn_tile_about(
+    arena: &ArenaSettings,
+    map: &TileMap,
+    radius: i64,
+    frequency: u16,
+    player_count: u32,
+    seed: i32,
+    spread: Option<u32>,
+) -> (i64, i64) {
+    let mut spread = spread.map(|s| VieRng::new(VieRng::xorshift(s | 1) as i32));
     let mut rng = VieRng::new(seed);
     let areas: Vec<_> = arena.spawns.iter().filter(|a| a.is_set()).collect();
 
@@ -98,7 +125,8 @@ pub fn spawn_tile(
                     }
                     let rx = rng.next();
                     let ry = rng.next();
-                    let mut offset = VieRng::new(VieRng::xorshift(rng.seed as u32) as i32);
+                    let mut own = VieRng::new(VieRng::xorshift(rng.seed as u32) as i32);
+                    let offset = spread.as_mut().unwrap_or(&mut own);
                     let ox = offset.next() as i32 % 0x14;
                     let oy = offset.next() as i32 % 0x14;
                     let centre = (0x400 - r) / 2;

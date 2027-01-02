@@ -163,15 +163,11 @@ in `CLAUDE.md`.
 - **C6.** Our rounding was checked against `nullspace-rs`, not a real
   Continuum client. Recordings from one would settle it. (2026-11-28)
 
-**Noticed in the reference folders, saved for later** (owner, 2026-12-31: save them, he wants several sweeps through the reference folders in the future). C7 to C9 are looked up
-already, in C nullspace's `ShipController.cpp` (portal and warp keys); only his answer is missing.
+**Asked 2027-01-02, waiting for his answer.** None of it is built; none is for Killer Wasp or Sniper.
 
-- **C7. After jumping to your portal** the short time in which you can't warp again (`AntiWarpSettleDelay`) begins there too. Ours begins it only after a warp without a
-  portal and after attaching (`World::warp`, `use_energy`). (2026-12-31)
-- **C8. Portal and warp key together**: while the portal key is down, the warp key does nothing, so a key set to both only drops the portal. Ours drops it and jumps to it at
-  once, which uses it up (`World::fire`). (2026-12-31)
-- **C9. Warp and the bomb's reload**: a warp without a portal has to wait, silently, until the ship could bomb again, and a try without full energy starts that wait too. Ours
-  warps at any moment (`World::warp`). (2026-12-31)
+- **C25. What of the original we lack.** Rabbit, running, jackpot, speed and powerball: later, as modes in the arena builder (owner, 2027-01-02). Voice messages: later, in a branch of
+  their own. Maps: shared another way, in a folder players fill. All of it and what was read: `docs/superpowers/specs/2027-01-02-c25-original-modes-design.md`. **Small settings and staff commands:** later too; he wants to
+  decide first where each is edited. **Still open:** what `MaxBonus`, `MaxPenalty` and `RewardBase` do (he wants Claude to go on looking).
 
 ## F. Small fixes found and put off
 
@@ -433,6 +429,26 @@ that it still happens before fixing it.
 - **L67. The built-in Team versus map**: he finds its tiles not appropriate (2026-12-31). It stays until he names or sends a map to replace it.
 
 ## Settled
+
+- **C47. Wormholes keep their destination for `SwitchTime`** (owner, 2027-01-02: "i agree, yes"): built, in every mode but Killer Wasp and Sniper 1996; of our own arenas only King has a
+  time (10 s). By the server's clock, so it is the same place for everybody. Tests `a_wormhole_keeps_its_destination_for_switch_time`, `everybody_has_the_same_clock`.
+- **C46. A turn begins slowly** (owner, 2027-01-02: "Then yes, i agree"): half the rate for the first 14 ticks of a turn, in every mode but Killer Wasp and Sniper 1996. Test
+  `a_turn_begins_at_half_speed`. The setting of its own that Continuum reads first has no known name, so it isn't read.
+- **C35 to C45** (owner, 2027-01-02: "keep subspace/continuum behavior"): built, in every mode but Killer Wasp and Sniper 1996. Repels push three times; bad prizes add no bounty; damage
+  takes upgrades without bounty too, for 1 bounty each; warping and one's own bomb leave 0 energy (alive, recharging); "(45%)" and " MAX"; antiwarp in a square (instead of L69's circle);
+  flaggers' bomb delay and price; a thor's blast; waits after a portal or brick; the longer EMP; slow turning with the engines shut down. **C34: ours stays** at 3.5 px (his choice).
+- **C10 to C23** (owner, 2027-01-02: "if c10-c23 are from true subspace/continuum behaviors, then yes"). Checked in Continuum's program. Built: C10 to C15, C17 to C19, C21, C23, some
+  of them a little different from how they were asked (`docs/CONTINUUM_FACTS.md`). **Not true, so not built:** C16 (exactly enough energy does fire), C20 (a flag carrier pays for the
+  gun level without the upgrade) and C22 (see C39). C24: mines reload by `LandmineFireDelay`, as ours do.
+- **C9 corrected:** Continuum's warp does not wait for the bomb, and a try without energy costs nothing; the weapons wait half a second after a warp. So it is now.
+- **C27. Sniper 1996's ships start spread out** over the middle 256 x 256 tiles (owner, 2027-01-02: "spreading over 256 tiles is good though"): built, `WarpRadiusLimit=256` in
+  `sniper.conf`. Test `sniper_ships_start_spread_out`.
+- **C26 to C33. Sniper 1996 as its program** (owner, 2027-01-02, later that day: "if these are from "in the 1996 program" then, we should keep those in our game"): built. The start
+  places stay at his 256 tiles (C27). Tests `sniper_ships_turn_as_in_1996`, `sniper_bonuses_and_shrapnel_are_as_in_1996`.
+
+- **C7, C8, C9. Warp and portal as the original** (owner, 2027-01-02: "Build the plan"): built the same day in every mode but Killer Wasp and Sniper 1996, which keep their own
+  rules. `World::warp`, `World::fire`; tests in `world.rs`.
+- **Round bomb blast, and a proximity bomb fired on top of an enemy going off at once** (owner, 2027-01-02: yes to both): built, in the same modes.
 
 - **L62, L63, L64. Team versus: start spots, several matches at once, its rules in a window** (owner, 2026-12-31): built the same day.
   Sections 11 to 13 of its design.

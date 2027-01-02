@@ -4,6 +4,7 @@
 //! where each enemy is expected to be when it gets there; what it should do
 //! to him is weighed against the energy it costs us.
 
+use crate::maths::round;
 use crate::warzone_nav::rays;
 use crate::warzone_sense::{Picture, Track};
 use crate::warzone_tree::{alive, position};
@@ -237,11 +238,17 @@ impl<'a> Aimer<'a> {
         worth - price
     }
 
+    fn reach(&self, kind: &WeaponKind) -> i64 {
+        let w = self.world;
+        w.weapons.sensor_reach(kind, &w.arena)
+    }
+
     /// Damage, blast (pixels) and fuse reach (units) of a shot.
     fn charge(&self, kind: &WeaponKind) -> Option<(i64, i64, i64)> {
         let a = &self.world.arena.weapons;
         let bomb = a.bomb_damage_level as i64;
         let pixels = a.bomb_explode_pixels as i64;
+        let thor = 4 + i64::from(self.world.as_original());
         Some(match kind {
             WeaponKind::Bullet(b) | WeaponKind::BouncingBullet(b) => (
                 a.bullet_damage_level as i64 + a.bullet_damage_upgrade as i64 * b.level as i64,
@@ -249,12 +256,10 @@ impl<'a> Aimer<'a> {
                 0,
             ),
             WeaponKind::Bomb(b) => (bomb, pixels * (1 + b.level as i64), 0),
-            WeaponKind::ProximityBomb(b) => (
-                bomb,
-                pixels * (1 + b.level as i64),
-                (b.level as i64 + 2) * UNITS_PER_TILE,
-            ),
-            WeaponKind::Thor(_) => (bomb, pixels * 4, 2 * UNITS_PER_TILE),
+            WeaponKind::ProximityBomb(b) => {
+                (bomb, pixels * (1 + b.level as i64), self.reach(kind).max(0))
+            }
+            WeaponKind::Thor(_) => (bomb, pixels * thor, self.reach(kind).max(0)),
             _ => return None,
         })
     }
@@ -282,8 +287,7 @@ impl<'a> Aimer<'a> {
             let me = &self.world.players[self.id as usize].ship;
             let x = from.0 + me.vx * flown as i64;
             let y = from.1 + me.vy * flown as i64;
-            let d = ((x - at.0).abs().max((y - at.1).abs())) / UNITS_PER_PIXEL;
-            if d < blast {
+            if round(x - at.0, y - at.1) / UNITS_PER_PIXEL < blast {
                 return -0.6;
             }
         }
@@ -292,6 +296,8 @@ impl<'a> Aimer<'a> {
             let (dx, dy) = offset(at, m.track.after(flown + wait));
             let d = dx.max(dy);
             let (hurt, wide) = if blast > 0 {
+                // (Blasts are round, fuses square.)
+                let d = round(dx, dy);
                 // With a fuse it goes on until it is nearest.
                 let near = if fuse > 0 { (d - fuse).max(0) } else { d } / UNITS_PER_PIXEL;
                 if near >= blast {
@@ -443,11 +449,11 @@ impl<'a> Aimer<'a> {
     pub fn best(&self, gun: Gun) -> Option<Shot> {
         let me = &self.world.players[self.id as usize].ship;
         let facing = me.direction();
-        let rate = (me.rotation_rate as i64).max(1);
+        let original = self.world.as_original();
         let mut likely: Vec<(f32, u32, u32)> = (0..40u32)
             .filter_map(|direction| {
                 let turn = (direction as i64 - facing as i64).rem_euclid(40);
-                let turn = (turn.min(40 - turn) * 1000 / rate) as u32;
+                let turn = me.ticks_to_turn(turn.min(40 - turn) * 1000, original) as u32;
                 // A quicker turn is better, between shots worth firing.
                 let rough = self.weigh(gun, direction, turn, false);
                 (rough > 0.0).then_some((rough - turn as f32 * 0.001, direction, turn))

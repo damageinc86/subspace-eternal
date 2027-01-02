@@ -30,6 +30,12 @@ pub trait Link: Send {
     fn send_alone(&mut self, data: Vec<u8>) {
         self.send(true, data);
     }
+    /// Send a piece of something big: whole and in order among its like, but
+    /// behind everything else (a copy of the record must not hold up the
+    /// game).
+    fn send_bulk(&mut self, data: Vec<u8>) {
+        self.send(true, data);
+    }
     /// How the connection is, if the network knows.
     fn health(&self) -> Option<Health> {
         None
