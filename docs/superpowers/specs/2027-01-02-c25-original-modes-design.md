@@ -12,7 +12,7 @@
 - **Help lines (`TickerDelay`): not wanted**, "because we will be designing an interactive flying tutorial for subspace eternal in the future".
 - **`*ufo`, `*super`, `*shields`, `*watchdamage`: later**, as staff commands in the Zone Host program.
 - **`ShipChangeInterval`: left out** ("I agree"). **Map pictures by command, recording: later.**
-- **Wormholes: read, asked again** (`docs/CONTINUUM_FACTS.md`): `SwitchTime` is the one thing of this list that is only physics.
+- **Wormholes (`SwitchTime`): built** (owner: "i agree, yes"; `docs/CONTINUUM_FACTS.md`).
 
 - **`MaxBonus`, `MaxPenalty`, `RewardBase`: go on looking** ("feel free to continue looking"). See "Looked for" below.
 

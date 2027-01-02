@@ -835,6 +835,7 @@ impl Session {
             self.next_sync = now.wrapping_add(if self.asked < few { soon } else { SYNC });
         }
         if let Some(time) = self.clock.server_tick(now) {
+            game.world.clock_ahead = time.wrapping_sub(game.world.tick);
             for o in &self.others {
                 let silent = |t: u32| time.wrapping_sub(t) as i32 >= UNHEARD;
                 if o.at.is_some_and(silent) {
@@ -4829,6 +4830,22 @@ mod tests {
         let most = 2 + i64::from(jitter.div_ceil(3));
         assert!(x <= most && y <= most, "{x} and {y} pixels off");
         assert!(worst <= 40, "{worst} pixels off while flying");
+    }
+
+    /// So a wormhole sends everybody round the same place (`SwitchTime`).
+    #[test]
+    fn everybody_has_the_same_clock() {
+        for (delay, loss, jitter) in [(0, 0, 0), (15, 5, 6)] {
+            let mut l = Lan::new(delay, loss, jitter);
+            l.join("Ann", 4_000_000_000);
+            l.join("Bob", 17);
+            l.run(300, &[]);
+            let host = l.host.0.borrow().game.world.shared_clock();
+            for p in &l.pilots {
+                let off = p.game.world.shared_clock().wrapping_sub(host) as i32;
+                assert!(off.abs() <= 3 + jitter as i32, "{off} ticks off");
+            }
+        }
     }
 
     #[test]

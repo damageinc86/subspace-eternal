@@ -1459,6 +1459,8 @@ impl Arena for Host {
 
     fn tick(&mut self, now: u32) {
         self.now = now;
+        let world = &mut self.game.world;
+        world.clock_ahead = now.wrapping_sub(world.tick);
         let people: Vec<u16> = self.people.iter().map(|p| p.id).collect();
         self.game.host_tick(&people);
         self.recorder.tick(&self.game, &self.game.mode_out);

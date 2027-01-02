@@ -77,6 +77,22 @@ pub fn spawn_tile(
     player_count: u32,
     seed: i32,
 ) -> (i64, i64) {
+    spawn_tile_about(arena, map, radius, frequency, player_count, seed, None)
+}
+
+/// [`spawn_tile`], with the up to 20 tiles by which each ship misses the drawn
+/// place from a number of their own: whoever has the same `seed` comes out
+/// round the same place (Continuum 0x43be10).
+pub fn spawn_tile_about(
+    arena: &ArenaSettings,
+    map: &TileMap,
+    radius: i64,
+    frequency: u16,
+    player_count: u32,
+    seed: i32,
+    spread: Option<u32>,
+) -> (i64, i64) {
+    let mut spread = spread.map(|s| VieRng::new(VieRng::xorshift(s | 1) as i32));
     let mut rng = VieRng::new(seed);
     let areas: Vec<_> = arena.spawns.iter().filter(|a| a.is_set()).collect();
 
@@ -109,7 +125,8 @@ pub fn spawn_tile(
                     }
                     let rx = rng.next();
                     let ry = rng.next();
-                    let mut offset = VieRng::new(VieRng::xorshift(rng.seed as u32) as i32);
+                    let mut own = VieRng::new(VieRng::xorshift(rng.seed as u32) as i32);
+                    let offset = spread.as_mut().unwrap_or(&mut own);
                     let ox = offset.next() as i32 % 0x14;
                     let oy = offset.next() as i32 % 0x14;
                     let centre = (0x400 - r) / 2;

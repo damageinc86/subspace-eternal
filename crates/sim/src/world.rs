@@ -27,7 +27,7 @@ use crate::remote::{Blow, Role, Sent, Shot};
 use crate::rng::VieRng;
 use crate::settings::{ArenaSettings, BrickMode, ShipKind, ShipSettings};
 use crate::ship::{flags, Input, ENERGY_UNITS};
-use crate::spawn::spawn_tile;
+use crate::spawn::{spawn_tile, spawn_tile_about};
 use crate::trig::scaled;
 use crate::weapon::{
     BombWeapon, BulletWeapon, Class, Explosion, Repelled, Target, WeaponKind, Weapons,
@@ -234,6 +234,9 @@ pub struct World {
     /// Doors opening and closing (`crate::doors`).
     pub doors: crate::doors::Doors,
     pub tick: u32,
+    /// The server's clock minus `tick`, in an online game: for what everybody
+    /// there must see alike ([`World::shared_clock`]).
+    pub clock_ahead: u32,
     /// What happened during the last tick.
     pub events: Vec<Event>,
     /// Each player's map regions (index = player id).
@@ -306,6 +309,7 @@ impl World {
             yielding: Vec::new(),
             duties: Vec::new(),
             role: Default::default(),
+            clock_ahead: 0,
             own_rules: false,
             sent: Vec::new(),
             blows: Vec::new(),
@@ -679,13 +683,23 @@ impl World {
             self.players[i].move_tick(&s, &self.arena, &self.map);
             let p = &self.players[i];
             if p.remote.is_none() && p.in_game && !p.is_dead() && p.ship.in_wormhole(&self.map) {
-                let (tx, ty) = spawn_tile(
+                // For `SwitchTime` the place is drawn from the same number,
+                // which is the same on all computers (Continuum 0x43c6be).
+                let keeps = self.arena.weapons.wormhole_switch_time;
+                let (seed, spread) = if keeps > 0 && self.as_original() {
+                    let own = self.tick.wrapping_mul(128) ^ u32::from(p.id);
+                    (self.shared_clock() / keeps, Some(own))
+                } else {
+                    (self.tick, None)
+                };
+                let (tx, ty) = spawn_tile_about(
                     &self.arena,
                     &self.map,
                     s.radius_pixels(),
                     p.frequency,
                     count,
-                    self.tick as i32,
+                    seed as i32,
+                    spread,
                 );
                 let p = &mut self.players[i];
                 p.ship.x = tx * UNITS_PER_TILE;
@@ -1842,6 +1856,11 @@ impl World {
             percent: r.percent,
             shared,
         });
+    }
+
+    /// The server's clock: the same for everybody in an online game.
+    pub fn shared_clock(&self) -> u32 {
+        self.tick.wrapping_add(self.clock_ahead)
     }
 
     /// Whether what was brought in line with the original on 2027-01-02 counts
@@ -3787,6 +3806,46 @@ mod tests {
         assert!(!sh.in_wormhole(&w.map));
         assert_eq!((sh.vx, sh.vy), (0, 0));
         assert!(sh.energy <= full / 5 + 1000, "energy {}", sh.energy);
+    }
+
+    #[test]
+    fn a_wormhole_keeps_its_destination_for_switch_time() {
+        // Where a ship comes out that goes in at `clock`, by its own count
+        // `tick` (tiles).
+        let out = |keeps: u32, clock: u32, tick: u32, own_rules: bool| {
+            let mut w = svs_world();
+            w.arena.weapons.wormhole_switch_time = keeps;
+            w.own_rules = own_rules;
+            (w.tick, w.clock_ahead) = (tick, clock.wrapping_sub(tick));
+            let holes = &w.map.objects;
+            let wh = *(holes.iter().find(|o| o.id == crate::map::TILE_WORMHOLE)).unwrap();
+            let ship = &mut w.players[0].ship;
+            ship.x = (wh.x + 2) * UNITS_PER_TILE + 8 * UNITS_PER_PIXEL;
+            ship.y = (wh.y + 2) * UNITS_PER_TILE + 8 * UNITS_PER_PIXEL;
+            (ship.vx, ship.vy) = (0, 0);
+            w.step(&[Input::NONE]);
+            assert!(w.events.contains(&Event::Warped { player: 0 }));
+            let ship = &w.players[0].ship;
+            (ship.x / UNITS_PER_TILE, ship.y / UNITS_PER_TILE)
+        };
+        let far = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        // (A wall where he would come out means another place, as in
+        // Continuum: so most, not all.)
+        let near = |keeps, own_rules| {
+            let all = (0..40u32).filter(|n| {
+                let first = 1_000_000 + n * 1000;
+                let one = out(keeps, first + 3, 77 + n, own_rules);
+                let other = out(keeps, first + 990, 50_000 + 7 * n, own_rules);
+                far(one, other) < 20
+            });
+            all.count()
+        };
+        assert!(near(1000, false) >= 30, "{}", near(1000, false));
+        assert!(near(0, false) <= 8, "another each time");
+        assert!(near(1000, true) <= 8, "Killer Wasp as it was");
+        // And then it changes.
+        let places: Vec<_> = (0..10).map(|n| out(1000, 1000 * n + 5, 9, false)).collect();
+        assert!(places.windows(2).filter(|p| far(p[0], p[1]) >= 20).count() >= 7);
     }
 
     #[test]

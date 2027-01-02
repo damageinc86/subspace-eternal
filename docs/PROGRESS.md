@@ -2650,4 +2650,5 @@ Later that day, after the owner's test of this build (parts A to E passed on his
   on GitHub. It knows each blast's size now and counts three games. Bots dying without a visible hit over a bad connection: about 1 to 2% (3.3% that morning).
 - C25: the modes, maps and voice messages wait for their own time (`docs/leftovers-to-be-considered.md`).
 - His answer: small settings and staff commands later. Wormholes were read in Continuum's program (`docs/CONTINUUM_FACTS.md`).
-- Next: the owner's test, and his answer to C47 (wormholes).
+- C47 (wormholes keep their destination for `SwitchTime`) built.
+- Next: the owner's test.

@@ -168,8 +168,6 @@ in `CLAUDE.md`.
 - **C25. What of the original we lack.** Rabbit, running, jackpot, speed and powerball: later, as modes in the arena builder (owner, 2027-01-02). Voice messages: later, in a branch of
   their own. Maps: shared another way, in a folder players fill. All of it and what was read: `docs/superpowers/specs/2027-01-02-c25-original-modes-design.md`. **Small settings and staff commands:** later too; he wants to
   decide first where each is edited. **Still open:** what `MaxBonus`, `MaxPenalty` and `RewardBase` do (he wants Claude to go on looking).
-- **C47. Wormholes keep their destination for `SwitchTime`** (asked 2027-01-02, waiting for his answer): in King 10 s, in which all come out round the same place. Ours draws a place each
-  time, which is right where the setting is 0 (SVS, Trench, Team versus).
 
 ## F. Small fixes found and put off
 
@@ -432,6 +430,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **C47. Wormholes keep their destination for `SwitchTime`** (owner, 2027-01-02: "i agree, yes"): built, in every mode but Killer Wasp and Sniper 1996; of our own arenas only King has a
+  time (10 s). By the server's clock, so it is the same place for everybody. Tests `a_wormhole_keeps_its_destination_for_switch_time`, `everybody_has_the_same_clock`.
 - **C46. A turn begins slowly** (owner, 2027-01-02: "Then yes, i agree"): half the rate for the first 14 ticks of a turn, in every mode but Killer Wasp and Sniper 1996. Test
   `a_turn_begins_at_half_speed`. The setting of its own that Continuum reads first has no known name, so it isn't read.
 - **C35 to C45** (owner, 2027-01-02: "keep subspace/continuum behavior"): built, in every mode but Killer Wasp and Sniper 1996. Repels push three times; bad prizes add no bounty; damage

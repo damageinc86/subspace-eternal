@@ -701,6 +701,9 @@ pub struct ArenaWeapons {
     pub shrapnel_random: bool,
     pub team_max_mines: u8,
     pub gravity_bombs: bool,
+    /// `Wormhole:SwitchTime`: for so many ticks a wormhole sends everybody
+    /// round the same place (0: another each time).
+    pub wormhole_switch_time: u32,
     pub antiwarp_settle_delay: u8,
     /// `Brick:BrickSpan` (server side): longest brick wall, tiles.
     pub brick_span: i16,
@@ -836,6 +839,7 @@ impl ArenaWeapons {
             shrapnel_random: flag("Shrapnel", "Random"),
             team_max_mines: byte("Mine", "TeamMaxMines"),
             gravity_bombs: flag("Wormhole", "GravityBombs"),
+            wormhole_switch_time: cfg.number("Wormhole", "SwitchTime").unwrap_or(0).max(0) as u32,
             antiwarp_settle_delay: byte("Misc", "AntiWarpSettleDelay"),
             brick_span: cfg.number("Brick", "BrickSpan").unwrap_or(10) as i16,
             brick_mode: BrickMode::parse(cfg.get("Brick", "BrickMode")),

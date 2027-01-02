@@ -308,8 +308,9 @@ bombs). Bombs come from greens, as in SVS. `InitialBounty` is 0 for all.
 - **Going through a wormhole:** when the ship's centre lands on the
   wormhole's centre tile (C nullspace and zero; nullspace-rs uses 40 px)
   it goes to a start position, stops, and keeps 20% of its energy (at
-  least 1 point), with the warp sound (zubspace). `Wormhole:SwitchTime`
-  (same exit for a while) is not used yet (SVS: 0).
+  least 1 point), with the warp sound (zubspace). For
+  `Wormhole:SwitchTime` everybody comes out round the same place (owner,
+  2027-01-02; `docs/CONTINUUM_FACTS.md`); 0, as in SVS: another each time.
 - **Weapons on the radar** (zubspace): bombs and thors only if the ship's
   `SeeBombLevel` is set and the bomb's level is at least that (SVS: no
   ship), mines only with `SeeMines` (SVS: Lancaster); decoys always. Bullets,
