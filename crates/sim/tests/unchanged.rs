@@ -20,7 +20,13 @@ impl Hash {
 
 /// Without what shots and events didn't say yet when this was recorded.
 fn older(mut text: String) -> String {
-    for name in [", bouncer: ", ", flown: ", ", shared: ", ", percent: "] {
+    for name in [
+        ", bouncer: ",
+        ", flown: ",
+        ", shared: ",
+        ", percent: ",
+        ", turning: ",
+    ] {
         while let Some(at) = text.find(name) {
             let rest = &text[at + name.len()..];
             let end = rest.find([',', ' ']).unwrap_or(rest.len());
@@ -110,8 +116,12 @@ fn play(as_recorded: bool) -> (u64, usize, usize) {
             // (kill points came on 2026-12-24).
             hash.write(
                 format!(
-                    "{:?}{}0{}{}{}",
-                    p.ship, p.frequency, p.in_game, p.enter_delay, p.flash_ticks
+                    "{}{}0{}{}{}",
+                    older(format!("{:?}", p.ship)),
+                    p.frequency,
+                    p.in_game,
+                    p.enter_delay,
+                    p.flash_ticks
                 )
                 .as_bytes(),
             );
@@ -139,7 +149,7 @@ fn play(as_recorded: bool) -> (u64, usize, usize) {
 #[test]
 fn playing_alone_is_exactly_as_it_was() {
     let (hash, kills, events) = play(false);
-    assert_eq!((kills, events, hash), (26, 2678, 5407297239858051818));
+    assert_eq!((kills, events, hash), (20, 2403, 6062946427899164447));
 }
 
 /// The number is from the code before that day, played without warping: all

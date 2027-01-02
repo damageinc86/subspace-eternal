@@ -165,10 +165,9 @@ in `CLAUDE.md`.
 
 **Asked 2027-01-02, waiting for his answer.** None of it is built; none is for Killer Wasp or Sniper.
 
-- **C25. The original's modes, commands and settings we lack** (powerball, speed, rabbit, running, jackpot, `*ufo`, `*watchdamage`, map pictures by command, voice messages, recording and
-  more). He wants all of them (2027-01-02) and is asked to confirm the details: `docs/superpowers/specs/2027-01-02-c25-original-modes-design.md`, seven questions at its end.
-- **C46. A turn begins slowly**, asked again 2027-01-02 with what the others do: Continuum's program has it (read twice), nullspace, Discretion and dotproduct don't. See
-  `docs/CONTINUUM_FACTS.md`. Claude's advice: yes, as his rule puts the program first.
+- **C25. What of the original we lack.** Rabbit, running, jackpot, speed and powerball: later, as modes in the arena builder (owner, 2027-01-02). Voice messages: later, in a branch of
+  their own. Maps: shared another way, in a folder players fill. All of it and what was read: `docs/superpowers/specs/2027-01-02-c25-original-modes-design.md`. **Still open:** his yes to
+  the small settings and commands (asked with details), map pictures by command, recording, and what `MaxBonus`, `MaxPenalty` and `RewardBase` do (he wants Claude to go on looking).
 
 ## F. Small fixes found and put off
 
@@ -431,6 +430,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **C46. A turn begins slowly** (owner, 2027-01-02: "Then yes, i agree"): half the rate for the first 14 ticks of a turn, in every mode but Killer Wasp and Sniper 1996. Test
+  `a_turn_begins_at_half_speed`. The setting of its own that Continuum reads first has no known name, so it isn't read.
 - **C35 to C45** (owner, 2027-01-02: "keep subspace/continuum behavior"): built, in every mode but Killer Wasp and Sniper 1996. Repels push three times; bad prizes add no bounty; damage
   takes upgrades without bounty too, for 1 bounty each; warping and one's own bomb leave 0 energy (alive, recharging); "(45%)" and " MAX"; antiwarp in a square (instead of L69's circle);
   flaggers' bomb delay and price; a thor's blast; waits after a portal or brick; the longer EMP; slow turning with the engines shut down. **C34: ours stays** at 3.5 px (his choice).

@@ -223,6 +223,8 @@ pub struct Ship {
     pub portal: Option<(i64, i64)>,
     /// Whether the last turn was clockwise (brick walls at 45 degrees).
     pub last_turn_clockwise: bool,
+    /// For how many ticks it has been turning without a break.
+    pub turning: u32,
     /// Team; other teams' bricks are walls for this ship.
     pub frequency: u16,
     /// Flags carried (the flag game sets this; flaggers get the
@@ -283,6 +285,7 @@ impl Ship {
             repel_effect_ticks: 0,
             portal: None,
             last_turn_clockwise: false,
+            turning: 0,
             frequency: 0,
             flags: 0,
             flag_timer: 0,
@@ -394,6 +397,33 @@ impl Ship {
         let ticks = ticks as u32;
         if ticks > self.shutdown_ticks {
             self.shutdown_ticks = ticks;
+        }
+    }
+
+    /// How far it turns in this tick in Continuum (0x43b1a2): slowly with the
+    /// engines shut down, and at half its rate in the first 14 ticks of a turn.
+    pub(crate) fn turn_rate(&mut self, turns: bool) -> u16 {
+        self.turning = if turns { self.turning + 1 } else { 0 };
+        if self.shutdown_ticks > 1 {
+            33
+        } else if self.turning < 15 {
+            self.rotation_rate / 2
+        } else {
+            self.rotation_rate
+        }
+    }
+
+    /// How many ticks a turn by `units` takes ([`Ship::turn_rate`]), from a
+    /// standstill; `original`: with Continuum's slow start.
+    pub fn ticks_to_turn(&self, units: i64, original: bool) -> i64 {
+        let rate = i64::from(self.rotation_rate).max(1);
+        let slow = (rate / 2).max(1);
+        if !original {
+            units / rate
+        } else if units <= 14 * slow {
+            units / slow
+        } else {
+            14 + (units - 14 * slow) / rate
         }
     }
 

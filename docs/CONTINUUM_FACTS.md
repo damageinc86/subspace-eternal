@@ -31,14 +31,16 @@ of its code may be copied. Addresses are for finding the place again. Ships' and
 | Drop timer | begins anew at a kill worth `FlagDropResetReward`, or of somebody with flags | 0x42793e | built |
 | Start square | (players / 8 x 0x2000 + 0x400) / 96 + 256 tiles, at most `WarpRadiusLimit` | 0x43be5b | built |
 | Prize messages | " (n%)" or " MAX" for the five upgrades; no " MIN" | 0x430f80 | built |
-| Turning | 33 a tick with engines shut down; the first 15 ticks at half speed or a setting | 0x43b196 | the 33 built; the slow start C46 |
+| Turning | 33 a tick with engines shut down; the first 15 ticks at half speed or a setting | 0x43b196 | built |
 | A bad prize | no bounty; takes only what the ship has more than it began with, else its energy but for 1 point | 0x42fab0, 0x430f49 | built |
 | A good prize the ship can't have | fills its energy | 0x430750 | built |
 | After a portal, a brick | weapons wait 50 ticks; as long as after a bomb | 0x423c03 | built |
 | Two EMP hits | the longer time stays | 0x43ad2f | built |
 
-**The slow start of a turn (C46), read twice.** The ship notes the last tick in which it didn't turn. Less than 15 ticks after it, it turns at a setting of the ship (offset 0x2cc of its
+**The slow start of a turn (C46; built, owner 2027-01-02), read twice.** The ship notes the last tick in which it didn't turn. Less than 15 ticks after it, it turns at a setting of the ship (offset 0x2cc of its
 settings), or, where that is 0, at half its rotation; and never more than one of the 40 pictures a frame. No name for the setting was found, neither in the program nor in any server's
 settings. Nullspace (C and Rust), Discretion and dotproduct turn at full speed from the first tick.
+
+**`NearDeathLevel` (0x444ed5; not built).** Somebody else's hit that leaves less energy than this costs 1 bounty, at most once in 2 s (200 ticks), with a small picture at the ship.
 
 Not read: menus, sound, network and protection code, the ball, bricks, and flying itself (speed, thrust and bounces were only looked at in passing).

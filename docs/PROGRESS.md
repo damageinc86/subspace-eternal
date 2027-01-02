@@ -2646,4 +2646,7 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 - Later that day the owner asked for Continuum's own program to be read: `docs/CONTINUUM_FACTS.md`. It confirmed most of C10 to C23 (built), disproved C16, C20 and C22, and corrected C9 and
   the rule for proximity bombs close to an enemy, built that morning from C nullspace. Sniper 1996 follows its program in C26 to C33.
 - His answers the same day: C35 to C45 as in Continuum (built), C34 stays ours.
-- Next: the owner's test, his answer to C46, and the details of C25 (`docs/leftovers-to-be-considered.md`).
+- C46 (a turn begins slowly) built. The test for bots that die without a hit looked for blasts only 150 px around; a thor's now reaches 400, so it counted real hits as misses and failed
+  on GitHub. It knows each blast's size now and counts three games. Bots dying without a visible hit over a bad connection: about 1 to 2% (3.3% that morning).
+- C25: the modes, maps and voice messages wait for their own time (`docs/leftovers-to-be-considered.md`).
+- Next: the owner's test, and his answers on the small settings and commands.

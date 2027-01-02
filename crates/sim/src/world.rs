@@ -744,17 +744,16 @@ impl World {
                 let sh = &self.players[i].ship;
                 (sh.multifire, sh.status)
             };
-            // With the engines shut down a ship turns slowly (Continuum,
-            // 0x43b1a6; Sniper sees to it itself).
+            // Only this tick's turn goes at another rate; the ship keeps its own.
             let p = &mut self.players[i];
-            let fast = p.ship.rotation_rate;
-            let slow = original && p.in_game && !p.is_dead() && p.ship.shutdown_ticks > 1;
-            if slow {
-                p.ship.rotation_rate = fast.min(33);
+            let own = p.ship.rotation_rate;
+            let flies = original && p.in_game && !p.is_dead() && !p.left && p.remote.is_none();
+            if flies {
+                p.ship.rotation_rate = p.ship.turn_rate(input.left != input.right);
             }
             let controlled = p.control_tick(input, &s, &self.arena, &self.map, self.tick, count);
-            if slow {
-                self.players[i].ship.rotation_rate = fast;
+            if flies {
+                self.players[i].ship.rotation_rate = own;
             }
             if !controlled {
                 if was_out && self.players[i].in_game {
@@ -3395,12 +3394,48 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_begins_at_half_speed() {
+        let steps = |own_rules: bool| {
+            let mut w = world();
+            w.own_rules = own_rules;
+            w.players[0].ship.rotation = 20_000;
+            let rate = i64::from(w.players[0].ship.rotation_rate);
+            let mut turn = |go: bool| {
+                let before = w.players[0].ship.rotation;
+                w.step(&[press(|i| i.right = go)]);
+                w.players[0].ship.rotation - before
+            };
+            let slow = (0..30).take_while(|_| turn(true) == rate / 2).count();
+            assert_eq!(turn(true), rate);
+            turn(false);
+            (slow, turn(true) == rate / 2)
+        };
+        assert_eq!(steps(false), (14, true), "and again after a break");
+        assert_eq!(steps(true), (0, false), "Killer Wasp as it was");
+        // What the bots count on.
+        for units in [300, 1_500, 9_000] {
+            let mut w = world();
+            w.players[0].ship.rotation = 20_000;
+            let wants = w.players[0].ship.ticks_to_turn(units, true);
+            for _ in 0..wants {
+                w.step(&[press(|i| i.right = true)]);
+            }
+            let ship = &w.players[0].ship;
+            let left = units - (ship.rotation - 20_000);
+            assert!(
+                (0..=i64::from(ship.rotation_rate)).contains(&left),
+                "{units}: {left}"
+            );
+        }
+    }
+
+    #[test]
     fn a_ship_with_its_engines_shut_down_turns_slowly() {
         let turn = |shut: u32, own_rules: bool| {
             let mut w = world();
             w.own_rules = own_rules;
             let ship = &mut w.players[0].ship;
-            (ship.shutdown_ticks, ship.rotation) = (shut, 20_000);
+            (ship.shutdown_ticks, ship.rotation, ship.turning) = (shut, 20_000, 20);
             let rate = ship.rotation_rate;
             w.step(&[press(|i| i.right = true)]);
             let ship = &w.players[0].ship;

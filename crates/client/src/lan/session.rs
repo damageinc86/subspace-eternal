@@ -3583,11 +3583,22 @@ mod tests {
     }
 
     /// Whoever blows up on a player's screen was hit there too: by a shot, or
-    /// by a blast around him (150 pixels here).
+    /// by a blast around him. Three games, so that luck doesn't decide.
     fn nobody_dies_unhit(delay: u32, loss: u32, jitter: u32) {
-        let l = Lan::zone("trench", delay, loss, jitter);
-        let (unhit, deaths) = unhit_deaths(l, 18_000, delay, jitter);
-        assert!(deaths > 100);
+        // (Each begins another moment before she joins.)
+        let games = [0, 150, 310].map(|early| {
+            std::thread::spawn(move || {
+                let mut l = Lan::zone("trench", delay, loss, jitter);
+                l.run(early, &[]);
+                unhit_deaths(l, 18_000, delay, jitter)
+            })
+        });
+        let (mut unhit, mut deaths) = (0, 0);
+        for game in games {
+            let (u, d) = game.join().unwrap();
+            (unhit, deaths) = (unhit + u, deaths + d);
+        }
+        assert!(deaths > 300);
         assert!(unhit * 25 <= deaths, "{unhit} of {deaths}");
     }
 
@@ -3610,7 +3621,14 @@ mod tests {
             for e in &w.events {
                 match e {
                     Event::Explosion(e) => {
-                        let blast = e.kind.bomb().is_some();
+                        // How far it reaches; a thor a step further. (And he
+                        // may have moved on a little since.)
+                        let steps = e.kind.bomb().map(|b| {
+                            let thor = matches!(e.kind, sim::weapon::WeaponKind::Thor(_));
+                            i64::from(b.level) + 1 + i64::from(thor)
+                        });
+                        let pixels = i64::from(w.arena.weapons.bomb_explode_pixels);
+                        let blast = steps.map(|n| (n * pixels + 40) * UNITS_PER_PIXEL);
                         hits.push((t, e.hit_player, blast, e.x, e.y));
                     }
                     Event::Killed { player, .. } => {
@@ -3627,8 +3645,8 @@ mod tests {
         let unhit = (deaths.iter())
             .filter(|&&(t, p, x, y)| {
                 !hits.iter().any(|&(at, hit, blast, hx, hy)| {
-                    let near = (hx - x).abs().max((hy - y).abs()) < 160 * UNITS_PER_PIXEL;
-                    at.abs_diff(t) <= late && (hit == Some(p) || blast && near)
+                    let off = (hx - x).abs().max((hy - y).abs());
+                    at.abs_diff(t) <= late && (hit == Some(p) || blast.is_some_and(|b| off < b))
                 })
             })
             .count();
@@ -4807,7 +4825,9 @@ mod tests {
         l.run(100, &[]);
         let (x, y) = (l.error(a, b), l.error(b, a));
         println!("delay {delay}: worst {worst} px flying, {x} and {y} px coasting");
-        assert!(x <= 2 && y <= 2, "{x} and {y} pixels off");
+        // (On a line that wavers, the clocks may be a tick or two apart.)
+        let most = 2 + i64::from(jitter.div_ceil(3));
+        assert!(x <= most && y <= most, "{x} and {y} pixels off");
         assert!(worst <= 40, "{worst} pixels off while flying");
     }
 

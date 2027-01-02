@@ -449,11 +449,11 @@ impl<'a> Aimer<'a> {
     pub fn best(&self, gun: Gun) -> Option<Shot> {
         let me = &self.world.players[self.id as usize].ship;
         let facing = me.direction();
-        let rate = (me.rotation_rate as i64).max(1);
+        let original = self.world.as_original();
         let mut likely: Vec<(f32, u32, u32)> = (0..40u32)
             .filter_map(|direction| {
                 let turn = (direction as i64 - facing as i64).rem_euclid(40);
-                let turn = (turn.min(40 - turn) * 1000 / rate) as u32;
+                let turn = me.ticks_to_turn(turn.min(40 - turn) * 1000, original) as u32;
                 // A quicker turn is better, between shots worth firing.
                 let rough = self.weigh(gun, direction, turn, false);
                 (rough > 0.0).then_some((rough - turn as f32 * 0.001, direction, turn))

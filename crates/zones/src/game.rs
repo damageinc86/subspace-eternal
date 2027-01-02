@@ -2139,8 +2139,8 @@ mod tests {
     #[test]
     fn the_same_game_as_before() {
         for (file, as_before) in [
-            ("svs", 0x0974_af9e_7870_2e65u64),
-            ("trench", 0x9ca2_0281_83d2_f428),
+            ("svs", 0xb5bc_82e2_c484_cadcu64),
+            ("trench", 0x5bb2_56f6_39d2_c897),
         ] {
             let mut g = from_builtin(file);
             g.world.greens.set_seed(4711);

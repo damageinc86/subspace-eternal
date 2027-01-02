@@ -1,7 +1,13 @@
 # C25: the original's modes, commands and settings that we lack
 
-**Status: waiting for the owner's answers.** Nothing here is built. He asked for it on 2027-01-02: "work on bringing in all of these authentic behaviors, and the few smaller commands and
-settings. ask for confirmation on the details of these."
+**Status (owner, 2027-01-02):** nothing here is built.
+
+- **Rabbit, Running, Jackpot, Speed, Powerball: later.** "We will eventually make this a game mode to be selected in the arena builder area. so we should leave it for that time in the
+  future." What the table says is ready for then. Claude's suggestions, which he didn't reject: Rabbit with one flag, Speed with 30 minutes and 50 bounty, Powerball exactly as on the disc.
+- **Maps: not in our download.** "the maps will be shared in a different way, so that users can place them in a folder to select for pairing to a settings file in the arena builder."
+- **Voice messages: wanted, in a branch of their own, later.** Off unless the arena's owner allows them; each player can refuse them.
+- **The small settings and commands: asked again the same day, with the details** (below). Map pictures by command and recording: not answered yet.
+- **`MaxBonus`, `MaxPenalty`, `RewardBase`: go on looking** ("feel free to continue looking"). See "Looked for" below.
 
 Goal: what a player of 1997 to 2010 knows, as it was. Not for Killer Wasp or Sniper 1996. Our own additions stay out unless he asks for them.
 
@@ -41,31 +47,31 @@ Sources: the official disc (`reference/Original_Subspace_Disc_Contents`: each mo
 | `?best`, `?time`, `?score`, `?sheep` | for everybody |
 | `?gamerecord record/play/pause/stop` | records an arena's game on the server and plays it back in an arena (ASSS; the original server had none) |
 
-## Settings that would begin to count
+## The small settings, in detail
 
-`GreetMessage`, `PeriodicMessage0` to `4` (every so many minutes; a `*` in front: to the whole zone), `SheepMessage`, `TickerDelay` (Continuum's help lines at the bottom), `NearDeathLevel`
-(a hit that leaves less energy than that costs 1 bounty), `Spectator:HideFlags`, `Spectator:NoXRadar`, `SpectatorQuiet`, `MaxPerPrivateTeam`, `Wormhole:SwitchTime`, `TimedGame`,
-`JackpotBountyPercent`, `ShipChangeInterval`, all of `[Soccer]`, and `Lag:*`/`Chat:Flood*` (ASSS).
-
-`Kill:MaxBonus`, `MaxPenalty` and `RewardBase` stay unread for now: no source says how they are worked out (the template itself: "Let's ignore these for now"). To be looked for in
-Continuum's program.
+| Setting | What it does | In our files |
+|---|---|---|
+| `GreetMessage` | a line for whoever enters the arena | Trench: "Enter the Trench!" |
+| `PeriodicMessage0` to `4` | `<every so many minutes> <first after so many minutes> text`; a `*` before the text: to the whole zone | none |
+| `SheepMessage` | the answer to `?sheep`; ours always says the disc's line | Trench: a web address; King: "Map created by Nivag" |
+| `NearDeathLevel` | `docs/CONTINUUM_FACTS.md` | 0 (off) everywhere |
+| `SpectatorQuiet` | 1: spectators can't talk to those who play | 0 everywhere |
+| `Spectator:HideFlags`, `NoXRadar` | 1: spectators don't see dropped flags, have no X-Radar | 0 everywhere |
+| `MaxPerPrivateTeam` | most on a private team; 0: as `MaxPerTeam` (the original's template; ASSS: closed) | Trench 25, Killer Wasp 5, else 0 |
+| `Wormhole:SwitchTime` | how often a wormhole's destination changes; how Continuum chooses it is still to be read | King 1000 (10 s), else 0 |
+| `TickerDelay` | Continuum's help lines, one after the other; where it draws them is still to be read | |
+| `ShipChangeInterval` | ASSS only: 5 s between two ship changes if the setting is missing. The original had none, so Claude's advice is to leave it out | none |
 
 ## Voice messages
 
 Continuum: four short recordings per player (32 kB each player), sent to one player in the same arena; "Voice: NAME" is shown; only where `AllowAudioMessages=1`, and a player can refuse them.
 
-## Order
+## Looked for: `Kill:MaxBonus`, `MaxPenalty`, `RewardBase`
 
-1. Settings and commands. 2. Jackpot, Rabbit, Running. 3. Speed. 4. Powerball. 5. Map pictures by command. 6. Voice messages, recording.
+- `template.sss`: MaxBonus "if you have flags, can add more points per a kill", MaxPenalty the same downwards, RewardBase "shown added to a person's bty, but isn't added from points for a
+  kill". ASSS sends them to the client and says "FIXME: fill this in". No server in the folder works with them, so the client must.
+- Continuum's program, 2027-01-02: the settings are kept shuffled (AntiWarpPixels at 0x2a5c of the arena, EngineShutdownTime 0x2bf4, ProximityDistance 0x2d18, BombExplodePixels 0x2dc4,
+  NearDeathLevel 0x2f54) and unpacked indirectly, so searching for known places didn't lead to where it is done. The texts for a name and its bounty ("%s(%d)", 0x4ad834) aren't
+  referred to openly either. Next: the code that answers a kill message.
+- All settings files of ours have 0 or what the disc had, and nothing reads them.
 
-Each new mode has its statistics in the records and `?stats` before it counts as finished (standing rule).
-
-## Questions
-
-1. Rabbit: one flag (the text) or four (the settings)?
-2. Speed: 30 minutes and 50 bounty (the settings) or an hour and 30 bounty (the text)?
-3. Powerball: exactly the disc's game to begin with?
-4. The modes appear in the list where a mode is chosen for an arena; no other menu changes. All right?
-5. The disc's own maps in our download?
-6. Voice messages: off unless the arena's owner allows them, and each player can refuse them?
-7. The order above?
