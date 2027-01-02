@@ -110,7 +110,9 @@ impl Actions {
             brick: p(A::Brick),
             rocket: p(A::Rocket),
             portal: p(A::Portal),
-            warp: p(A::Warp),
+            // (Not while the portal key is down, as the original: one key
+            // for both only drops the portal.)
+            warp: p(A::Warp) && !h(A::Portal),
             multifire: p(A::Multifire),
             stealth: p(A::Stealth),
             cloak: p(A::Cloak),

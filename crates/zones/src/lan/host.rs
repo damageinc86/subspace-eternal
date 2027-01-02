@@ -418,10 +418,12 @@ impl Host {
                     player,
                     killer,
                     tick: at,
+                    blow,
                 } => {
                     let time = now.wrapping_sub(tick.wrapping_sub(at));
                     let p = &self.game.world.players[player as usize];
-                    let death = wire::death(p, killer, time);
+                    let blow = blow.map(|b| wire::blow(&b, b.owner, tick, now));
+                    let death = wire::death(p, killer, time, blow);
                     if let Some(b) = self.bots.iter_mut().find(|b| b.id == player) {
                         b.teller.again();
                         b.at = None;
@@ -1255,7 +1257,7 @@ impl Arena for Host {
                 if (w.players.get(d.killer as usize)).is_none_or(|k| k.left) {
                     death.killer = id;
                 }
-                w.outside(|w| w.died_remote(id, death.killer, &wire::dead_state(&death)));
+                w.outside(|w| w.died_remote(id, death.killer, &wire::dead_state(&death), None));
                 if (self.people.iter()).any(|p| p.id == id && p.obeyed != p.warps) {
                     self.game.mode.missed_warp(id);
                 }

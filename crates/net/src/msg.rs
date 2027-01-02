@@ -145,6 +145,20 @@ pub struct Death {
     pub vx: i16,
     pub vy: i16,
     pub bounty: u16,
+    /// The shot that did it, if one did.
+    pub blow: Option<Blow>,
+}
+
+/// A shot as it went off on whoever died of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Blow {
+    pub owner: u16,
+    /// `sim::weapon::Class`, in its order.
+    pub weapon: u8,
+    /// The server's clock when it was fired.
+    pub time: u32,
+    pub x: i16,
+    pub y: i16,
 }
 
 /// A prize on the map; `x`, `y` in 1/1000 pixels.
@@ -829,13 +843,19 @@ impl W {
             .i32(w.seed)
     }
     pub(crate) fn death(self, d: &Death) -> Self {
-        self.u32(d.time)
+        let w = self
+            .u32(d.time)
             .u16(d.killer)
             .i16(d.x)
             .i16(d.y)
             .i16(d.vx)
             .i16(d.vy)
             .u16(d.bounty)
+            .u8(u8::from(d.blow.is_some()));
+        match &d.blow {
+            Some(b) => w.u16(b.owner).u8(b.weapon).u32(b.time).i16(b.x).i16(b.y),
+            None => w,
+        }
     }
     pub(crate) fn flag(self, f: &Flag) -> Self {
         match *f {
@@ -1054,6 +1074,17 @@ impl R<'_> {
             vx: self.i16()?,
             vy: self.i16()?,
             bounty: self.u16()?,
+            blow: if self.flag()? {
+                Some(Blow {
+                    owner: self.u16()?,
+                    weapon: self.u8()?,
+                    time: self.u32()?,
+                    x: self.i16()?,
+                    y: self.i16()?,
+                })
+            } else {
+                None
+            },
         })
     }
     pub(crate) fn a_flag(&mut self) -> Option<Flag> {
@@ -1926,6 +1957,13 @@ mod tests {
             vx: 3,
             vy: -4,
             bounty: 55,
+            blow: Some(Blow {
+                owner: 130,
+                weapon: 2,
+                time: 7,
+                x: 5,
+                y: -6,
+            }),
         }
     }
 

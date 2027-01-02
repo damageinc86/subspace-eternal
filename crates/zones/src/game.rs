@@ -809,6 +809,7 @@ impl Game {
     pub fn apply_mode_rules(&mut self) {
         self.world.flags_off = self.mode_info.no_flags() || self.world.arena.sniper_1996;
         self.world.warp_off = self.mode_info.no_warp();
+        self.world.own_rules = matches!(self.mode_info.kind, modes::ModeKind::KillerWasp(_));
         let crowns = self.crowns_on();
         self.mode.set_crowns(crowns);
     }

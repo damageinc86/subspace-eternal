@@ -6,9 +6,9 @@ use net::msg::{self, FlagNews, Position, Round, Said};
 use sim::duty::StrikeKind;
 use sim::flaggame::FlagState;
 use sim::player::{Player, Score};
-use sim::remote::{Items, RemoteState, Shot, ToldStrike};
+use sim::remote::{Blow, Items, RemoteState, Shot, ToldStrike};
 use sim::settings::ShipKind;
-use sim::weapon::{BombWeapon, BulletWeapon, WeaponKind};
+use sim::weapon::{BombWeapon, BulletWeapon, Class, WeaponKind};
 use sim::world::Event;
 use sim::UNITS_PER_PIXEL;
 
@@ -157,7 +157,30 @@ pub fn state(at: &Position) -> RemoteState {
     }
 }
 
-pub fn death(p: &Player, killer: u16, time: u32) -> msg::Death {
+/// What killed somebody, in a world now at tick `tick`, on the server's clock
+/// `now`; `owner` is the server's number of whoever fired it.
+pub fn blow(b: &Blow, owner: u16, tick: u32, now: u32) -> msg::Blow {
+    msg::Blow {
+        owner,
+        weapon: b.weapon as u8,
+        time: now.wrapping_sub(tick.wrapping_sub(b.tick)),
+        x: small(b.x),
+        y: small(b.y),
+    }
+}
+
+/// The same in our world. `None`: no weapon we know.
+pub fn sim_blow(b: &msg::Blow, owner: u16, tick: u32, now: u32) -> Option<Blow> {
+    Some(Blow {
+        owner,
+        weapon: *Class::ALL.get(usize::from(b.weapon))?,
+        x: b.x.into(),
+        y: b.y.into(),
+        tick: tick.wrapping_sub(now.wrapping_sub(b.time)),
+    })
+}
+
+pub fn death(p: &Player, killer: u16, time: u32, blow: Option<msg::Blow>) -> msg::Death {
     let s = &p.ship;
     msg::Death {
         time,
@@ -167,6 +190,7 @@ pub fn death(p: &Player, killer: u16, time: u32) -> msg::Death {
         vx: small(s.vx),
         vy: small(s.vy),
         bounty: s.bounty,
+        blow,
     }
 }
 

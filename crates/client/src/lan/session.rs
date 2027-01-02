@@ -646,8 +646,13 @@ impl Session {
                 }
                 let here = o.here;
                 let killer = killer.unwrap_or(here);
+                let blow = death.blow.and_then(|b| {
+                    let owner = self.anyone(b.owner, game)?;
+                    wire::sim_blow(&b, owner, game.world.tick, clock)
+                });
+                let state = wire::dead_state(&death);
                 game.world
-                    .outside(|w| w.died_remote(here, killer, &wire::dead_state(&death)));
+                    .outside(|w| w.died_remote(here, killer, &state, blow));
             }
             ToClient::Greens(list) => {
                 let new = list.iter().filter_map(|g| {
@@ -896,11 +901,19 @@ impl Session {
                     }
                 }
                 Done::Died {
-                    killer, tick: at, ..
+                    killer,
+                    tick: at,
+                    blow,
+                    ..
                 } => {
-                    let time = clock.unwrap_or(0).wrapping_sub(tick.wrapping_sub(at));
+                    let t = clock.unwrap_or(0);
+                    let time = t.wrapping_sub(tick.wrapping_sub(at));
+                    let blow = blow.and_then(|b| {
+                        let owner = self.server_id(b.owner, game)?;
+                        Some(wire::blow(&b, owner, tick, t))
+                    });
                     let killer = self.server_id(killer, game).unwrap_or(self.welcome.id);
-                    let death = wire::death(game.player(), killer, time);
+                    let death = wire::death(game.player(), killer, time, blow);
                     self.teller.again();
                     self.send(true, &ToServer::Died(death));
                 }
@@ -3519,6 +3532,55 @@ mod tests {
         if delay == 0 {
             l.agree();
         }
+    }
+
+    /// Whoever blows up on a player's screen was hit there too: by a shot, or
+    /// by a blast around him (150 pixels here).
+    fn nobody_dies_unhit(delay: u32, loss: u32, jitter: u32) {
+        let mut l = Lan::zone("trench", delay, loss, jitter);
+        let a = l.join("Ann", 1);
+        let (mut hits, mut deaths) = (Vec::new(), Vec::new());
+        for t in 0..18_000u32 {
+            l.tick(&[]);
+            let w = &l.pilots[a].game.world;
+            for e in &w.events {
+                match e {
+                    Event::Explosion(e) => {
+                        let blast = e.kind.bomb().is_some();
+                        hits.push((t, e.hit_player, blast, e.x, e.y));
+                    }
+                    Event::Killed { player, .. } => {
+                        let s = &w.players[*player as usize].ship;
+                        deaths.push((t, *player, s.x, s.y));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // (The hit may show a little before or after, by the way's length;
+        // what got lost is sent again a round trip later.)
+        let late = 3 + 3 * delay + jitter;
+        let unhit = (deaths.iter())
+            .filter(|&&(t, p, x, y)| {
+                !hits.iter().any(|&(at, hit, blast, hx, hy)| {
+                    let near = (hx - x).abs().max((hy - y).abs()) < 160 * UNITS_PER_PIXEL;
+                    at.abs_diff(t) <= late && (hit == Some(p) || blast && near)
+                })
+            })
+            .count();
+        println!("{unhit} of {} deaths without a hit", deaths.len());
+        assert!(deaths.len() > 100);
+        assert!(unhit * 25 <= deaths.len(), "{unhit} of {}", deaths.len());
+    }
+
+    #[test]
+    fn bots_die_of_shots_we_see() {
+        nobody_dies_unhit(0, 0, 0);
+    }
+
+    #[test]
+    fn bots_die_of_shots_we_see_over_a_bad_connection() {
+        nobody_dies_unhit(8, 2, 4);
     }
 
     #[test]

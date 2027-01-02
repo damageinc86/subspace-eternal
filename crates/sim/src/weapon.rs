@@ -203,6 +203,20 @@ pub enum RadarDot {
 }
 
 impl Weapon {
+    fn goes_off(&self, hit_player: Option<u16>) -> Explosion {
+        Explosion {
+            kind: self.kind,
+            x: self.x,
+            y: self.y,
+            owner: self.owner,
+            frequency: self.frequency,
+            hit_player,
+            remaining_ticks: self.remaining_ticks,
+            harmless: self.harmless,
+            fired_tick: self.fired_tick,
+        }
+    }
+
     /// The radar dot this weapon gives a viewer on `frequency` whose ship
     /// has `SeeBombLevel` `see_bomb_level` and `SeeMines` `see_mines`:
     /// bombs (and thors) of that level or higher (0 = none), mines only
@@ -322,6 +336,8 @@ pub const WEAPON_RADIUS: i64 = 3500;
 pub struct Weapons {
     pub list: Vec<Weapon>,
     next_link: u32,
+    /// The mode has weapon rules of its own ([`crate::world::World::own_rules`]).
+    pub(crate) own_rules: bool,
 }
 
 impl Weapons {
@@ -477,17 +493,7 @@ impl Weapons {
                 if !arena.sniper_1996 || self.list.len() + shrapnel.len() + fragments < 512 {
                     explode(&w, arena, &mut shrapnel);
                 }
-                explosions.push(Explosion {
-                    kind: w.kind,
-                    x: w.x,
-                    y: w.y,
-                    owner: w.owner,
-                    frequency: w.frequency,
-                    hit_player: hit,
-                    remaining_ticks: w.remaining_ticks,
-                    harmless: w.harmless,
-                    fired_tick: w.fired_tick,
-                });
+                explosions.push(w.goes_off(hit));
                 // Only a ship hit takes the linked bullets with it.
                 if hit.is_some() {
                     if let Some(link) = w.kind.link() {
@@ -501,31 +507,43 @@ impl Weapons {
             }
             i += 1;
         }
-        // Linked bullets of a ship hit explode too (no second hit).
-        if !removed_links.is_empty() {
+        self.end_linked(&removed_links, explosions);
+        // Shrapnel from this tick's explosions starts moving next tick.
+        self.list.extend(shrapnel);
+    }
+
+    /// Linked bullets of a ship hit explode too (no second hit).
+    fn end_linked(&mut self, links: &[u32], explosions: &mut Vec<Explosion>) {
+        if !links.is_empty() {
             let mut i = 0;
             while i < self.list.len() {
                 let w = self.list[i];
-                if w.kind.link().is_some_and(|l| removed_links.contains(&l)) {
-                    explosions.push(Explosion {
-                        kind: w.kind,
-                        x: w.x,
-                        y: w.y,
-                        owner: w.owner,
-                        frequency: w.frequency,
-                        hit_player: None,
-                        remaining_ticks: w.remaining_ticks,
-                        harmless: w.harmless,
-                        fired_tick: w.fired_tick,
-                    });
+                if w.kind.link().is_some_and(|l| links.contains(&l)) {
+                    explosions.push(w.goes_off(None));
                     self.list.swap_remove(i);
                     continue;
                 }
                 i += 1;
             }
         }
-        // Shrapnel from this tick's explosions starts moving next tick.
-        self.list.extend(shrapnel);
+    }
+
+    /// Weapon `i` goes off at `at`, on player `hit`.
+    pub(crate) fn go_off(
+        &mut self,
+        i: usize,
+        at: (i64, i64),
+        hit: u16,
+        arena: &ArenaSettings,
+        explosions: &mut Vec<Explosion>,
+    ) {
+        let mut w = self.list.swap_remove(i);
+        (w.x, w.y) = at;
+        explode(&w, arena, &mut self.list);
+        explosions.push(w.goes_off(Some(hit)));
+        if let Some(link) = w.kind.link() {
+            self.end_linked(&[link], explosions);
+        }
     }
 
     fn tick_weapon(
@@ -536,6 +554,7 @@ impl Weapons {
         targets: &[Target],
         repelled: &mut Vec<Repelled>,
     ) -> Outcome {
+        let original = !arena.sniper_1996 && !self.own_rules;
         let w = &mut self.list[index];
         if w.remaining_ticks > 1 {
             w.remaining_ticks -= 1;
@@ -616,10 +635,22 @@ impl Weapons {
             }
             match &mut w.kind {
                 WeaponKind::ProximityBomb(b) | WeaponKind::Thor(b) => {
+                    // Fired right on top of him, it doesn't wait (C nullspace
+                    // `WeaponManager::Simulate`): at once if it touches him,
+                    // in the next tick if he is only in the sensor's reach.
+                    let touch = WEAPON_RADIUS + t.radius * UNITS_PER_PIXEL;
+                    let far = (t.x - w.x).abs().max((t.y - w.y).abs());
+                    if original && far < touch {
+                        return Outcome::PlayerExplosion(t.id);
+                    }
                     b.prox = Some(Prox {
                         hit_player: t.id,
                         highest_offset: highest_delta(w.x, w.y, t.x, t.y),
-                        sensor_ticks: arena.weapons.bomb_explode_delay as u32,
+                        sensor_ticks: if original && w.age == 0 {
+                            0
+                        } else {
+                            arena.weapons.bomb_explode_delay as u32
+                        },
                     });
                 }
                 _ => return Outcome::PlayerExplosion(t.id),
@@ -1314,6 +1345,8 @@ mod tests {
             0,
             WeaponKind::ProximityBomb(bomb),
         );
+        // (Not just fired.)
+        w.list[0].age = 1;
         let close = enemy(CENTER + 30 * UNITS_PER_PIXEL, CENTER);
         let ex = run(&mut w, &map, &arena, &[me(0, 0), close], 3);
         assert!(ex.is_empty());
@@ -1325,6 +1358,31 @@ mod tests {
         let ex = run(&mut w, &map, &arena, &[me(0, 0), further], 1);
         assert_eq!(ex.len(), 1);
         assert_eq!(ex[0].hit_player, Some(1));
+    }
+
+    #[test]
+    fn a_prox_bomb_fired_on_top_of_somebody_goes_off_at_once() {
+        let s = ShipSettings::svs(ShipKind::Warbird);
+        let mut arena = ArenaSettings::svs();
+        arena.weapons.bomb_explode_delay = 50;
+        let map = TileMap::empty();
+        // Ticks until it goes off on one `off` pixels away who stays there.
+        let waits = |off: i64, age: u32, own_rules: bool| {
+            let mut w = Weapons {
+                own_rules,
+                ..Weapons::default()
+            };
+            let bomb = WeaponKind::ProximityBomb(BombWeapon::new(0, true, false, 0));
+            w.spawn(0, 0, &s, &arena, CENTER, CENTER, 0, 0, 0, bomb);
+            w.list[0].age = age;
+            let t = enemy(CENTER + off * UNITS_PER_PIXEL, CENTER);
+            (1..200).find(|_| !run(&mut w, &map, &arena, &[me(0, 0), t], 1).is_empty())
+        };
+        assert_eq!(waits(5, 0, false), Some(1), "it touches him");
+        assert_eq!(waits(30, 0, false), Some(2), "in the sensor's reach");
+        assert_eq!(waits(5, 7, false), Some(1), "touching later on");
+        assert_eq!(waits(30, 7, false), Some(51), "the sensor waits");
+        assert_eq!(waits(5, 0, true), Some(51), "Killer Wasp as it was");
     }
 
     #[test]
