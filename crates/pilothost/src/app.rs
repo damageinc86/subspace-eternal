@@ -799,7 +799,7 @@ mod tests {
 
     #[test]
     fn everything_fits_and_can_be_pressed() {
-        use look::panel::{count, frame, page, question, rows, under};
+        use look::panel::{count, frame_of, page, question, rows, under};
         use look::widgets::List;
         let mut a = app("fits");
         write(&mut a, Field::Port, "29440");
@@ -823,7 +823,7 @@ mod tests {
                 a.page = p;
                 let mut list = List::default();
                 for _ in 0..50 {
-                    let f = frame(size);
+                    let f = frame_of(&a, size);
                     for d in page(&a, &mut list, size) {
                         let r = d.rect;
                         assert!(r.x >= f.x && r.x + r.w <= f.x + f.w, "{d:?}");
@@ -831,7 +831,7 @@ mod tests {
                         let c = r.center();
                         assert_eq!(under(&a, &mut list, size, (c.x, c.y)), Some(h));
                     }
-                    list.wheel(3, count(&a, size), rows(size));
+                    list.wheel(3, count(&a, size), rows(&a, size));
                 }
             }
             for h in [Hit::Router, Hit::MailHelp, Hit::Stop, Hit::Relay] {

@@ -80,6 +80,8 @@ pub enum Hit {
     Fly(Which),
     Without(Id),
     Delete(Which),
+    /// Into the zone that asked who he is.
+    EnterZone,
     Close,
     Ok,
 }
@@ -99,6 +101,8 @@ pub struct Db {
 enum Done {
     /// To say, and where to go then.
     Said(String, View),
+    /// He is logged in; the same. Whether there is something he has to read or do yet.
+    In(String, View, bool),
     /// What is new about a pilot is here.
     Fresh,
 }
@@ -140,6 +144,10 @@ pub struct Window {
     name: String,
     list: List,
     done: bool,
+    /// A zone asked who he is, and this page came up for it.
+    zone: Option<View>,
+    /// It is closed now, and he goes into that zone.
+    pub enters: bool,
     /// Whom we are in the zone we are in: its book, the pilot (none), and
     /// the name.
     pub playing: Option<(Id, Option<Id>, String)>,
@@ -573,6 +581,8 @@ impl Window {
             name: server::name::clean(name.trim_start_matches('^')),
             list: List::default(),
             done: false,
+            zone: None,
+            enters: false,
             playing: None,
         };
         w.go(view);
@@ -671,6 +681,33 @@ impl Window {
         (self.of(w).and_then(Account::pilot)).is_some_and(|p| p.state.recovery)
     }
 
+    /// Opened because a zone asked who he is: once he is logged in he goes there.
+    pub fn for_a_zone(&mut self, name: Option<&str>) {
+        self.zone = Some(self.view);
+        if let Some(n) = name {
+            self.log_in_as(n);
+        }
+    }
+
+    /// On the page for it: whom he wants to be.
+    pub fn log_in_as(&mut self, name: &str) {
+        if matches!(self.view, View::Enter(_)) {
+            self.set(Field::Name, name);
+            self.typing = Some(Field::Password);
+        }
+    }
+
+    /// The pilot he flies is logged in, and a zone waits for him.
+    fn may_enter(&self) -> bool {
+        self.zone.is_some() && self.known.iter().any(|k| k.flown && k.is_in)
+    }
+
+    fn enter_zone(&mut self) {
+        if self.may_enter() {
+            (self.enters, self.done) = (true, true);
+        }
+    }
+
     /// Something he should know, before anything else.
     pub fn warn(&mut self, why: String) {
         self.wrong = Some(why);
@@ -755,8 +792,21 @@ impl Window {
                 self.go(v);
                 self.note = Some(t);
             }
+            Ok(Done::In(t, v, more)) => {
+                self.fields.retain(|f| f.0 == Field::Name);
+                self.go(v);
+                self.note = Some(t);
+                if !more {
+                    self.enter_zone();
+                }
+            }
             Ok(Done::Fresh) => self.reload(),
             Err(e) => {
+                // (Ready for the next try.)
+                if matches!(self.view, View::Enter(_)) {
+                    self.set(Field::Password, "");
+                    self.typing = Some(Field::Password);
+                }
                 // (Logged out elsewhere: the page says so now.)
                 if e == LOGGED_OUT {
                     self.reload();
@@ -795,6 +845,7 @@ impl Window {
                 self.note = Some("You play without a pilot now, with ^ before your name.".into());
             }
             Hit::Delete(w) => self.delete(w),
+            Hit::EnterZone => self.enter_zone(),
             Hit::Close => self.done = true,
             Hit::Ok => self.wrong = None,
             Hit::Do => self.act(),
@@ -953,31 +1004,35 @@ impl Window {
                     let mut a = pilot::make(&dir, &mut t, who, "", first.as_deref())?;
                     chosen(&dir, Some(&a.id));
                     let but = staying(&mut a, &mut t);
-                    match &a.unsent {
-                        Some(why) => said(
-                            &format!(
+                    let one = View::One(which(&a));
+                    Ok(match &a.unsent {
+                        Some(why) => Done::In(
+                            format!(
                                 "Your pilot is made, but no email address is linked: {why}{but}"
                             ),
-                            View::One(which(&a)),
+                            one,
+                            true,
                         ),
                         None if email.trim().is_empty() => {
-                            said(&format!("Your pilot is made.{but}"), View::One(which(&a)))
+                            Done::In(format!("Your pilot is made.{but}"), one, !but.is_empty())
                         }
-                        None => said(
-                            &format!(
+                        None => Done::In(
+                            format!(
                                 "Your pilot is made. Now the code that was sent to your \
                                  address.{but}"
                             ),
                             View::Linked(which(&a), false),
+                            true,
                         ),
-                    }
+                    })
                 }
                 View::Enter(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let mut a = pilot::enter(&dir, &mut t, (&name, &password), "")?;
                     chosen(&dir, Some(&a.id));
                     let but = staying(&mut a, &mut t);
-                    said(&format!("You are logged in.{but}"), View::One(which(&a)))
+                    let t = format!("You are logged in.{but}");
+                    Ok(Done::In(t, View::One(which(&a)), !but.is_empty()))
                 }
                 View::Forgot(book) => {
                     pilot::mail(&mut talk(&dir, &all, &book)?, &name, &email)?;
@@ -989,10 +1044,8 @@ impl Window {
                     let mut a = pilot::recover(&dir, &mut t, who, false, "")?;
                     chosen(&dir, Some(&a.id));
                     let but = staying(&mut a, &mut t);
-                    said(
-                        &format!("You have your pilot back, with the new password.{but}"),
-                        View::One(which(&a)),
-                    )
+                    let t = format!("You have your pilot back, with the new password.{but}");
+                    Ok(Done::In(t, View::One(which(&a)), !but.is_empty()))
                 }
                 View::Change(w) => {
                     let mut a = open(&dir, w)?;
@@ -1017,7 +1070,8 @@ impl Window {
                 View::Linked(w, _) => {
                     let mut a = open(&dir, w)?;
                     a.linked(&mut talk(&dir, &all, &w.0)?, (&code, &old_code))?;
-                    said("Your email address is linked.", View::One(w))
+                    let t = "Your email address is linked.".to_owned();
+                    Ok(Done::In(t, View::One(w), false))
                 }
                 View::Rename(w) => {
                     let mut a = open(&dir, w)?;
@@ -1127,12 +1181,7 @@ impl Window {
         );
         out.push(Line::default());
         for (a, k) in self.accounts.iter().zip(&self.known) {
-            let at = match self.pfrs_of(&a.book) {
-                // (While they are being asked nobody knows.)
-                at if at.is_empty() && self.knows => "PFRS not found right now".into(),
-                at => at,
-            };
-            let line = Line::from(text(format!("  {:<25}", a.name))).and(grey(format!("{at:<34}")));
+            let line = Line::from(text(format!("  {:<24}", a.name)));
             let line = match (k.is_in, k.stays) {
                 (true, _) => line.and(text("logged in")),
                 (_, true) => line.and(grey("logged in once the PFRS answers")),
@@ -1142,6 +1191,14 @@ impl Window {
                 line.end(button("[Open]", Hit::Go(View::One(which(a)))))
                     .end(button("[Delete...]", Hit::Go(View::Delete(which(a))))),
             );
+            // (While they are being asked nobody knows.)
+            match self.pfrs_of(&a.book) {
+                at if at.is_empty() && self.knows => {
+                    out.push(Line::from(grey("    PFRS not found right now")));
+                }
+                at if self.dbs.len() > 1 => out.push(Line::from(grey(format!("    {at}")))),
+                _ => {}
+            }
         }
         if !self.accounts.is_empty() {
             out.push(Line::default());
@@ -1206,7 +1263,7 @@ impl Window {
         let line = label("Name:").and(text(a.name.clone()));
         out.push(match (here, flown) {
             (_, true) => line
-                .and(grey("   you fly this one"))
+                .and(grey("   in use"))
                 .end(button("[Play without a pilot]", Hit::Without(w.0))),
             _ => line.end(button("[Fly this one]", Hit::Fly(w))),
         });
@@ -1283,6 +1340,10 @@ impl Window {
                  this computer, not even to the PFRS; take several words. The PFRS keeps \
                  just a scrambled mark of the email address.",
                 "[Make this pilot]",
+            ),
+            View::Enter(_) if self.zone.is_some() => (
+                "Name and password of your pilot. Then you go into the zone.",
+                "[Log in]",
             ),
             View::Enter(_) => (
                 "Name and password of your pilot.",
@@ -1374,6 +1435,14 @@ impl Window {
         out.push(Line::default());
         out.push(Line::from(button(label, Hit::Do)));
         match self.view {
+            // (On a new computer he may have one all the same.)
+            View::Make(b) if self.zone.is_some() => {
+                out.push(Line::default());
+                out.push(
+                    Line::from(grey("You have a pilot?"))
+                        .end(button("[Log in...]", Hit::Go(View::Enter(b)))),
+                );
+            }
             View::Code(b) => {
                 let wait = self
                     .sent
@@ -1396,7 +1465,7 @@ impl Window {
             View::Enter(b) if self.mails(&b) => {
                 out.push(Line::default());
                 out.push(
-                    Line::from(grey("Password forgotten?"))
+                    Line::from(grey("Forgot your password?"))
                         .end(button("[A code by email...]", Hit::Go(View::Forgot(b)))),
                 );
             }
@@ -1480,8 +1549,17 @@ impl Pages for Window {
             View::All => None,
             View::Change(w) | View::Email(w) | View::Linked(w, _) => Some(View::One(w)),
             View::Out(w) | View::Rename(w) => Some(View::One(w)),
-            _ => Some(View::All),
+            View::Forgot(b) | View::Code(b) if self.zone == Some(View::Enter(b)) => {
+                Some(View::Enter(b))
+            }
+            View::Delete(_) | View::Plain => Some(View::All),
+            v => Some(self.zone.unwrap_or(View::All)).filter(|to| *to != v),
         };
+        // (Back to the zones: also from a page that has done its work.)
+        let worked = |b: View| b != View::All && self.zone == Some(b) && self.may_enter();
+        if self.zone.is_some() && back.is_none_or(worked) {
+            return vec![("Back", Hit::Close, false)];
+        }
         let mut all = Vec::new();
         if let Some(b) = back {
             all.push(("Back", Hit::Go(b), false));
@@ -1494,10 +1572,21 @@ impl Pages for Window {
             View::All => self.all_lines(),
             View::One(w) => self.one_lines(w),
             View::Delete(w) => return self.delete_lines(w),
+            View::Linked(..) if self.may_enter() => {
+                let mut all = self.form();
+                all.push(Line::default());
+                all.push(Line::from(button(
+                    "[Do that later, and enter the zone]",
+                    Hit::EnterZone,
+                )));
+                return all;
+            }
             _ => return self.form(),
         };
-        let not_yet = self.not_yet().into_iter();
-        not_yet
+        let enter =
+            (self.may_enter()).then(|| Line::from(button("[Enter the zone]", Hit::EnterZone)));
+        let first = enter.into_iter().chain(self.not_yet());
+        first
             .flat_map(|l| [l, Line::default()])
             .chain(all)
             .collect()
@@ -1528,6 +1617,13 @@ impl Pages for Window {
     }
     fn follows(&self) -> bool {
         false
+    }
+    /// (Owner, 2027-01-01: not the whole height of the screen.)
+    fn small(&self) -> Option<usize> {
+        Some(match self.view {
+            View::Enter(_) | View::Forgot(_) | View::Code(_) | View::Linked(..) => 60,
+            _ => 76,
+        })
     }
     fn update(&mut self, i: Input) {
         self.watch();

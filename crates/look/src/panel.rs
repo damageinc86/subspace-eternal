@@ -155,6 +155,11 @@ pub trait Pages {
     }
     /// Whether the page keeps to its end as lines are added (a log).
     fn follows(&self) -> bool;
+    /// A small window in the middle, as high as its lines need, so many letters wide. If not,
+    /// it takes the whole height.
+    fn small(&self) -> Option<usize> {
+        None
+    }
     fn update(&mut self, i: Input<Self::Hit>);
     fn done(&self) -> bool;
 }
@@ -179,17 +184,38 @@ pub struct Drawn<H> {
     bar: Option<u8>,
 }
 
-pub fn frame((w, h): (f32, f32)) -> Rect {
+fn frame((w, h): (f32, f32)) -> Rect {
     let fw = (COLUMNS as f32 * BitmapFont::W + 2.0 * EDGE).min(w - 8.0);
     Rect::new(((w - fw) / 2.0).floor(), 8.0, fw, h - 16.0)
 }
 
+/// Rows under the page for what the program has to say. (In a small window there is less
+/// room beside each other.)
+fn under_page<P: Pages>(app: &P) -> usize {
+    if app.small().is_some() {
+        3
+    } else {
+        2
+    }
+}
+
+/// Where the window is.
+pub fn frame_of<P: Pages>(app: &P, (w, h): (f32, f32)) -> Rect {
+    let Some(columns) = app.small() else {
+        return frame((w, h));
+    };
+    let fw = (columns as f32 * BitmapFont::W + 2.0 * EDGE).min(w - 8.0);
+    let n = wrapped(app, BitmapFont::columns(fw - 2.0 * EDGE)).len() + under_page(app);
+    let fh = (TOP + 14.0 + n as f32 * ROW).min(h - 16.0);
+    Rect::new(((w - fw) / 2.0).floor(), ((h - fh) / 2.0).floor(), fw, fh)
+}
+
 /// Lines of the page that fit.
-pub fn rows(size: (f32, f32)) -> usize {
-    let f = frame(size);
-    // (The last is for what the program has to say.)
-    (((f.h - TOP - 14.0) / ROW) as usize)
-        .saturating_sub(2)
+pub fn rows<P: Pages>(app: &P, size: (f32, f32)) -> usize {
+    let f = frame_of(app, size);
+    // (The last are for what the program has to say. Half a dot more: these are fractions.)
+    (((f.h - TOP - 14.0 + 0.5) / ROW) as usize)
+        .saturating_sub(under_page(app))
         .max(1)
 }
 
@@ -213,7 +239,7 @@ fn wrapped<P: Pages>(app: &P, columns: usize) -> Vec<Line<P::Hit>> {
 }
 
 pub fn count<P: Pages>(app: &P, size: (f32, f32)) -> usize {
-    wrapped(app, BitmapFont::columns(frame(size).w - 2.0 * EDGE)).len()
+    wrapped(app, BitmapFont::columns(frame_of(app, size).w - 2.0 * EDGE)).len()
 }
 
 fn rect(x: f32, y: f32, text: &str) -> Rect {
@@ -222,7 +248,7 @@ fn rect(x: f32, y: f32, text: &str) -> Rect {
 
 /// Everything of the page, from line `list.first` on.
 pub fn page<P: Pages>(app: &P, list: &mut List, size: (f32, f32)) -> Vec<Drawn<P::Hit>> {
-    let f = frame(size);
+    let f = frame_of(app, size);
     let mut out = Vec::new();
     let mut x = f.x + EDGE;
     for (label, to, on) in app.tabs() {
@@ -244,7 +270,7 @@ pub fn page<P: Pages>(app: &P, list: &mut List, size: (f32, f32)) -> Vec<Drawn<P
     let columns = BitmapFont::columns(f.w - 2.0 * EDGE);
     let lines = wrapped(app, columns);
     let end = f.x + f.w - EDGE;
-    for (at, i) in list.visible(lines.len(), rows(size)).enumerate() {
+    for (at, i) in list.visible(lines.len(), rows(app, size)).enumerate() {
         let y = f.y + TOP + at as f32 * ROW;
         let mut right = end;
         for p in lines[i].right.iter().rev() {
@@ -405,7 +431,10 @@ pub fn draw_in_front<P: Pages>(
     corner: &str,
 ) {
     let size = (view::ui_w(), view::ui_h());
-    let f = frame(size);
+    let f = frame_of(app, size);
+    if app.small().is_some() {
+        draw_rectangle(0.0, 0.0, size.0, size.1, Color::new(0.0, 0.0, 0.0, 0.4));
+    }
     tube_frame(f, Color::new(0.03, 0.06, 0.04, opaque));
     match heading {
         Some(h) => {
@@ -443,9 +472,19 @@ pub fn draw_in_front<P: Pages>(
         }
     }
     put(font, &all, asked.is_none());
-    let (n, shown) = (count(app, size), rows(size));
+    let (n, shown) = (count(app, size), rows(app, size));
     let bottom = f.y + f.h - ROW - 8.0;
-    if let Some(note) = app.note() {
+    if let Some(note) = app.note().filter(|_| app.small().is_some()) {
+        let lines = wrap_text(note, BitmapFont::columns(f.w - 2.0 * EDGE));
+        let most = if app.progress().is_some() { 1 } else { 2 };
+        for (i, l) in lines.iter().take(most).enumerate() {
+            let y = bottom - ROW + i as f32 * ROW;
+            font.draw(l, f.x + EDGE, y, TextColour::Yellow);
+        }
+        if let Some(done) = app.progress() {
+            progress_bar(f.x + EDGE, bottom + 2.0, BAR_BLOCKS, done);
+        }
+    } else if let Some(note) = app.note() {
         let room = f.w - 2.0 * EDGE - 160.0;
         let note = fit_text(note, room);
         font.draw(note, f.x + EDGE, bottom, TextColour::Yellow);
@@ -470,7 +509,7 @@ pub fn draw_in_front<P: Pages>(
 /// The mouse on it this frame: the wheel moves the page; what was pressed.
 pub fn mouse<P: Pages>(app: &P, list: &mut List) -> Option<P::Hit> {
     let size = (view::ui_w(), view::ui_h());
-    let shown = rows(size);
+    let shown = rows(app, size);
     let wheel = mouse_wheel().1;
     let n = count(app, size);
     let free = app.question().is_none();
@@ -529,7 +568,7 @@ pub async fn run<P: Pages>(app: &mut P) {
         let scale = view::auto_ui_scale(screen_height());
         view::set(1.0, scale);
         let size = (view::ui_w(), view::ui_h());
-        let shown = rows(size);
+        let shown = rows(app, size);
         let wheel = mouse_wheel().1;
         let n = count(app, size);
         // At the end of the log, new lines keep it there.

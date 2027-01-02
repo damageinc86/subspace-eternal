@@ -211,6 +211,8 @@ pub struct Lan {
     account: Option<accounts::pilot::Account>,
     /// Books of zones he wants to play in without one.
     without: HashSet<net::player::Id>,
+    /// Where he goes from the window about his pilots, once he is logged in.
+    after: Then,
     /// We play without the pilot this computer has, and with another key
     /// than his: or the zone would know us all the same.
     guest: bool,
@@ -401,6 +403,7 @@ impl Lan {
             copied: None,
             account: None,
             without: HashSet::new(),
+            after: Then::Nothing,
             guest: false,
             news: None,
             news_at: None,
@@ -1263,8 +1266,18 @@ impl Lan {
         self.list_online().into_iter().map(|z| z.name).collect()
     }
 
+    /// A zone wants to know who he is: the same window, and then into the zone.
+    fn open_pilots_then(&mut self, view: pilots::View, name: Option<&str>, then: Then) {
+        self.open_pilots(view);
+        self.after = then;
+        if let Some(Dialog::Pilot(w)) = &self.dialog {
+            w.0.borrow_mut().for_a_zone(name);
+        }
+    }
+
     /// The window about our pilots.
     pub fn open_pilots(&mut self, view: pilots::View) {
+        self.after = Then::Nothing;
         let dirs = self.directories.addresses();
         let mut w = pilots::Window::new(&self.dir.join(ONLINE), dirs, &self.profile.name, view);
         if let Some(s) = self.session.as_ref().filter(|_| self.online) {
@@ -1371,8 +1384,14 @@ impl Lan {
             _ => pilots::View::All,
         };
         self.open_pilots(view);
-        if let (Some(why), Some(Dialog::Pilot(w))) = (self.copied.take(), &self.dialog) {
-            w.0.borrow_mut().warn(why);
+        if let Some(Dialog::Pilot(w)) = &self.dialog {
+            let mut w = w.0.borrow_mut();
+            if let Some(who) = &self.who {
+                w.log_in_as(&who.0);
+            }
+            if let Some(why) = self.copied.take() {
+                w.warn(why);
+            }
         }
     }
 
@@ -1464,10 +1483,20 @@ impl Lan {
                     self.save_profile();
                 }
                 self.look_who();
+                let then = std::mem::replace(&mut self.after, Then::Nothing);
+                if w.0.borrow().enters {
+                    event("online: logged in, and on into the zone");
+                    return self.go(then);
+                }
                 None
             }
-            (Dialog::LoggedOut { book, .. }, Answer::Yes) => {
-                self.open_pilots(pilots::View::Enter(book));
+            (
+                Dialog::LoggedOut {
+                    book, name, then, ..
+                },
+                Answer::Yes,
+            ) => {
+                self.open_pilots_then(pilots::View::Enter(book), Some(&name), then);
                 None
             }
             (
@@ -1488,13 +1517,14 @@ impl Lan {
                 self.open_pilots(view);
                 None
             }
-            (Dialog::NoPilot { book, .. }, Answer::Yes) => {
+            (Dialog::NoPilot { book, then, .. }, Answer::Yes) => {
                 let has = accounts::pilot::Account::all(&self.dir.join(ONLINE));
-                self.open_pilots(if !has.is_empty() {
+                let view = if !has.is_empty() {
                     pilots::View::All
                 } else {
                     pilots::View::Make(book)
-                });
+                };
+                self.open_pilots_then(view, None, then);
                 None
             }
             (
@@ -3543,6 +3573,166 @@ mod tests {
         }
     }
 
+    /// A zone asks for the password: a small window, and then straight into the zone (owner,
+    /// 2027-01-01).
+    #[test]
+    fn from_the_password_into_the_zone() {
+        use look::panel::Pages;
+        use pilots::{Field, Hit};
+        accounts::lock::light_work();
+        let _alone = alone();
+        let h = lan("straighthost");
+        let set = directory::Settings {
+            port: 47660,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let to_it = directory::Settings {
+            port: 47670,
+            pilots: directory::Pilots::At(format!("127.0.0.1:{}", db.port())),
+            ..Default::default()
+        };
+        let d = directory::start(&h.base.join("dir"), &to_it).unwrap();
+        let at = format!("127.0.0.1:{}", d.port());
+        let (b, roll) = night(&h, &at, 47680);
+        let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
+        wait(|| roll.about().pilots);
+        wait(|| (roll.now().state == "in use").then_some(()));
+        let ship = ShipKind::Warbird;
+        let mut g = lan("straight");
+        g.profile.begin("Zed");
+        g.directories.add(&at).unwrap();
+        let folder = g.dir.join(ONLINE);
+        let mut t = pilots::any(&folder, std::slice::from_ref(&at)).unwrap();
+        let who = ("Ann", "seven red tigers", "");
+        let mut a = accounts::pilot::make(&folder, &mut t, who, "", None).unwrap();
+        a.log_out(&mut t, false).unwrap();
+        g.look_who();
+        let ask = |g: &mut Lan| {
+            g.join(to.into(), None, Way::Typed, ship).unwrap();
+            assert_eq!(wait(|| g.poll_joining()).unwrap_err(), "");
+            assert!(matches!(g.dialog, Some(Dialog::LoggedOut { .. })));
+            g.answered(Answer::Yes, ship);
+            let Some(Dialog::Pilot(w)) = g.dialog.clone() else {
+                panic!()
+            };
+            settle(&mut w.0.borrow_mut());
+            w
+        };
+        // He thinks better of it: the way back leads back, not into all about pilots.
+        let w = ask(&mut g);
+        let t = text_of(&w.0.borrow());
+        assert!(t.contains("Ann") && !t.contains("Zed"), "{t}");
+        assert!(t.contains("[Log in]") && t.contains("Stay logged in"));
+        let tabs = w.0.borrow().tabs();
+        assert_eq!(tabs, [("Back", Hit::Close, false)]);
+        w.0.borrow_mut().press(Hit::Close);
+        assert_eq!(g.answered(Answer::No, ship), None);
+        // A wrong password: it stays open, ready for the next try.
+        let w = ask(&mut g);
+        {
+            let mut w = w.0.borrow_mut();
+            fill(&mut w, &[(Field::Password, "seven red tigerz")]);
+            assert!(w.is_warning() && !w.done());
+            w.press(Hit::Ok);
+            assert_eq!(w.typing(), Some(Hit::Type(Field::Password)));
+            fill(&mut w, &[(Field::Password, "seven red tigers")]);
+            assert!(w.done(), "{}", text_of(&w));
+        }
+        assert_eq!(g.answered(Answer::No, ship), Some(Next::Fly));
+        let w = wait(|| g.poll_joining()).unwrap();
+        assert_eq!((&w.name[..], w.pilot), ("Ann", true));
+        // From the plate it is only the window: it leads nowhere.
+        g.leave();
+        g.open_pilots(pilots::View::All);
+        assert_eq!(g.answered(Answer::No, ship), None);
+    }
+
+    /// Every page of the window about pilots is small, in the middle, and holds all of its
+    /// lines without cutting one.
+    #[test]
+    fn the_window_about_pilots_is_small() {
+        use look::panel::{frame_of, Pages};
+        use look::text::BitmapFont;
+        use pilots::{Hit, View};
+        accounts::lock::light_work();
+        let _alone = alone();
+        let h = lan("smallhost");
+        let set = directory::Settings {
+            port: 47690,
+            ..directory::Settings::database()
+        };
+        let db = directory::start(&h.base.join("db"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", db.port());
+        let dir = h.dir.join(ONLINE);
+        let mut t = pilots::any(&dir, std::slice::from_ref(&at)).unwrap();
+        // (As long as a name can be.)
+        let who = ("Wwwwwwwwwwwwwwwwwwwwwww", "seven red tigers", "");
+        let a = accounts::pilot::make(&dir, &mut t, who, "", None).unwrap();
+        let (w1, b) = ((a.book, a.id), a.book);
+        let mut w = pilots::Window::new(&dir, vec![at], who.0, View::All);
+        settle(&mut w);
+        wait(|| {
+            Pages::update(&mut w, look::panel::Input::default());
+            text_of(&w).contains("[Make a pilot...]").then_some(())
+        });
+        let all = [
+            View::All,
+            View::One(w1),
+            View::Make(b),
+            View::Enter(b),
+            View::Forgot(b),
+            View::Code(b),
+            View::Change(w1),
+            View::Email(w1),
+            View::Linked(w1, false),
+            View::Linked(w1, true),
+            View::Out(w1),
+            View::Plain,
+            View::Rename(w1),
+            View::Delete(w1),
+        ];
+        for stays in [false, true] {
+            w.press(Hit::Stay(stays));
+            for v in all {
+                w.press(Hit::Go(v));
+                settle(&mut w);
+                let size = (1024.0, 768.0);
+                let f = frame_of(&w, size);
+                assert!(f.h < 500.0 && f.w < 700.0, "{v:?}: {f:?}");
+                assert!((f.y - (size.1 - f.y - f.h)).abs() <= 2.0, "{v:?}: {f:?}");
+                let columns = BitmapFont::columns(f.w - 32.0);
+                for l in Pages::lines(&w) {
+                    let n = |p: &[look::panel::Piece<Hit>]| -> usize {
+                        p.iter().map(|p| p.text.chars().count()).sum()
+                    };
+                    let long = n(&l.left) + n(&l.right) + l.right.len();
+                    let wraps = l.left.len() == 1 && l.right.is_empty() && l.left[0].hit.is_none();
+                    assert!(
+                        wraps || long <= columns,
+                        "{v:?}, {long} of {columns}: {l:?}"
+                    );
+                }
+                let mut list = look::widgets::List::default();
+                let shown = look::panel::rows(&w, size);
+                assert!(
+                    look::panel::count(&w, size) <= shown,
+                    "{v:?} needs the wheel"
+                );
+                // (A caret blinks: that needs a window.)
+                if w.typing().is_some() {
+                    continue;
+                }
+                let drawn = look::panel::page(&w, &mut list, size);
+                assert!(
+                    drawn.iter().all(|d| d.rect.y + d.rect.h <= f.y + f.h),
+                    "{v:?}"
+                );
+            }
+        }
+        drop(db);
+    }
+
     /// Two pilots on one computer: the one he chose isn't logged in. Nobody flies as the
     /// other one by mistake.
     #[test]
@@ -3971,13 +4161,10 @@ mod tests {
         assert!(!text_of(&w).contains("tigers"));
         w.press(Hit::Ok);
         fill(&mut w, &[(Field::Again, "seven red tigers")]);
-        assert!(
-            text_of(&w).contains("[Log out everywhere...]"),
-            "{}",
-            text_of(&w)
-        );
+        // The zone asked for it: now he goes in.
+        assert!(look::panel::Pages::done(&*w), "{}", text_of(&w));
         drop(w);
-        g.answered(Answer::No, ship);
+        assert_eq!(g.answered(Answer::No, ship), Some(Next::Fly));
         assert_eq!(g.pilots, ["Ann"]);
         let a = pilots::account(&online).unwrap();
         assert_eq!(a.id, before, "his scores so far are his pilot's");

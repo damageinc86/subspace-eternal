@@ -2320,7 +2320,7 @@ mod tests {
 
     #[test]
     fn everything_fits_and_can_be_pressed() {
-        use look::panel::{count, frame, page, rows, under};
+        use look::panel::{count, frame_of, page, rows, under};
         use look::widgets::List;
         let mut a = app("fits");
         a.settings.port = 29160;
@@ -2406,7 +2406,7 @@ mod tests {
                 (a.page, a.advanced) = (p, advanced);
                 let mut list = List::default();
                 for _ in 0..200 {
-                    let f = frame(size);
+                    let f = frame_of(&a, size);
                     for d in page(&a, &mut list, size) {
                         let r = d.rect;
                         assert!(r.x >= f.x && r.x + r.w <= f.x + f.w, "{d:?}");
@@ -2414,7 +2414,7 @@ mod tests {
                         let c = r.center();
                         assert_eq!(under(&a, &mut list, size, (c.x, c.y)), Some(h));
                     }
-                    list.wheel(3, count(&a, size), rows(size));
+                    list.wheel(3, count(&a, size), rows(&a, size));
                 }
             }
         }

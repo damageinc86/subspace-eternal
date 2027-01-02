@@ -2628,3 +2628,6 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 - The program `subspace-eternal-directory-database` is `subspace-eternal-directory` now (owner); so is the folder it makes for a Linux server. Its window still says "Directory Database Host": asked.
 - Zone Host looks for the zone's directories before the zone runs (owner: "listed there once it runs" read as if the directory weren't running): "directory online" and what to click, "no answer", or why it
   can't be used. Test: `a_directory_is_looked_for_before_the_zone_runs`.
+- From a zone's question straight into the zone (owner): [Log in...] opens a small window for name and password, and once that is right he enters. The same after making a pilot because a zone asked, or with a
+  code for a forgotten password. Tests: `from_the_password_into_the_zone`, `the_window_about_pilots_is_small`.
+- The window about pilots is small and in the middle on every page, as high as its lines need (`panel::Pages::small`).
