@@ -2639,7 +2639,7 @@ Later that day, after the owner's test of this build (parts A to E passed on his
   Now the death names its shot. Measured over a bad line: no such death in any set of bots, 0.5% in a long run. No physics or damage changed by it.
 - Files and record copies have a stream of their own behind everything else, bots' positions go together, energy and items only to those who may see them. **Network version 28: all programs together.**
 - As the original, in every mode but Killer Wasp and Sniper 1996: C7 to C9, round blasts, a proximity bomb on top of an enemy. Both modes are proven to play exactly as before.
-- SNIPER.EXE read a second time: most confirmed, eight differences (C26 to C33). Owner: ours stays, but ships now start spread over the middle 256 x 256 tiles (C27).
+- SNIPER.EXE read a second time: most confirmed, eight differences (C26 to C33). Ships now start spread over the middle 256 x 256 tiles (C27); the rest as in 1996, see below.
 - The sweep of the reference folder: C10 to C25. Not read there: billing and directory protocols, most of Discretion's modules, several guides of ASSS and Gigamon, other bots' readmes, cheat notes,
   a full disassembly of Continuum, pictures, sounds and maps.
 - Not done: an independent review; a test over the real internet.
@@ -2651,4 +2651,4 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 - C25: the modes, maps and voice messages wait for their own time (`docs/leftovers-to-be-considered.md`).
 - His answer: small settings and staff commands later. Wormholes were read in Continuum's program (`docs/CONTINUUM_FACTS.md`).
 - C47 (wormholes keep their destination for `SwitchTime`) built.
-- Next: the owner's test.
+- Tested by the owner ("this played great") and merged as #36. `docs/HANDOFF.md` is written anew for the next session.
