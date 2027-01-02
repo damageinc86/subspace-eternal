@@ -2631,3 +2631,4 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 - From a zone's question straight into the zone (owner): [Log in...] opens a small window for name and password, and once that is right he enters. The same after making a pilot because a zone asked, or with a
   code for a forgotten password. Tests: `from_the_password_into_the_zone`, `the_window_about_pilots_is_small`.
 - The window about pilots is small and in the middle on every page, as high as its lines need (`panel::Pages::small`).
+- The owner wants this branch merged as it stands. Step 3, the backup of the PFRS, is put off and gets a branch of its own: `docs/PFRS-BACKUP-PLAN.md`.

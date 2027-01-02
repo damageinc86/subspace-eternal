@@ -258,6 +258,9 @@ that it still happens before fixing it.
   usually 7700."
 - **L81. Starting anew in an emptied server folder** (2027-01-01): the owner deleted what was in the folder while the server still ran; `data` was there again (or still), so `start.sh` asked for a name
   and then refused ("There is something in this folder already"). It should end the old program first, say what to do before it asks, and offer to put the old `data` aside.
+- **L82. Backup of the PFRS** (owner, 2027-01-01: put off, to be done on a branch of its own): the whole plan is in `docs/PFRS-BACKUP-PLAN.md`.
+- **L83. The daily copies leave out two folders** (found 2027-01-01): `directory::copies` takes files only, so after "go back to <date>" linked email addresses, saved logins and letters that wait are
+  gone. To be mended before the real start; step 1 of that plan.
 
 - **L72. [Create headless server version...] in Pilot Database.** For a server there is the Linux download so far.
 
