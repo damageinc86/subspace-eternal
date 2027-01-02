@@ -2266,6 +2266,8 @@ Spec: `docs/superpowers/specs/2026-12-03-zero-bot-menus-design.md`.
 - **"AntiWarp engaged by: Name"** (owner, 2026-12-31: yes; Continuum's string 0x4ae584, nullspace `PlayerManager::IsAntiwarped`), yellow, in the same place: when an enemy's
   antiwarp stops our warp, portal or attaching, once per key press (`Event::AntiwarpEngaged`). The first enemy found is named. The short settling after one's own warp or
   attaching stops us without a word. It replaces our own "Cannot attach while antiwarped."
+- **Antiwarp, newer (owner, 2027-01-02, C40): a square** of `AntiWarpPixels` to each side, whatever the radar shows, as in Continuum's own program (`docs/CONTINUUM_FACTS.md`). The
+  next entry holds for Killer Wasp only.
 - **How far an antiwarp reaches** (owner, 2026-12-31: "replicate the subspace/continuum behavior"; C nullspace and zero `IsAntiwarped`, `Radar::InRadarView`; the settings' own note:
   "enemy must also be on radar"): the enemy is within `AntiWarpPixels` in a straight line, and inside the square of map the radar shows round us (213 tiles wide, stopped at the map's
   edges; `sim::map::on_radar`). Before, near enough on one axis was enough (nullspace-rs). A player's own Radar zoom doesn't count: else zooming in would switch off an enemy's

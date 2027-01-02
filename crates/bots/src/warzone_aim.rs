@@ -248,6 +248,7 @@ impl<'a> Aimer<'a> {
         let a = &self.world.arena.weapons;
         let bomb = a.bomb_damage_level as i64;
         let pixels = a.bomb_explode_pixels as i64;
+        let thor = 4 + i64::from(self.world.as_original());
         Some(match kind {
             WeaponKind::Bullet(b) | WeaponKind::BouncingBullet(b) => (
                 a.bullet_damage_level as i64 + a.bullet_damage_upgrade as i64 * b.level as i64,
@@ -258,7 +259,7 @@ impl<'a> Aimer<'a> {
             WeaponKind::ProximityBomb(b) => {
                 (bomb, pixels * (1 + b.level as i64), self.reach(kind).max(0))
             }
-            WeaponKind::Thor(_) => (bomb, pixels * 4, self.reach(kind).max(0)),
+            WeaponKind::Thor(_) => (bomb, pixels * thor, self.reach(kind).max(0)),
             _ => return None,
         })
     }

@@ -495,6 +495,12 @@ impl Weapons {
             }
             _ => add(&mut self.list, kind, x, y, heading),
         }
+        if kind == WeaponKind::Repel && !arena.sniper_1996 && !self.own_rules {
+            // (Until its last push, and no more.)
+            if let Some(w) = self.list.last_mut() {
+                w.remaining_ticks = 62;
+            }
+        }
         count
     }
 
@@ -650,7 +656,13 @@ impl Weapons {
                 let from = *w;
                 // Sniper applies the push in the weapon constructor, not
                 // throughout the visible animation (0x412c2b–0x412de6).
-                if !from.harmless && (!arena.sniper_1996 || from.age == 0) {
+                // Continuum pushes three times (0x445e70); Killer Wasp keeps on.
+                let now = match (arena.sniper_1996, original) {
+                    (true, _) => from.age == 0,
+                    (_, true) => matches!(from.age, 0 | 30 | 60),
+                    _ => true,
+                };
+                if !from.harmless && now {
                     self.repel(from, arena, targets, repelled);
                 }
                 return Outcome::Continue;
@@ -1488,6 +1500,34 @@ mod tests {
             let left = w.list[0].remaining_ticks;
             let all = arena.weapons.bullet_alive_time as u32;
             assert_eq!(left >= all - 2, !own_rules, "{left}");
+        }
+    }
+
+    #[test]
+    fn a_repel_pushes_three_times() {
+        let s = ShipSettings::svs(ShipKind::Warbird);
+        let arena = ArenaSettings::svs();
+        let map = TileMap::empty();
+        for own_rules in [false, true] {
+            let mut w = Weapons {
+                own_rules,
+                ..Weapons::default()
+            };
+            w.spawn(0, 0, &s, &arena, CENTER, CENTER, 0, 0, 0, WeaponKind::Repel);
+            let targets = [me(0, 0), enemy(CENTER + 50_000, CENTER)];
+            let pushes: Vec<u32> = (0..100)
+                .filter(|_| {
+                    let (mut ex, mut pushed) = (vec![], vec![]);
+                    w.tick(&map, &arena, &targets, &mut ex, &mut pushed);
+                    !pushed.is_empty()
+                })
+                .collect();
+            if own_rules {
+                assert!(pushes.len() > 50, "Killer Wasp as it was");
+            } else {
+                assert_eq!(pushes, [0, 30, 60]);
+            }
+            assert!(w.list.is_empty());
         }
     }
 

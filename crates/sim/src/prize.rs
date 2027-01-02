@@ -226,6 +226,121 @@ pub struct PrizeResult {
     pub negative: bool,
     /// The value was already at its maximum (or minimum, if negative).
     pub at_limit: bool,
+    /// How much of its maximum the ship has now ([`by_continuum`], for the five
+    /// things that grow in steps).
+    pub percent: Option<u8>,
+}
+
+impl PrizeResult {
+    /// What stands after [`Prize::message`].
+    pub fn suffix(&self) -> String {
+        suffix(self.at_limit, self.negative, self.percent)
+    }
+}
+
+pub fn suffix(at_limit: bool, negative: bool, percent: Option<u8>) -> String {
+    match (percent, at_limit, negative) {
+        (Some(100..), ..) => " MAX".into(),
+        (Some(n), ..) => format!(" ({n}%)"),
+        (None, true, false) => " MAX".into(),
+        (None, true, true) => " MIN".into(),
+        _ => String::new(),
+    }
+}
+
+/// What damage may take away, each as likely (Continuum's table, 0x4ab17c).
+pub const LOST_BY_DAMAGE: [i32; 22] = [
+    1, 2, 3, 4, 5, 6, 8, 9, 10, 15, 11, 12, 16, 19, 20, 21, 22, 23, 24, 26, 27, 28,
+];
+
+/// Prize `id` as Continuum gives it (0x42fab0): a good one the ship can't have
+/// fills its energy. A bad one takes only what the ship has more than it began
+/// with; with nothing to take, the energy is gone but for 1 point, or if it
+/// comes `by_damage`, nothing happens (`None`).
+pub fn by_continuum(
+    s: &ShipSettings,
+    arena: &ArenaSettings,
+    ship: &mut Ship,
+    tick: u32,
+    id: i32,
+    by_damage: bool,
+) -> Option<PrizeResult> {
+    let w = &s.weapons;
+    let prize = Prize::from_id(id)?;
+    let flag = match prize {
+        Prize::Stealth => flags::STEALTH,
+        Prize::Cloak => flags::CLOAK,
+        Prize::XRadar => flags::XRADAR,
+        Prize::Antiwarp => flags::ANTIWARP,
+        Prize::BouncingBullets => flags::BOUNCING_BULLETS,
+        Prize::Multifire => flags::MULTIFIRE,
+        Prize::Proximity => flags::PROXIMITY,
+        _ => 0,
+    };
+    let mut r = if id > 0 {
+        let none = prize == Prize::Shrapnel && w.shrapnel_max == 0
+            || prize == Prize::Super && w.super_time == 0;
+        let id = if none { Prize::FullCharge as i32 } else { id };
+        apply_prize(s, arena, ship, tick, id)?
+    } else {
+        let has = match prize {
+            Prize::Recharge => ship.recharge > s.initial_recharge.into(),
+            Prize::Energy => ship.max_energy > u32::from(s.initial_energy) * ENERGY_UNITS,
+            Prize::Rotation => ship.rotation_rate > s.initial_rotation,
+            Prize::Thruster => ship.thrust > s.initial_thrust,
+            Prize::TopSpeed => ship.speed > s.initial_speed,
+            Prize::Guns => ship.guns > w.initial_guns,
+            Prize::Bombs => ship.bombs > w.initial_bombs,
+            Prize::Shrapnel => ship.shrapnel > 0,
+            Prize::Repel => ship.repels > 0,
+            Prize::Burst => ship.bursts > 0,
+            Prize::Decoy => ship.decoys > 0,
+            Prize::Thor => ship.thors > 0,
+            Prize::Brick => ship.bricks > 0,
+            Prize::Rocket => ship.rockets > 0,
+            Prize::Portal => ship.portals > 0,
+            Prize::FullCharge | Prize::EngineShutdown => true,
+            _ => ship.capability & flag != 0,
+        };
+        let lost = PrizeResult {
+            prize,
+            negative: true,
+            at_limit: false,
+            percent: None,
+        };
+        if !has && by_damage {
+            return None;
+        } else if !has {
+            ship.energy = ENERGY_UNITS;
+            PrizeResult {
+                prize: Prize::FullCharge,
+                ..lost
+            }
+        } else if flag != 0 {
+            // (What is switched on goes off.)
+            ship.capability &= !flag;
+            if prize == Prize::Multifire {
+                ship.multifire = false;
+            } else {
+                ship.status &= !flag;
+            }
+            lost
+        } else {
+            apply_prize(s, arena, ship, tick, id)?
+        }
+    };
+    let part = |now: u32, most: u32| Some((now * 100 / most.max(1)).min(100) as u8);
+    r.at_limit = false;
+    r.percent = match r.prize {
+        Prize::Recharge => part(ship.recharge, s.maximum_recharge.into()),
+        // (Less energy is told without it.)
+        Prize::Energy if id > 0 => part(ship.max_energy / ENERGY_UNITS, s.maximum_energy.into()),
+        Prize::Rotation => part(ship.rotation_rate.into(), s.maximum_rotation.into()),
+        Prize::Thruster => part(ship.thrust.into(), s.maximum_thrust.into()),
+        Prize::TopSpeed => part(ship.speed.into(), s.maximum_speed.into()),
+        _ => None,
+    };
+    Some(r)
 }
 
 /// The random prizes a ship gets when it starts: `count` (its
@@ -487,6 +602,7 @@ pub fn apply_prize(
         prize,
         negative,
         at_limit,
+        percent: None,
     })
 }
 
@@ -554,6 +670,75 @@ mod tests {
             assert!(ship.speed <= s.maximum_speed && ship.thrust <= s.maximum_thrust);
             assert_eq!(ship.bricks, before.bricks); // never bricks
         }
+    }
+
+    #[test]
+    fn prizes_as_continuum_gives_them() {
+        let arena = ArenaSettings::svs();
+        let mut s = ShipSettings::svs(ShipKind::Warbird);
+        (s.initial_speed, s.upgrade_speed, s.maximum_speed) = (2000, 1000, 4000);
+        (s.initial_energy, s.maximum_energy) = (1000, 1700);
+        s.upgrade_energy = 100;
+        (s.weapons.stealth_status, s.weapons.initial_guns) = (0, 1);
+        let mut ship = Ship::spawn(&s, 0, 0);
+        ship.reset(&s);
+        let take = |ship: &mut Ship, id: i32, by_damage: bool| {
+            let r = by_continuum(&s, &arena, ship, 1, id, by_damage);
+            r.map(|r| format!("{}{}", r.prize.message(r.negative), r.suffix()))
+        };
+        let speed = Prize::TopSpeed as i32;
+        let text = |t: &str| Some(t.to_owned());
+        assert_eq!(
+            take(&mut ship, speed, false),
+            text("Top speed increased. (75%)")
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                take(&mut ship, speed, false),
+                text("Top speed increased. MAX")
+            );
+        }
+        assert_eq!(
+            take(&mut ship, -speed, true),
+            text("Top speed reduced. (75%)")
+        );
+        let energy = Prize::Energy as i32;
+        let now = ship.max_energy / ENERGY_UNITS;
+        let more = format!(
+            "Maximum energy level increased. ({}%)",
+            (now + 100) * 100 / 1700
+        );
+        assert_eq!(take(&mut ship, energy, false), text(&more));
+        assert_eq!(
+            take(&mut ship, -energy, false),
+            text("Maximum energy level decreased.")
+        );
+        // Guns say nothing of it, however many.
+        let guns = Prize::Guns as i32;
+        for _ in 0..5 {
+            assert_eq!(take(&mut ship, guns, false), text("Guns upgraded."));
+        }
+        // Nothing to lose: no matter by damage, but a bad green empties him.
+        ship.guns = 1;
+        ship.energy = 500_000;
+        assert_eq!(take(&mut ship, -guns, true), None);
+        assert_eq!((ship.guns, ship.energy), (1, 500_000));
+        assert_eq!(take(&mut ship, -guns, false), text("Energy depleted."));
+        assert_eq!((ship.guns, ship.energy), (1, ENERGY_UNITS));
+        // What the ship can't have fills its energy.
+        let stealth = Prize::Stealth as i32;
+        assert_eq!(take(&mut ship, stealth, false), text("Full charge."));
+        assert_eq!(ship.energy, ship.max_energy);
+        assert_eq!(take(&mut ship, -stealth, true), None);
+        assert_eq!(ship.energy, ship.max_energy);
+        // What is lost is switched off.
+        ship.capability |= flags::CLOAK;
+        ship.status |= flags::CLOAK;
+        assert_eq!(
+            take(&mut ship, -(Prize::Cloak as i32), true),
+            text("Cloak lost.")
+        );
+        assert_eq!((ship.capability | ship.status) & flags::CLOAK, 0);
     }
 
     #[test]

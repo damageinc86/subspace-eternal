@@ -264,7 +264,8 @@ fn threats(world: &World) -> Vec<Threat> {
                 } else {
                     WEAPON_RADIUS
                 };
-                let pixels = a.bomb_explode_pixels as i64 * (1 + level);
+                let wider = world.as_original() && matches!(w.kind, WeaponKind::Thor(_));
+                let pixels = a.bomb_explode_pixels as i64 * (1 + level + i64::from(wider));
                 (a.bomb_damage_level as i64, reach, pixels, fuse, b.mine)
             }
             _ => continue,

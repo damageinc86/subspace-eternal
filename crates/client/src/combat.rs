@@ -759,7 +759,7 @@ pub fn weapon_picture(w: &sim::weapon::Weapon, t: u64) -> Option<(Effect, u32)> 
                 Effect::Shrapnel,
                 *level as u32 * 10 + *bouncing as u32 * 30 + animation_frame(t, 10, 60),
             ),
-            WeaponKind::Repel => (Effect::Repel, (w.age / 6) % 10),
+            WeaponKind::Repel => (Effect::Repel, (w.age / 6).min(9)),
             WeaponKind::Burst { active } => (
                 Effect::Bullets,
                 16 + *active as u32 * 20 + animation_frame(t, 4, 20),

@@ -462,6 +462,7 @@ impl World {
         };
         // On its own, so that nothing else moves while it catches up.
         let mut alone = Weapons::default();
+        alone.own_rules = self.own_rules;
         std::mem::swap(&mut alone, &mut self.weapons);
         let others = std::mem::take(&mut alone.list);
         alone.spawn(

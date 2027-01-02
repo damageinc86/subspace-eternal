@@ -397,6 +397,17 @@ impl Ship {
         }
     }
 
+    /// None of its weapons for `ticks`.
+    pub(crate) fn hold_fire(&mut self, ticks: u32) {
+        for wait in [
+            &mut self.bomb_cooldown,
+            &mut self.item_cooldown,
+            &mut self.bullet_cooldown,
+        ] {
+            *wait = (*wait).max(ticks);
+        }
+    }
+
     /// Sniper's temporary maximum upgrades. Exact inventory interactions
     /// still need runtime confirmation; never overwrite an active snapshot.
     pub fn start_sniper_super(&mut self, s: &ShipSettings, ticks: u32) {

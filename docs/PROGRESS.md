@@ -2645,4 +2645,5 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 - Not done: an independent review; a test over the real internet.
 - Later that day the owner asked for Continuum's own program to be read: `docs/CONTINUUM_FACTS.md`. It confirmed most of C10 to C23 (built), disproved C16, C20 and C22, and corrected C9 and
   the rule for proximity bombs close to an enemy, built that morning from C nullspace. Sniper 1996 follows its program in C26 to C33.
-- Next: the owner's test, and his answers to C25 and C34 to C46.
+- His answers the same day: C35 to C45 as in Continuum (built), C34 stays ours.
+- Next: the owner's test, his answer to C46, and the details of C25 (`docs/leftovers-to-be-considered.md`).

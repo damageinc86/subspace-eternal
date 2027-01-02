@@ -163,26 +163,12 @@ in `CLAUDE.md`.
 - **C6.** Our rounding was checked against `nullspace-rs`, not a real
   Continuum client. Recordings from one would settle it. (2026-11-28)
 
-**Read in Continuum's own program, asked 2027-01-02, waiting for his answer** (`docs/CONTINUUM_FACTS.md` has the places). None of it is built; none is for Killer Wasp or Sniper.
+**Asked 2027-01-02, waiting for his answer.** None of it is built; none is for Killer Wasp or Sniper.
 
-- **C25. Not in our game at all:** powerball, speed zone game, running/rabbit, jackpot, `*ufo`, `*watchdamage`, LVZ objects switched by the server, voice messages, game recording,
-  and settings nobody reads here (among them `Kill:MaxBonus`/`MaxPenalty`/`RewardBase`, `Misc:NearDeathLevel`, `SheepMessage`, `GreetMessage`, `PeriodicMessage`, `TickerDelay`,
-  `Spectator:HideFlags`/`NoXRadar`, `Team:MaxPerPrivateTeam`, `Wormhole:SwitchTime`, `SpectatorQuiet`, `TimedGame`, `ShipChangeInterval`, `Lag:*`, `Chat:Flood*`).
-- **C34. Bullets and bombs hit** 4 px beyond a ship's box; ours 3.5 (`WEAPON_RADIUS`).
-- **C35. A repel pushes three times:** at once, after 0.3 s and after 0.6 s. Ours pushes all through those 0.6 s.
-- **C36. A bad prize** doesn't raise the bounty; ours does.
-- **C37. Losing something by damage** happens without bounty too, and costs 1 bounty each time. Ours only with bounty, which stays.
-- **C38. Your own bomb at its worst, and warping,** leave 0 energy; ours 1 point.
-- **C39. Prize messages** of energy, recharge, turning, thrust and speed say how far one is ("(45%)"), and " MAX" at 100%. There is no " MIN". Ours: " MAX" and " MIN" at the limit. (This
-  replaces C22, which was wrong.)
-- **C40. Antiwarp reaches in a square,** `AntiWarpPixels` to each side, whatever the radar shows. Ours: a circle, and on the radar, as he said on 2026-12-31 (L69) from nullspace.
-- **C41. Flag carriers:** `FlaggerBombFireDelay` replaces the ship's delay (ours adds it), and bombs cost what the ship's own level costs (ours the upgraded level).
-- **C42. A thor's blast** is 5 x `BombExplodePixels`; ours 4 x.
-- **C43. After placing a portal** the weapons wait half a second, after a brick as long as after a bomb. Ours don't wait.
-- **C44. Two EMP hits:** the longer time stays; ours takes the newer one.
-- **C45. With the engines shut down** a ship turns slowly (33 a tick); ours as always.
-- **C46. A turn begins slowly:** for its first 0.15 s a ship turns at half speed, or at a setting of its own whose name isn't known yet (0x43b1b2). Ours turns at full speed at once. To be
-  read again before it is built.
+- **C25. The original's modes, commands and settings we lack** (powerball, speed, rabbit, running, jackpot, `*ufo`, `*watchdamage`, map pictures by command, voice messages, recording and
+  more). He wants all of them (2027-01-02) and is asked to confirm the details: `docs/superpowers/specs/2027-01-02-c25-original-modes-design.md`, seven questions at its end.
+- **C46. A turn begins slowly**, asked again 2027-01-02 with what the others do: Continuum's program has it (read twice), nullspace, Discretion and dotproduct don't. See
+  `docs/CONTINUUM_FACTS.md`. Claude's advice: yes, as his rule puts the program first.
 
 ## F. Small fixes found and put off
 
@@ -445,6 +431,9 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **C35 to C45** (owner, 2027-01-02: "keep subspace/continuum behavior"): built, in every mode but Killer Wasp and Sniper 1996. Repels push three times; bad prizes add no bounty; damage
+  takes upgrades without bounty too, for 1 bounty each; warping and one's own bomb leave 0 energy (alive, recharging); "(45%)" and " MAX"; antiwarp in a square (instead of L69's circle);
+  flaggers' bomb delay and price; a thor's blast; waits after a portal or brick; the longer EMP; slow turning with the engines shut down. **C34: ours stays** at 3.5 px (his choice).
 - **C10 to C23** (owner, 2027-01-02: "if c10-c23 are from true subspace/continuum behaviors, then yes"). Checked in Continuum's program. Built: C10 to C15, C17 to C19, C21, C23, some
   of them a little different from how they were asked (`docs/CONTINUUM_FACTS.md`). **Not true, so not built:** C16 (exactly enough energy does fire), C20 (a flag carrier pays for the
   gun level without the upgrade) and C22 (see C39). C24: mines reload by `LandmineFireDelay`, as ours do.

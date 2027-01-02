@@ -78,15 +78,12 @@ impl Notes {
                     prize,
                     negative,
                     at_limit,
+                    percent,
                     ..
                 } if *player == me => {
                     let text = prize.message(*negative);
                     if !text.is_empty() {
-                        let limit = match (at_limit, negative) {
-                            (true, false) => " MAX",
-                            (true, true) => " MIN",
-                            _ => "",
-                        };
+                        let limit = sim::prize::suffix(*at_limit, *negative, *percent);
                         chat.place(Place::Middle, format!("{text}{limit}"), TextColour::Green);
                     }
                 }
@@ -197,6 +194,7 @@ mod tests {
             prize: sim::prize::Prize::Repel,
             negative: false,
             at_limit: true,
+            percent: None,
             shared: false,
         };
         g.names.push((other, "Ann".into()));
