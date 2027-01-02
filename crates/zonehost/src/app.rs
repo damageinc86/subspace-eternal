@@ -21,7 +21,9 @@ use zones::lan::orders;
 use zones::rights::{Rule, Who};
 
 mod far;
+mod looking;
 pub use far::Place;
+use looking::Seen;
 use zones::away::{Away, System};
 
 /// Lines of the zone's log kept to look at.
@@ -264,6 +266,8 @@ pub struct App {
     pub typing: Option<(Field, look::widgets::TextField)>,
     pub ask: Option<Ask>,
     pub log: VecDeque<String>,
+    /// The directories, as long as the zone doesn't run.
+    lookout: looking::Lookout,
     /// A line under the page, and since when.
     note: Option<(String, Instant)>,
     pub done: bool,
@@ -295,6 +299,7 @@ impl App {
             typing: None,
             ask: None,
             log: VecDeque::new(),
+            lookout: looking::Lookout::default(),
             note: None,
             done: false,
         };
@@ -411,6 +416,12 @@ impl App {
         }
         self.watch();
         self.watch_there();
+        if self.page == Page::Zone && self.may_start() {
+            let all = self.listing().0;
+            self.lookout.tick(&all);
+        } else {
+            self.lookout = looking::Lookout::default();
+        }
         if let Some(p) = i.dropped {
             self.load(&p);
         }
@@ -1602,6 +1613,11 @@ impl App {
         }
     }
 
+    /// [Start hosting on this computer] is there.
+    fn may_start(&self) -> bool {
+        self.loaded.is_some() && !self.on() && !self.is_away()
+    }
+
     fn directory_lines(&self, out: &mut Vec<Line>) {
         let (all, address) = self.listing();
         let told = self.remote.as_ref().map(|r| &r.listing);
@@ -1618,7 +1634,28 @@ impl App {
             let state = told.and_then(|l| l.iter().find(|s| s.0 == *d));
             let (mut more, mut then) = (None, None);
             let piece = match state.map(|s| &s.1) {
-                None if !self.on() => grey("listed there once it runs"),
+                None if self.may_start() => match self.lookout.of(d) {
+                    Seen::Looking => grey("looking for it..."),
+                    Seen::Online => {
+                        more = Some(grey(
+                            "    Click [Start hosting on this computer] for your zone to be listed \
+                             there.",
+                        ));
+                        panel::bright("directory online")
+                    }
+                    Seen::Silent => {
+                        more = Some(grey(
+                            "    It doesn't run, or a router or firewall in front of it is in the way. \
+                             Looking again...",
+                        ));
+                        panel::bad("no answer")
+                    }
+                    Seen::No(why) => {
+                        more = Some(panel::bad(format!("    {why}")));
+                        panel::bad("can't be used")
+                    }
+                },
+                None if !self.on() => grey("your zone is listed there while it runs"),
                 None | Some(State::Connecting) => grey("connecting..."),
                 Some(State::Checking) => grey("checking your address..."),
                 Some(State::Listed) => panel::bright("LISTED"),
@@ -2404,6 +2441,45 @@ mod tests {
             t.contains("LISTED") && t.contains("in the other list") && !t.contains("not listed")
         });
         until(&mut a, |_| !two.shown().zones.is_empty());
+    }
+
+    /// Before the zone runs: is the directory there at all, and what is to be done
+    /// (owner, 2027-01-01)?
+    #[test]
+    fn a_directory_is_looked_for_before_the_zone_runs() {
+        let (mut a, base) = app("app-directory-there");
+        a.load(&a.found[0].path.clone());
+        let set = directory::Settings {
+            port: 29063,
+            ..Default::default()
+        };
+        let d = directory::start(&base.join("dir"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", d.port());
+        write(&mut a, Field::Directory, &at);
+        assert!(all_text(&a).contains("looking for it..."));
+        until(&mut a, |a| all_text(a).contains("directory online"));
+        let t = all_text(&a);
+        assert!(
+            t.contains("Click [Start hosting on this computer] for your zone to be listed there."),
+            "{t}"
+        );
+        assert!(d.shown().zones.is_empty(), "only looked");
+        press(&mut a, Hit::RemoveDirectory(0));
+        // A PFRS has no list: said before the zone runs, too.
+        let mut set = directory::Settings::database();
+        set.port = 29064;
+        let db = directory::start(&base.join("db"), &set).unwrap();
+        write(
+            &mut a,
+            Field::Directory,
+            &format!("127.0.0.1:{}", db.port()),
+        );
+        until(&mut a, |a| all_text(a).contains("This is a PFRS"));
+        press(&mut a, Hit::RemoveDirectory(0));
+        // Nobody there.
+        write(&mut a, Field::Directory, "127.0.0.1:29065");
+        until(&mut a, |a| all_text(a).contains("no answer"));
+        assert!(!all_text(&a).contains("directory online"));
     }
 
     /// Into a directory while it runs, and out again; what was typed wrong

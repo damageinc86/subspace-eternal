@@ -2626,3 +2626,5 @@ Later that day, after the owner's test of this build (parts A to E passed on his
 - The owner copied the folder of a directory over that of his PFRS on a Linux server: "This zone is already running on this computer." Now a PFRS stays a PFRS (and a directory a directory) whatever is
   copied over it, and the reason is said once; `start.sh` and `stop.sh` end whatever else ran the same folder. Test: `a_directory_copied_over_a_pfrs_changes_nothing`.
 - The program `subspace-eternal-directory-database` is `subspace-eternal-directory` now (owner); so is the folder it makes for a Linux server. Its window still says "Directory Database Host": asked.
+- Zone Host looks for the zone's directories before the zone runs (owner: "listed there once it runs" read as if the directory weren't running): "directory online" and what to click, "no answer", or why it
+  can't be used. Test: `a_directory_is_looked_for_before_the_zone_runs`.
