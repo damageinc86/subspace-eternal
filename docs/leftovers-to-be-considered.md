@@ -186,11 +186,6 @@ for Killer Wasp or Sniper 1996. "C" is C nullspace (`src/null`), his choice wher
   and settings nobody reads here (among them `Kill:MaxBonus`/`MaxPenalty`/`RewardBase`, `Misc:NearDeathLevel`, `SheepMessage`, `GreetMessage`, `PeriodicMessage`, `TickerDelay`,
   `Spectator:HideFlags`/`NoXRadar`, `Team:MaxPerPrivateTeam`, `Wormhole:SwitchTime`, `SpectatorQuiet`, `TimedGame`, `ShipChangeInterval`, `Lag:*`, `Chat:Flood*`).
 
-**Sniper 1996 against the program of 1996** (`docs/SNIPER_1996.md`, "Read again"). C26 and C28 to C33 are settled: ours stays. Only this one looks like an oversight and not an
-improvement (`WarpRadiusLimit` is missing in `sniper.conf`); it stays too unless he says he wants it spread out.
-
-- **C27. Start places:** anywhere in a middle square of 256 tiles + players x 1024/96, with a free tile all round, facing any way. Ours: always within about 20 tiles of the map's middle.
-
 ## F. Small fixes found and put off
 
 **Extended graphics editor and packs**
@@ -452,6 +447,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **C27. Sniper 1996's ships start spread out** over the middle 256 x 256 tiles (owner, 2027-01-02: "spreading over 256 tiles is good though"): built, `WarpRadiusLimit=256` in
+  `sniper.conf`. Test `sniper_ships_start_spread_out`.
 - **C26, C28 to C33. Sniper 1996 differs from the program of 1996** in bonuses, shrapnel's damage, the Cloak bonus, turning while glued, a shot's reach, energy after a warp and
   energy of exactly 0 (owner, 2027-01-02): **ours stays**, "quality of life improvements that were made that I would want to keep in our version". Don't ask again.
 

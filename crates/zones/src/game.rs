@@ -2189,6 +2189,12 @@ mod tests {
             ("killer-wasp", 0xd6ee_2c11_5e31_04c4),
         ] {
             let mut g = from_builtin(file);
+            if file == "sniper-1996" {
+                // (Ships start spread out since that day, as he wanted. All
+                // else is compared with the recording, so from the old spot.)
+                assert_eq!(g.world.arena.warp_radius_limit, 256);
+                g.world.arena.warp_radius_limit = 0;
+            }
             g.world.greens.set_seed(4711);
             g.world.doors.reseed(815, 0);
             g.start_greens(Some(4711));

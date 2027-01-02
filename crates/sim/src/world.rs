@@ -2759,6 +2759,26 @@ mod tests {
         assert!(w.players[0].ship.portal.is_some());
     }
 
+    /// Ships start all over the middle 256 tiles, not in one small spot (owner,
+    /// 2027-01-02).
+    #[test]
+    fn sniper_ships_start_spread_out() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let (mut low, mut high) = ((1024, 1024), (0, 0));
+        for seed in 1..3000 {
+            let (x, y) = spawn_tile(&w.arena, &w.map, 14, 0, 4, seed * 7919);
+            low = (low.0.min(x), low.1.min(y));
+            high = (high.0.max(x), high.1.max(y));
+        }
+        for (low, high) in [(low.0, high.0), (low.1, high.1)] {
+            assert!((240..=276).contains(&(high - low)), "{low} to {high}");
+            assert!((low + high - 1024).abs() < 20, "{low} to {high}");
+        }
+    }
+
     /// Sniper and Killer Wasp warp as they did before.
     #[test]
     fn modes_of_their_own_warp_as_before() {
